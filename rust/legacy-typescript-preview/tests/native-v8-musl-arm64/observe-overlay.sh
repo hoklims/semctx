@@ -57,6 +57,8 @@ if [[ "$x64_flat_test_read" == 1 ]]; then
 fi
 arm64_test_protocol="${SEMCTX_MUSL_TS_ARM64_FLAT_TEST_PROTOCOL:-0}"
 arm64_test_prebuild="${SEMCTX_MUSL_TS_ARM64_FLAT_TEST_PREBUILD:-0}"
+arm64_ordinary_prebuild="${SEMCTX_MUSL_TS_ARM64_FLAT_TEST_ORDINARY:-0}"
+[[ "$arm64_ordinary_prebuild" == 0 || ( "$arm64_ordinary_prebuild" == 1 && "$arm64_test_prebuild" == 1 ) ]]
 if [[ "$arm64_test_prebuild" == 1 ]]; then
   [[ "$arm64_test_protocol" == 1 && "${SEMCTX_MUSL_TS_PREBUILD_ONLY:-0}" == 1 ]]
 fi
@@ -458,7 +460,11 @@ if [[ "${SEMCTX_MUSL_TS_PREBUILD_ONLY:-0}" == 1 ]]; then
     coordinates+=(--ts-extras-fixture "$fixture" --ts-extras-reference "$ts_extras_reference")
   fi
   helper="$checkout/scripts/native-v8-prebuild-receipt.py"
-  python3 -I "$helper" observe "${coordinates[@]}" > "$evidence/prebuild.sha256"
+  intent=()
+  if [[ "$arm64_ordinary_prebuild" == 1 ]]; then
+    intent+=(--ts-extras-ordinary)
+  fi
+  python3 -I "$helper" observe "${coordinates[@]}" "${intent[@]}" > "$evidence/prebuild.sha256"
   python3 -I "$helper" verify "${coordinates[@]}" --receipt-sha256 "$(cat "$evidence/prebuild.sha256")"
   exit 0
 fi

@@ -1391,6 +1391,11 @@ mod v8_shadow {
             target_arch = "x86_64"
         ),
         all(
+            feature = "linux-arm64-flat-v8-test-witness",
+            target_os = "linux",
+            target_arch = "aarch64"
+        ),
+        all(
             feature = "macos-closed-v8-worker",
             target_os = "macos",
             target_arch = "aarch64"
@@ -1482,21 +1487,62 @@ mod v8_shadow {
         worker_pin: &str,
         frozen: &Path,
     ) -> Result<ProvedFlatWorkspace, Box<dyn Error>> {
-        let sdk = include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json"));
-        let retained = v8_overlay::capture_flat_test_workspace(root, at, sdk)?;
-        let member = VerifiedMember {
-            path: worker,
-            length: worker_length,
-            sha256: digest_bytes(worker_pin)?,
-        };
-        let [stdout, stderr] = retained.prove_flat_linux(member, frozen)?;
-        finish_flat_publication(
-            retained,
+        FlatLinuxArm64TestCandidate::capture(root, at)?.prove(
             at,
-            &stdout,
-            &stderr,
-            FlatClaimScope::ExportFreeTests,
+            worker,
+            worker_length,
+            worker_pin,
+            frozen,
         )
+    }
+
+    #[cfg(all(
+        feature = "linux-arm64-flat-v8-test-witness",
+        target_os = "linux",
+        target_arch = "aarch64"
+    ))]
+    pub struct FlatLinuxArm64TestCandidate(v8_overlay::CapturedOverlay);
+
+    #[cfg(all(
+        feature = "linux-arm64-flat-v8-test-witness",
+        target_os = "linux",
+        target_arch = "aarch64"
+    ))]
+    impl FlatLinuxArm64TestCandidate {
+        pub fn capture(root: &Path, at: &str) -> Result<Self, Box<dyn Error>> {
+            let sdk = include_bytes!(concat!(env!("OUT_DIR"), "/sdk.json"));
+            Ok(Self(v8_overlay::capture_flat_test_workspace(
+                root, at, sdk,
+            )?))
+        }
+
+        pub fn has_paired_test_project(&self) -> bool {
+            has_paired_test_project(&self.0)
+        }
+
+        pub fn prove(
+            self,
+            at: &str,
+            worker: &Path,
+            worker_length: u64,
+            worker_pin: &str,
+            frozen: &Path,
+        ) -> Result<ProvedFlatWorkspace, Box<dyn Error>> {
+            let retained = self.0;
+            let member = VerifiedMember {
+                path: worker,
+                length: worker_length,
+                sha256: digest_bytes(worker_pin)?,
+            };
+            let [stdout, stderr] = retained.prove_flat_linux(member, frozen)?;
+            finish_flat_publication(
+                retained,
+                at,
+                &stdout,
+                &stderr,
+                FlatClaimScope::ExportFreeTests,
+            )
+        }
     }
 
     #[cfg(all(
@@ -2656,4 +2702,6 @@ pub use v8_shadow::{FlatLinuxX64TestCandidate, prove_flat_test_workspace_linux_x
     target_arch = "aarch64"
 ))]
 #[doc(hidden)]
-pub use v8_shadow::{ProvedFlatWorkspace, prove_flat_test_workspace_linux_arm64};
+pub use v8_shadow::{
+    FlatLinuxArm64TestCandidate, ProvedFlatWorkspace, prove_flat_test_workspace_linux_arm64,
+};

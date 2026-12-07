@@ -1227,6 +1227,7 @@ jobs:
       PRODUCT_OMP_ARM64_V8: ${{ matrix.node-arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-arm64') && contains(github.event.pull_request.labels.*.name, 'native-product-omp-gnu-arm64-v8-witness') && '1' || '0' }}
       PRODUCT_ARM64_TEST_PROTOCOL: ${{ matrix.node-arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-arm64') && contains(github.event.pull_request.labels.*.name, 'native-v8-linux-arm64-flat-test-protocol') && '1' || '0' }}
       PRODUCT_ARM64_TEST_PUBLICATION: ${{ matrix.node-arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-arm64') && contains(github.event.pull_request.labels.*.name, 'native-v8-linux-arm64-flat-test-protocol') && contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-arm64-test-workspace') && '1' || '0' }}
+      PRODUCT_ARM64_TEST_ORDINARY: ${{ matrix.node-arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-arm64') && contains(github.event.pull_request.labels.*.name, 'native-v8-linux-arm64-flat-test-protocol') && contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-arm64-test-workspace') && contains(github.event.pull_request.labels.*.name, 'native-v8-gnu-arm64-flat-test-ordinary') && '1' || '0' }}
       PRODUCT_PRODUCER: ${{ matrix.producer-libc }}
       PRODUCT_RUNNER_ARCH: ${{ matrix.runner-arch }}
       PRODUCT_MACHINE: ${{ matrix.machine }}
@@ -1348,6 +1349,7 @@ jobs:
                 SEMCTX_MUSL_TS_CLOSED_CLAIMLESS_RECORD=0 SEMCTX_MUSL_TS_ARM64_FLAT_TEST_PROTOCOL="$PRODUCT_ARM64_TEST_PROTOCOL" \
                 SEMCTX_MUSL_TS_ARM64_RUST_FLAT_TEST="$PRODUCT_ARM64_TEST_PROTOCOL" \
                 SEMCTX_MUSL_TS_ARM64_FLAT_TEST_PREBUILD="$PRODUCT_ARM64_TEST_PUBLICATION" \
+                SEMCTX_MUSL_TS_ARM64_FLAT_TEST_ORDINARY="$PRODUCT_ARM64_TEST_ORDINARY" \
                 bash rust/legacy-typescript-preview/tests/native-v8-musl-arm64/observe.sh "$v8_attempt"
             )
             git worktree remove --force "$v8_source"
@@ -1395,6 +1397,7 @@ jobs:
               --mount "type=bind,source=$v8_attempt/work/private-worker-package,target=/v8-assets,readonly"
               --mount "type=bind,source=$v8_attempt/evidence/prebuild.json,target=/v8-prebuild/receipt.json,readonly"
               --env PRODUCT_ARM64_TEST_PUBLICATION
+              --env PRODUCT_ARM64_TEST_ORDINARY
               --env PRODUCT_V8_FIXTURE="$v8_fixture"
               --env PRODUCT_V8_SHA256="$(cat "$v8_attempt/evidence/prebuild.sha256")"
             )
@@ -1539,11 +1542,15 @@ jobs:
           fi
           if [[ "$PRODUCT_ARM64_TEST_PUBLICATION" = 1 ]]; then
             mkdir /proof/v8-flat-test-installed
+            ordinary_args=()
+            if [[ "$PRODUCT_ARM64_TEST_ORDINARY" = 1 ]]; then
+              ordinary_args+=(--linux-arm64-flat-ordinary-forward)
+            fi
             python3 -B rust/legacy-typescript-preview/tests/native-v8-musl-arm64/record-cli-witness.py \
               "$installed" "$ts_extras" /v8-prebuild/reference/ts-extras /proof/v8-flat-test-installed \
               --flat-dependency --flat-test-coverage --flat-test-ts-extras \
               --linux-arm64-flat-test-receipt /v8-prebuild/receipt.json "$PRODUCT_V8_SHA256" \
-              --installed-cli-alias "$consumer/node_modules/.bin/semctx"
+              --installed-cli-alias "$consumer/node_modules/.bin/semctx" "${ordinary_args[@]}"
             cp /proof/v8-flat-test-installed/receipt.json /proof/receipts/v8-flat-test-installed-record.json
           fi
           diff -r --no-dereference /v8-assets/libexec "$installed/libexec"

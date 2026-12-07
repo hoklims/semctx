@@ -509,6 +509,12 @@ fn v8_ordinary_candidate(
             target_os = "linux",
             target_arch = "x86_64",
             target_env = "gnu"
+        ),
+        all(
+            feature = "typescript-v8-linux-arm64-flat-test-ordinary-record-preview",
+            target_os = "linux",
+            target_arch = "aarch64",
+            target_env = "gnu"
         )
     ))]
     {
@@ -525,6 +531,12 @@ fn v8_ordinary_candidate(
                         feature = "typescript-v8-linux-x64-flat-test-ordinary-record-preview",
                         target_os = "linux",
                         target_arch = "x86_64",
+                        target_env = "gnu"
+                    ),
+                    all(
+                        feature = "typescript-v8-linux-arm64-flat-test-ordinary-record-preview",
+                        target_os = "linux",
+                        target_arch = "aarch64",
                         target_env = "gnu"
                     )
                 )))
@@ -550,6 +562,13 @@ fn v8_ordinary_candidate(
             target_env = "gnu"
         ))]
         return exact_v8::run_flat_test_linux_x64_ordinary(anchor, json);
+        #[cfg(all(
+            feature = "typescript-v8-linux-arm64-flat-test-ordinary-record-preview",
+            target_os = "linux",
+            target_arch = "aarch64",
+            target_env = "gnu"
+        ))]
+        return exact_v8::run_flat_test_linux_arm64_ordinary(anchor, json);
         #[cfg(all(
             target_os = "macos",
             feature = "typescript-v8-darwin-closed-ordinary-record-preview"
@@ -598,6 +617,12 @@ fn v8_ordinary_candidate(
             feature = "typescript-v8-linux-x64-flat-test-ordinary-record-preview",
             target_os = "linux",
             target_arch = "x86_64",
+            target_env = "gnu"
+        ),
+        all(
+            feature = "typescript-v8-linux-arm64-flat-test-ordinary-record-preview",
+            target_os = "linux",
+            target_arch = "aarch64",
             target_env = "gnu"
         )
     )))]

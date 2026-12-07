@@ -1,5 +1,5 @@
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime
 import hashlib
 import json
@@ -10,6 +10,7 @@ import re
 import shutil
 import shlex
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -33,6 +34,7 @@ parser.add_argument("--flat-test-ordinary", action="store_true")
 parser.add_argument("--flat-test-repeat", action="store_true")
 parser.add_argument("--linux-x64-flat-verdict", choices=("claimless", "direct-types"))
 parser.add_argument("--linux-arm64-flat-test-receipt", nargs=2, metavar=("RECEIPT", "SHA256"))
+parser.add_argument("--linux-arm64-flat-ordinary-forward", action="store_true")
 parser.add_argument("--claimful-refusal", action="store_true")
 parser.add_argument("--darwin-suspended", action="store_true")
 parser.add_argument("--installed-cli-alias", type=Path)
@@ -66,6 +68,7 @@ assert not args.flat_test_ordinary or (
     args.flat_test_ts_extras and (args.darwin_suspended or linux_flat_ordinary)
 )
 linux_arm_flat_test = args.linux_arm64_flat_test_receipt is not None
+assert not args.linux_arm64_flat_ordinary_forward or linux_arm_flat_test
 assert not linux_arm_flat_test or (
     not linux_flat and flat_dependency and args.flat_test_coverage and args.flat_test_ts_extras
     and args.installed_cli_alias and not args.darwin_suspended and not args.selector_node
@@ -253,6 +256,7 @@ def verify_arm64_reference():
     assert package['name'] == bundle.name == 'semctx-native-preview-linux-arm64'
     assert cli == bundle.parent / '.bin/semctx'
     assert package['semctxGnu217ProductPreview']['v8'] == coordinate
+    assert coordinate.get('tsExtrasRecordMode') == ('ordinary' if args.linux_arm64_flat_ordinary_forward else None)
     fixture_coordinate = coordinate['tsExtras']
     assert fixture_coordinate['fixtureHead'] == '3ad702542b620506aef816470dda55973d222e3d'
     assert fixture_coordinate['fixtureTree'] == '1d429160f9c58b1244eb61dad794358ce83c7c51'
@@ -859,49 +863,171 @@ if linux_flat_explicit_also:
     database.unlink()
     v3.unlink()
     require_pristine()
-if args.flat_test_ordinary:
-    text_observations = []
-    for implementation, executable in [('stock', [bun, '--no-install', stock_entry]), ('native', candidate)]:
+@contextmanager
+def temporary_arm64_descendant():
+    git_directory = fixture / '.git'
+    identity = git_directory.lstat()
+    assert stat.S_ISDIR(identity.st_mode)
+    scratch = Path(tempfile.mkdtemp(prefix='.semctx-forward-git-', dir=fixture.parent))
+    copied, original = scratch / 'working', scratch / 'original'
+    try:
+        assert scratch.stat().st_dev == identity.st_dev
+        entries = list(git_directory.rglob('*'))
+        assert len(entries) <= 512
+        total = 0
+        for path in entries:
+            facts = path.lstat()
+            assert stat.S_ISREG(facts.st_mode) or stat.S_ISDIR(facts.st_mode), path
+            total += facts.st_size if stat.S_ISREG(facts.st_mode) else 0
+        assert total <= 4 * 1024 * 1024
         require_pristine()
-        observed = subprocess.run(
-            [*executable, 'index', '--record'], cwd=fixture, env=reader_env,
-            capture_output=True, timeout=90,
-        )
-        for extension, content in [('stdout', observed.stdout), ('stderr', observed.stderr),
-                                   ('exit', f'{observed.returncode}\n'.encode())]:
-            (evidence / f'ordinary-record-text-{implementation}.{extension}').write_bytes(content)
-        assert observed.returncode == 0 and not observed.stderr, observed
-        stdout, seals = re.subn(rb'(?m)^seal sha256:[a-f0-9]{64}$', b'seal <clock-bound>', observed.stdout)
-        assert seals == 1
-        sql = sqlite_observation(database)
-        metadata = {row['key']: row for row in sql['tables']['meta']}
-        assert len(metadata) == 10
-        indexed_at = metadata['indexed_at']['value']
-        metadata['indexed_at']['value'] = '<clock>'
-        for key in ('control_index_snapshot_v1', 'plane_a_index_snapshot_v1'):
-            snapshot = json.loads(metadata[key]['value'])
-            assert snapshot['capturedAt'] == indexed_at
-            snapshot['capturedAt'] = '<clock>'
-            if key == 'control_index_snapshot_v1':
-                snapshot['planeAIndexSnapshotHash'] = '<clock-bound-plane>'
-            metadata[key]['value'] = snapshot
-        state = v3.read_bytes()
-        checkpoint = json.loads(state)
-        assert checkpoint['recordedAt'] == indexed_at and state.count(indexed_at.encode()) == 1
-        assert checkpoint['version'] == 3 and checkpoint['verdict'] == 'PASS'
-        text_observations.append((stdout, sql, state.replace(indexed_at.encode(), b'<clock>'),
-                                  tuple(path.stat().st_mode & 0o777 for path in (database, v3))))
-        database.unlink()
-        v3.unlink()
-        require_pristine()
-    assert text_observations[0] == text_observations[1]
+        shutil.copytree(git_directory, copied)
+        git_directory.rename(original)
+        try:
+            copied.rename(git_directory)
+            try:
+                def checked_git(*argv, data=None, environment=env):
+                    return subprocess.run(
+                        [git, '--no-replace-objects', '-c', 'maintenance.auto=false', *argv],
+                        cwd=fixture, env=environment, input=data, capture_output=True, timeout=30, check=True,
+                    ).stdout.rstrip(b'\n').decode('ascii')
+
+                assert checked_git('rev-parse', '--verify', 'HEAD') == fixture_head
+                tree = checked_git('rev-parse', '--verify', 'HEAD^{tree}')
+                stamp = '2024-06-02T10:00:00Z'
+                author = {
+                    **env, 'GIT_AUTHOR_NAME': 'Semctx fixture', 'GIT_AUTHOR_EMAIL': 'fixture@example.invalid',
+                    'GIT_COMMITTER_NAME': 'Semctx fixture', 'GIT_COMMITTER_EMAIL': 'fixture@example.invalid',
+                    'GIT_AUTHOR_DATE': stamp, 'GIT_COMMITTER_DATE': stamp,
+                }
+                descendant = checked_git(
+                    '-c', 'commit.gpgsign=false', 'commit-tree', tree, '-p', fixture_head,
+                    data=b'Semctx ordinary TypeScript route at an unpinned HEAD\n', environment=author,
+                )
+                assert re.fullmatch(r'[a-f0-9]{40}', descendant) and descendant != fixture_head
+                checked_git('update-ref', '--no-deref', 'HEAD', descendant, fixture_head)
+                assert checked_git('rev-parse', '--verify', 'HEAD^{tree}') == tree
+                assert checked_git('rev-parse', '--verify', 'HEAD^') == fixture_head
+                require_pristine()
+                yield descendant, tree
+                assert checked_git('rev-parse', '--verify', 'HEAD') == descendant
+                assert checked_git('rev-parse', '--verify', 'HEAD^{tree}') == tree
+                require_pristine()
+            finally:
+                git_directory.rename(copied)
+        finally:
+            original.rename(git_directory)
+    finally:
+        if not original.exists():
+            shutil.rmtree(scratch)
+    assert git_directory.stat().st_ino == identity.st_ino
+    require_pristine()
+
+
+def arm64_forward_json(bun, stock_entry, reader_env):
+    receipt = {}
+    with temporary_arm64_descendant() as (descendant, tree):
+        refuse_unavailable_member(worker, 'arm64-forward-worker', b'V8 package member digest mismatch', ordinary=True)
+        refuse_unavailable_member(bundle / 'libexec/v8-inputs/flat-test-coverage.js', 'arm64-forward-coverage-proof',
+                                  b'worker status 256', ordinary=True)
+        results = []
+        for implementation, executable in [('stock', [bun, '--no-install', stock_entry]), ('native', candidate)]:
+            require_pristine()
+            try:
+                completed = subprocess.run(
+                    [*executable, 'index', '--record', '--json'],
+                    cwd=fixture, env=reader_env, capture_output=True, timeout=90,
+                )
+                for suffix, value in [('stdout', completed.stdout), ('stderr', completed.stderr),
+                                      ('exit', f'{completed.returncode}\n'.encode())]:
+                    (evidence / f'arm64-forward-json-{implementation}.{suffix}').write_bytes(value)
+                assert completed.returncode == 0 and not completed.stderr, completed
+                assert sorted(path.name for path in workspace.iterdir()) == [
+                    'config.json', 'semctx.db', 'verification-state.json',
+                ]
+                repository_unchanged()
+                report = json.loads(completed.stdout)
+                state = v3.read_bytes()
+                assert report['freshnessSeal']['repositoryRoot'] == str(fixture)
+                seal = report['freshnessSeal']
+                assert seal['headAtCapture'] == seal['indexedHeadCommit'] == json.loads(state)['headCommit'] == descendant
+                if implementation == 'stock':
+                    receipt = {
+                        'sameRoot': str(fixture), 'descendantHead': descendant, 'tree': tree,
+                        'bunStdoutSha256': hashlib.sha256(completed.stdout).hexdigest(),
+                        'bunSqliteSha256': hashlib.sha256(database.read_bytes()).hexdigest(),
+                        'bunV3Sha256': hashlib.sha256(state).hexdigest(),
+                    }
+                assert report['verification']['report']['verdict'] == 'PASS'
+                results.append((*comparison(report, sqlite_observation(database), state),
+                                tuple(path.stat().st_mode & 0o777 for path in (database, v3))))
+            finally:
+                for path in (database, v3):
+                    path.unlink(missing_ok=True)
+            require_pristine()
+        assert results[0] == results[1]
+    return receipt
+
+
+if args.linux_arm64_flat_ordinary_forward:
+    bun = Path(shutil.which('bun')).resolve(strict=True)
+    assert subprocess.check_output([bun, '--version']) == b'1.4.3\n'
+    stock_entry = Path(__file__).resolve().parents[4] / 'apps/cli/src/index.ts'
+    reader_env = {**env, 'BUN_RUNTIME_TRANSPILER_CACHE_PATH': '0', 'GIT_OPTIONAL_LOCKS': '0', 'NO_COLOR': '1'}
+    arm64_forward_receipt = arm64_forward_json(bun, stock_entry, reader_env)
+    assert verify_arm64_reference() == arm64_receipt_digest
+if args.flat_test_ordinary or args.linux_arm64_flat_ordinary_forward:
+    try:
+        text_observations = []
+        for implementation, executable in [('stock', [bun, '--no-install', stock_entry]), ('native', candidate)]:
+            require_pristine()
+            observed = subprocess.run(
+                [*executable, 'index', '--record'], cwd=fixture, env=reader_env,
+                capture_output=True, timeout=90,
+            )
+            for extension, content in [('stdout', observed.stdout), ('stderr', observed.stderr),
+                                       ('exit', f'{observed.returncode}\n'.encode())]:
+                (evidence / f'ordinary-record-text-{implementation}.{extension}').write_bytes(content)
+            assert observed.returncode == 0 and not observed.stderr, observed
+            stdout, seals = re.subn(rb'(?m)^seal sha256:[a-f0-9]{64}$', b'seal <clock-bound>', observed.stdout)
+            assert seals == 1
+            sql = sqlite_observation(database)
+            metadata = {row['key']: row for row in sql['tables']['meta']}
+            assert len(metadata) == 10
+            indexed_at = metadata['indexed_at']['value']
+            metadata['indexed_at']['value'] = '<clock>'
+            for key in ('control_index_snapshot_v1', 'plane_a_index_snapshot_v1'):
+                snapshot = json.loads(metadata[key]['value'])
+                assert snapshot['capturedAt'] == indexed_at
+                snapshot['capturedAt'] = '<clock>'
+                if key == 'control_index_snapshot_v1':
+                    snapshot['planeAIndexSnapshotHash'] = '<clock-bound-plane>'
+                metadata[key]['value'] = snapshot
+            state = v3.read_bytes()
+            checkpoint = json.loads(state)
+            assert checkpoint['recordedAt'] == indexed_at and state.count(indexed_at.encode()) == 1
+            assert checkpoint['version'] == 3 and checkpoint['verdict'] == 'PASS'
+            if args.linux_arm64_flat_ordinary_forward:
+                assert checkpoint['headCommit'] == fixture_head
+            text_observations.append((stdout, sql, state.replace(indexed_at.encode(), b'<clock>'),
+                                      tuple(path.stat().st_mode & 0o777 for path in (database, v3))))
+            database.unlink()
+            v3.unlink()
+            require_pristine()
+        assert text_observations[0] == text_observations[1]
+    finally:
+        if args.linux_arm64_flat_ordinary_forward:
+            for path in (database, v3):
+                path.unlink(missing_ok=True)
 if linux_arm_flat_test:
     assert verify_arm64_reference() == arm64_receipt_digest
 (evidence / 'receipt.json').write_text(json.dumps({
     **({'linuxArm64InstalledFlatTestRecordMatchesBun': True,
         'linuxArm64PrebuildReceiptSha256': arm64_receipt_digest,
         'linuxArm64LatePartialSQLiteMatchesIndexedGeneration': True} if linux_arm_flat_test else {}),
-    **({'ordinaryTsExtrasTextRecordMatchesBun': True} if args.flat_test_ordinary else {}),
+    **({'ordinaryTsExtrasTextRecordMatchesBun': True}
+       if args.flat_test_ordinary or args.linux_arm64_flat_ordinary_forward else {}),
+    **({'linuxArm64OrdinaryForward': arm64_forward_receipt} if args.linux_arm64_flat_ordinary_forward else {}),
     **({'seededTsExtrasRepeatMatchesBun': True, 'repeatSqliteBusyPreservedCheckpoint': True}
        if args.flat_test_repeat else {}),
     **({'linuxFlatStatusAndHealthMatchBun': True, 'linuxFlatReadRefusesMissingProof': True,

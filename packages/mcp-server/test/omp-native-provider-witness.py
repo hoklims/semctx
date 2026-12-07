@@ -682,7 +682,6 @@ def selected_gnu_payload(args, choice):
         args.source_commit, choice("tree"),
     )
     mode = v8.get("tsExtrasRecordMode")
-    assert not arm64 or "tsExtrasRecordMode" not in v8
     assert "tsExtrasRecordMode" not in v8 or (mode == "ordinary"
         and "libexec/v8-inputs/flat-test-coverage.js" in v8["runtime"])
     fixture = choice("fixture").resolve(strict=True)
@@ -792,7 +791,7 @@ def main():
         reference = choice("reference").resolve(strict=True)
         inventory, inventory_sha = choice("reference_inventory"), choice("reference_inventory_sha256")
         verify_stock_reference(inventory, inventory_sha, fixture, reference, include_bun_version=True)
-        ordinary_checkout = choice("checkout").resolve(strict=True) if mode == "ordinary" else None
+        ordinary_checkout = choice("checkout").resolve(strict=True) if TARGET == "linux-x64" and mode == "ordinary" else None
         selected_v8 = (runtime, fixture, reference, witness, inventory, inventory_sha, ordinary_checkout)
         native_tool_count = 39
         inputs = {receipt_prefix + "V8ProducerSha256": choice("producer_sha256"), "sourceTree": choice("tree"),

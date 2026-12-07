@@ -131,6 +131,12 @@ pub(super) fn run_closed_direct_types(args: &ParsedArgs<'_>) -> i32 {
         target_os = "linux",
         target_arch = "x86_64",
         target_env = "gnu"
+    ),
+    all(
+        feature = "typescript-v8-linux-arm64-flat-test-ordinary-record-preview",
+        target_os = "linux",
+        target_arch = "aarch64",
+        target_env = "gnu"
     )
 ))]
 pub(super) fn ordinary_record(args: &ParsedArgs<'_>) -> bool {
@@ -259,29 +265,29 @@ pub(super) fn run_flat_test_coverage(args: &ParsedArgs<'_>) -> i32 {
     target_arch = "aarch64",
     target_env = "gnu"
 ))]
+mod linux_arm64;
+
+#[cfg(all(
+    feature = "typescript-v8-linux-arm64-flat-test-record-preview",
+    target_os = "linux",
+    target_arch = "aarch64",
+    target_env = "gnu"
+))]
 pub(super) fn run_flat_test_coverage(args: &ParsedArgs<'_>) -> i32 {
-    run_explicit(args, FLAT_TEST_COVERAGE_FLAG, |anchor| {
-        let root = anchor.root_path();
-        layout(root, None, false, false)?;
-        let before = capture_clean_git(root)?;
-        let head = observe_clean_status(&before.1).map_err(|error| format!("{error:?}"))?;
-        let at = time::OffsetDateTime::now_utc().format(TIMESTAMP)?;
-        let proof_pin = include_str!(
-            "../../../legacy-typescript-preview/tests/native-v8-musl-arm64/driver/flat-test-coverage.sha256"
-        ).trim();
-        if option_env!("SEMCTX_PRIVATE_V8_FLAT_TEST_PROOF_SHA256") != Some(proof_pin) {
-            return Err("missing or mismatched package V8 flat test proof pin".into());
-        }
-        let (worker, frozen) = installed_paths()?;
-        let _package_directories = open_nofollow_directory_chain(&frozen)?;
-        let (length, pin) = installed_worker_pins()?;
-        let retained =
-            semctx_legacy_ts_observe::observation::prove_flat_test_workspace_linux_arm64(
-                root, &at, &worker, length, pin, &frozen,
-            )?;
-        validate_flat_test_documents(retained.observation(), root)?;
-        finish_flat_record(anchor, &before, head, &at, retained, None, || Ok(()))
-    })
+    run_explicit(args, FLAT_TEST_COVERAGE_FLAG, linux_arm64::first_record)
+}
+
+#[cfg(all(
+    feature = "typescript-v8-linux-arm64-flat-test-ordinary-record-preview",
+    target_os = "linux",
+    target_arch = "aarch64",
+    target_env = "gnu"
+))]
+pub(super) fn run_flat_test_linux_arm64_ordinary(
+    anchor: &FirstIndexWorkspace,
+    json_output: bool,
+) -> Option<i32> {
+    linux_arm64::run_ordinary(anchor, json_output)
 }
 
 #[cfg(all(

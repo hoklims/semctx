@@ -133,6 +133,8 @@ def observe(args):
     if selected:
         receipt.update(schemaVersion=3, profile="gnu-arm64-v8-flat-test-prebuild",
                        tsExtras=observe_ts_extras(args, runtime))
+        if args.ts_extras_ordinary:
+            receipt["tsExtrasRecordMode"] = "ordinary"
     return receipt
 
 
@@ -190,9 +192,12 @@ def main():
     parser.add_argument("--receipt-sha256", type=hexadecimal(64))
     parser.add_argument("--ts-extras-fixture", type=Path)
     parser.add_argument("--ts-extras-reference", type=Path)
+    parser.add_argument("--ts-extras-ordinary", action="store_true")
     args = parser.parse_args()
     if (args.ts_extras_fixture is None) != (args.ts_extras_reference is None):
         parser.error("ts-extras fixture and raw reference are required together")
+    if args.ts_extras_ordinary and (args.operation != "observe" or args.ts_extras_fixture is None):
+        parser.error("--ts-extras-ordinary requires observe and both measured ts-extras inputs")
     if (args.operation == "verify") != (args.receipt_sha256 is not None):
         parser.error("--receipt-sha256 is required for verify only")
     if args.operation == "observe":
@@ -204,6 +209,9 @@ def main():
         measurement, raw = inspect_file(args.receipt, 64 * 1024, retain=True)
         if measurement["sha256"] != args.receipt_sha256:
             raise ValueError("receipt digest mismatch")
+        args.ts_extras_ordinary = json.loads(raw).get("tsExtrasRecordMode") == "ordinary"
+        if args.ts_extras_ordinary and args.ts_extras_fixture is None:
+            raise ValueError("ordinary receipt requires both measured ts-extras inputs")
         if raw != canonical(observe(args)):
             raise ValueError("retained input observations differ")
         print(args.receipt_sha256)
