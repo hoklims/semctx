@@ -1,21 +1,21 @@
 mod acquire;
 mod analyze;
+mod claims;
 mod preview;
 mod sidecar;
 
 pub use acquire::{CapturedSources, capture_typescript_sources};
 pub use analyze::analyze_typescript_root;
+pub use claims::build_claims;
 pub use preview::{
     analyze_typescript_preview, analyze_typescript_preview_snapshot,
     observe_typescript_preview_snapshot,
 };
 
-use context_scoring::compute_confidence;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::Read;
-use unicode_normalization::UnicodeNormalization;
 
 #[derive(Deserialize)]
 struct CapturedBatch {
@@ -72,81 +72,6 @@ fn evidence_id(reference: &Value) -> Result<String, String> {
     Ok(format!("ev:{source_kind}:{path}:{start}:{end}"))
 }
 
-fn slug(statement: &str) -> String {
-    let ascii: String = statement
-        .to_lowercase()
-        .nfkd()
-        .filter(char::is_ascii)
-        .collect();
-    let mut slug = ascii
-        .split(|character: char| !character.is_ascii_alphanumeric())
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("-");
-    if slug.is_empty() {
-        slug.push_str("empty");
-    }
-    slug.truncate(40);
-    slug
-}
-
-#[derive(Clone, Copy)]
-enum ClaimKind {
-    Behavior,
-    Contract,
-}
-
-fn build_claim(kind: ClaimKind, statement: String, subjects: &[&Value]) -> Result<Value, String> {
-    let (kind, status, authority, freshness, tags) = match kind {
-        ClaimKind::Behavior => ("behavior", "tested", 0.85, 0.85, &["behavior"][..]),
-        ClaimKind::Contract => (
-            "contract",
-            "statically_verified",
-            0.95,
-            0.9,
-            &["contract", "exported"][..],
-        ),
-    };
-    let subjects_ids = subjects
-        .iter()
-        .map(|subject| text(subject, "id"))
-        .collect::<Result<Vec<_>, _>>()?;
-    let hash = format!("{}::{statement}", subjects_ids.join("|"))
-        .encode_utf16()
-        .fold(0x811c9dc5u32, |hash, unit| {
-            (hash ^ u32::from(unit)).wrapping_mul(0x01000193)
-        });
-    let mut source_kinds = BTreeSet::new();
-    let mut evidence_seen = BTreeSet::new();
-    let mut evidence_ids = Vec::new();
-    for subject in subjects {
-        for reference in evidence_references(subject)? {
-            source_kinds.insert(text(reference, "sourceKind")?);
-            let id = evidence_id(reference)?;
-            if evidence_seen.insert(id.clone()) {
-                evidence_ids.push(id);
-            }
-        }
-    }
-    let mut subjects_seen = BTreeSet::new();
-    let subject_node_ids = subjects_ids
-        .into_iter()
-        .filter(|id| subjects_seen.insert(*id))
-        .collect::<Vec<_>>();
-    Ok(json!({
-        "id": format!("claim:{kind}:{}-{hash:08x}", slug(&statement)),
-        "kind": kind,
-        "statement": statement,
-        "subjectNodeIds": subject_node_ids,
-        "evidenceIds": evidence_ids,
-        "authority": authority,
-        "freshness": freshness,
-        "confidence": compute_confidence(authority, freshness, source_kinds.len() as f64)?,
-        "verificationStatus": status,
-        "tags": tags,
-    }))
-}
-
 fn ordered_rows<'a>(rows: impl IntoIterator<Item = (&'a str, Value)>) -> Vec<Value> {
     let mut keyed: Vec<_> = rows.into_iter().collect();
     keyed.sort_by(|(left, _), (right, _)| left.encode_utf16().cmp(right.encode_utf16()));
@@ -196,58 +121,34 @@ fn project_batch(batch: CapturedBatch) -> Result<Value, String> {
             }
         }
     }
-    let mut coverage: BTreeMap<&str, Vec<(&str, &Value)>> = BTreeMap::new();
-    for (id, edge) in &edges {
+    for edge in edges.values() {
         let from = text(edge, "from")?;
         let to = text(edge, "to")?;
-        let (Some(source), Some(target)) = (nodes.get(from), nodes.get(to)) else {
+        let (Some(source), Some(_)) = (nodes.get(from), nodes.get(to)) else {
             return Err("missing graph endpoint".into());
         };
-        if edge["kind"] == "covers" {
-            if source["kind"] != "test" {
-                return Err("invalid coverage source".into());
-            }
-            coverage.entry(from).or_default().push((id, target));
+        if edge["kind"] == "covers" && source["kind"] != "test" {
+            return Err("invalid coverage source".into());
         }
     }
-    let mut claims = BTreeMap::new();
-    for (id, node) in &nodes {
+    for node in nodes.values() {
         let kind = text(node, "kind")?;
-        let name = text(node, "name")?;
-        let claim = match kind {
-            "interface" | "type" if node["exported"] == true => build_claim(
-                ClaimKind::Contract,
-                format!("Exported {kind} \"{name}\" is a public, compiler-enforced contract."),
-                &[node],
-            )?,
-            "test" => {
-                let Some(targets) = coverage.get_mut(id) else {
-                    continue;
-                };
-                targets
-                    .sort_by(|(left, _), (right, _)| left.encode_utf16().cmp(right.encode_utf16()));
-                let subjects = std::iter::once(*node)
-                    .chain(targets.iter().map(|(_, node)| *node))
-                    .collect::<Vec<_>>();
-                build_claim(
-                    ClaimKind::Behavior,
-                    format!("Behaviour covered by test {name}."),
-                    &subjects,
-                )?
-            }
-            "repository" | "module" | "function" | "class" | "interface" | "type" | "enum" => {
-                continue;
-            }
-            _ => return Err(format!("unsupported node kind {kind}")),
-        };
-        claims.insert(text(&claim, "id")?.to_owned(), claim);
+        text(node, "name")?;
+        if !matches!(
+            kind,
+            "repository" | "module" | "function" | "class" | "interface" | "type" | "enum" | "test"
+        ) {
+            return Err(format!("unsupported node kind {kind}"));
+        }
     }
+    let graph = json!({
+        "nodes": ordered_rows(nodes.into_iter().map(|(id, row)| (id, row.clone()))),
+        "edges": ordered_rows(edges.into_iter().map(|(id, row)| (id, row.clone()))),
+    });
+    let claims = build_claims(&graph)?;
     Ok(json!({
-        "graph": {
-            "nodes": ordered_rows(nodes.into_iter().map(|(id, row)| (id, row.clone()))),
-            "edges": ordered_rows(edges.into_iter().map(|(id, row)| (id, row.clone()))),
-        },
+        "graph": graph,
         "evidence": ordered_rows(evidence.iter().map(|(id, row)| (id.as_str(), row.clone()))),
-        "claims": ordered_rows(claims.iter().map(|(id, row)| (id.as_str(), row.clone()))),
+        "claims": claims,
     }))
 }
