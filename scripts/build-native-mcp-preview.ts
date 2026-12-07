@@ -9,8 +9,14 @@ import { cargoExecutable, preparePinnedPythonAssets } from "./native-python-asse
 import { authorizationPreviewFeatures, copyGnuArmV8Assets, fileDigest, gnu217ProductPreviewFlag, gnu217ProductSource, prepareProductPreview, productPreviewFeatures, productReceiptName, productSource, readGnuArmV8Input, requireGnu217Artifact, requireProductPreviewHost, splitGnuArmV8Args } from "./native-product-preview";
 import { buildPortablePluginArtifacts, writePortableTypeScriptLibs } from "./build-plugin-runtime";
 
+import { copyDarwinV8ProductAssets, darwinV8Feature, readDarwinV8Input, splitDarwinV8Args, verifyDarwinV8ProductAssets } from "./native-darwin-v8-product";
+
 const root = resolve(import.meta.dir, "..");
-const { args, v8Coordinates } = splitGnuArmV8Args(process.argv.slice(2));
+
+
+const darwinArgs = splitDarwinV8Args(process.argv.slice(2));
+const { args, v8Coordinates } = splitGnuArmV8Args(darwinArgs.args);
+if (darwinArgs.coordinates && v8Coordinates) throw new Error("expected one private V8 input");
 const mode = args[0];
 const hybridCli = mode === "--hybrid-cli";
 const nativeMcp = mode === "--native";
@@ -59,6 +65,8 @@ if (pinnedPython && windowsBuild && !windowsPlainPython) {
 }
 const productTarget = productPreview ? requireProductPreviewHost(target, productProducer) : undefined;
 const v8 = v8Coordinates ? await readGnuArmV8Input(v8Coordinates, productProducer, productTarget, root) : undefined;
+if (darwinArgs.coordinates && productProducer) throw new Error("Darwin V8 requires the ordinary product builder");
+const darwin = darwinArgs.coordinates ? readDarwinV8Input(darwinArgs.coordinates, productTarget, root) : undefined;
 const output = resolve(requestedOutput);
 if (existsSync(output)) throw new Error("output already exists");
 
@@ -73,7 +81,7 @@ const continuationFeatures = continuationPreview
     : "handoff-explain-preview,reconcile-diff-preview,resume-v2-preview,unix-mcp-change-open-proof"
   : undefined;
 const changeOpenFeature = changeOpenPreview ? "unix-mcp-change-open-proof" : undefined;
-const feature = productTarget ? productPreviewFeatures(productTarget, v8 !== undefined) : pythonFeature === "python-workspace-unflagged-preview"
+const feature = productTarget ? productPreviewFeatures(productTarget, v8 !== undefined) + (darwin ? "," + darwinV8Feature : "") : pythonFeature === "python-workspace-unflagged-preview"
   ? `${pythonFeature},sql-python-ordinary-record-preview`
   : pythonFeature ?? reconcileFeature ?? continuationFeatures ?? changeOpenFeature;
 const nativeFeatures = [
@@ -88,7 +96,7 @@ try {
   const python = pinnedPython
     ? preparePinnedPythonAssets(root, staging, "rust/app/Cargo.toml", nativeFeatures, target)
     : undefined;
-  const product = productPreview ? prepareProductPreview(root, staging, nativeFeatures, target, productProducer, v8) : undefined;
+  const product = productPreview ? prepareProductPreview(root, staging, nativeFeatures, target, productProducer, v8, darwin) : undefined;
   const expectedPackage = product ?? python;
   const built = Bun.spawnSync(
     ["cargo", "build", "--release", "--locked", "--manifest-path", "rust/app/Cargo.toml",
@@ -125,6 +133,10 @@ try {
     writeFileSync(join(dist, productReceiptName), JSON.stringify({ ...product.receipt, artifactSha256 }) + "\n", { flag: "wx" });
   }
   if (v8) await copyGnuArmV8Assets(v8.directory, dist, v8.receipt);
+  if (darwin) {
+    verifyDarwinV8ProductAssets(darwin.directory, darwin.receipt, root);
+    copyDarwinV8ProductAssets(darwin.directory, dist, darwin.receipt);
+  }
   if (native || hybridCli) copyFileSync(executable, join(dist, compiled));
   if (native) {
     if (nativeMcp) copyFileSync(executable, join(dist, `semctx-mcp${suffix}`));

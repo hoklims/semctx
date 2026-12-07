@@ -3,7 +3,8 @@ import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-import { fileDigest, gnu217ProductReceiptSchema, gnu217ProductSource, productPreviewPlatform, productReceiptSchema, productSource, requireProductPreviewHost, verifyGnuArmV8Assets } from "./native-product-preview";
+import { darwinV8ProductReceiptSchema, fileDigest, gnu217ProductReceiptSchema, gnu217ProductSource, productPreviewPlatform, productReceiptSchema, productSource, requireProductPreviewHost, verifyGnuArmV8Assets } from "./native-product-preview";
+import { verifyDarwinV8ProductAssets } from "./native-darwin-v8-product";
 import { z } from "../packages/core/node_modules/zod";
 
 const [builtPath, consumerPath, checkoutPath, featureOffPath, ...extra] = process.argv.slice(2);
@@ -28,12 +29,17 @@ const json = (path: string): unknown => JSON.parse(readFileSync(path, "utf8"));
 const builtManifest = readFileSync(join(built, "package.json"));
 const rawManifest: unknown = JSON.parse(builtManifest.toString());
 const {name, version} = manifestSchema.parse(rawManifest);
-const hasGnu217 = typeof rawManifest === "object" && rawManifest !== null && "semctxGnu217ProductPreview" in rawManifest;
-const receipt = hasGnu217
-  ? manifestSchema.extend({ semctxGnu217ProductPreview: gnu217ProductReceiptSchema, semctxProductPreview: z.undefined() })
-    .parse(rawManifest).semctxGnu217ProductPreview
-  : manifestSchema.extend({ semctxProductPreview: productReceiptSchema, semctxGnu217ProductPreview: z.undefined() })
-    .parse(rawManifest).semctxProductPreview;
+const manifestCoordinate = manifestSchema.extend({
+  semctxDarwinV8ProductPreview: z.unknown(),
+  semctxGnu217ProductPreview: z.unknown(),
+  semctxProductPreview: z.unknown(),
+}).parse(rawManifest);
+const hasGnu217 = manifestCoordinate.semctxGnu217ProductPreview !== undefined;
+const hasDarwin = manifestCoordinate.semctxDarwinV8ProductPreview !== undefined;
+assert.equal(Number(hasGnu217) + Number(hasDarwin) + Number(manifestCoordinate.semctxProductPreview !== undefined), 1);
+const receipt = hasDarwin ? darwinV8ProductReceiptSchema.parse(manifestCoordinate.semctxDarwinV8ProductPreview)
+  : hasGnu217 ? gnu217ProductReceiptSchema.parse(manifestCoordinate.semctxGnu217ProductPreview)
+    : productReceiptSchema.parse(manifestCoordinate.semctxProductPreview);
 if (hasGnu217) assert.equal(platform, "linux-arm64");
 requireProductPreviewHost(receipt.target);
 const readSource = () => hasGnu217 ? gnu217ProductSource(root, receipt.head) : productSource(root);
@@ -77,8 +83,13 @@ async function archivedDigest(name: string) {
 
 const v8 = "v8" in receipt ? receipt.v8 : undefined;
 if (v8) {
-  await verifyGnuArmV8Assets(built, v8);
-  await verifyGnuArmV8Assets(pkg, v8);
+  if (v8.profile === "darwin-arm64-v8-prebuild") {
+    verifyDarwinV8ProductAssets(built, v8, root);
+    verifyDarwinV8ProductAssets(pkg, v8, root);
+  } else {
+    await verifyGnuArmV8Assets(built, v8);
+    await verifyGnuArmV8Assets(pkg, v8);
+  }
   for (const [member, measurement] of Object.entries(v8.runtime)) {
     assert.equal(await archivedDigest(member), measurement.sha256, member);
   }
@@ -290,7 +301,8 @@ assert.deepEqual(readSource(), source);
 assert.deepEqual(readFileSync(join(consumer, "package-lock.json")), lockBytes);
 assert.equal("sha512-" + await fileDigest(archive, "sha512", "base64"), integrity);
 for (const binary of [semctx, mcp]) assert.equal(await fileDigest(binary, "sha256", "hex"), receipt.artifactSha256);
-if (v8) await verifyGnuArmV8Assets(pkg, v8);
+if (v8?.profile === "darwin-arm64-v8-prebuild") verifyDarwinV8ProductAssets(pkg, v8, root);
+else if (v8) await verifyGnuArmV8Assets(pkg, v8);
 console.log(JSON.stringify({
   ...receipt, npmIntegrity: integrity, npmLockSha256: new Bun.CryptoHasher("sha256").update(lockBytes).digest("hex"),
 }));

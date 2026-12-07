@@ -3,6 +3,7 @@ import { deepEqual } from "node:assert/strict";
 import { dirname, join, resolve } from "node:path";
 import { preparePinnedPythonAssets } from "./native-python-assets";
 import { legacyTypeScriptNotices, rustObserverNotices, stagePinnedRustGrammar } from "./native-producer-notices";
+import { darwinV8Feature, darwinV8InputSchema, darwinV8Target, workerPath, type readDarwinV8Input } from "./native-darwin-v8-product";
 import { z } from "../packages/core/node_modules/zod";
 
 export const productReceiptName = "semctx-product-preview.json";
@@ -196,6 +197,13 @@ function matchingProduct({target, rustVersion, features}: z.infer<typeof product
 
 export const productReceiptSchema = productReceiptFields.extend({ producerLibc: z.undefined(), v8: z.undefined() })
   .refine(matchingProduct, "product preview Rust host and features must match the receipt target");
+export const darwinV8ProductReceiptSchema = productReceiptFields.extend({
+  target: z.literal(darwinV8Target), v8: darwinV8InputSchema,
+}).strict().refine(value =>
+  value.head === value.v8.sourceHead
+    && value.rustVersion.split(/\r?\n/u).includes("host: " + value.target)
+    && value.features === "native-only," + productPreviewFeatures(value.target) + "," + darwinV8Feature,
+  "Darwin V8 product receipt must match the pinned target and features");
 const gnu217Targets = z.enum([productTargets["linux-arm64"], productTargets["linux-x64"]]);
 
 export function gnu217ProductTarget() {
@@ -291,7 +299,7 @@ export function requireGnu217Artifact(binary: string, root: string): void {
   }
 }
 
-export function prepareProductPreview(root: string, staging: string, features: string, target: string | undefined, producer?: typeof gnu217ProductPreviewFlag, v8?: Awaited<ReturnType<typeof readGnuArmV8Input>>) {
+export function prepareProductPreview(root: string, staging: string, features: string, target: string | undefined, producer?: typeof gnu217ProductPreviewFlag, v8?: Awaited<ReturnType<typeof readGnuArmV8Input>>, darwin?: ReturnType<typeof readDarwinV8Input>) {
   const nativeTarget = requireProductPreviewHost(target, producer);
   const source = producer ? gnu217ProductSource(root) : productSource(root);
   const rustc = producer ? Bun.which("rustc") : output(["rustup", "which", "--toolchain", productRust, "rustc"], root);
@@ -303,16 +311,19 @@ export function prepareProductPreview(root: string, staging: string, features: s
   if (!rustVersion.split(/\r?\n/u).includes("host: " + nativeTarget) || !/^release: 1\.95\.0$/mu.test(rustVersion)) {
     throw new Error("product preview requires Rust 1.95.0 with native host " + nativeTarget);
   }
+  const worker = darwin?.receipt.runtime[workerPath] ?? v8?.receipt.runtime[gnuArmV8Worker];
   const toolchain = { ...process.env, RUSTUP_TOOLCHAIN: productRust, RUSTC: rustc,
-    SEMCTX_PRIVATE_V8_WORKER_SHA256: v8?.receipt.runtime[gnuArmV8Worker].sha256,
-    SEMCTX_PRIVATE_V8_WORKER_LENGTH: v8?.receipt.runtime[gnuArmV8Worker].size.toString(),
+    SEMCTX_PRIVATE_V8_WORKER_SHA256: worker?.sha256,
+    SEMCTX_PRIVATE_V8_WORKER_LENGTH: worker?.size.toString(),
+    SEMCTX_PRIVATE_V8_WORKER_CDHASH: darwin?.receipt.workerCdHash,
   };
   const vendor = join(root, "packages/rust-analyzer/vendor");
   const rust = join(staging, "rust-inputs");
   mkdirSync(rust);
   stagePinnedRustGrammar(root, vendor, rust);
-  const ts = v8 ? join(v8.directory, "libexec/v8-inputs") : join(staging, "typescript-inputs");
-  if (!v8) {
+  const retained = darwin ?? v8;
+  const ts = retained ? join(retained.directory, "libexec/v8-inputs") : join(staging, "typescript-inputs");
+  if (!retained) {
     const prepared = Bun.spawnSync([process.execPath, join(root, "scripts/build-legacy-typescript-preview.ts"),
       root, ts, "--prepare-inputs"], { cwd: root, stdout: "inherit", stderr: "inherit" });
     if (prepared.exitCode !== 0) throw new Error("pinned legacy TypeScript inputs failed");
@@ -324,7 +335,7 @@ export function prepareProductPreview(root: string, staging: string, features: s
     ...rustObserverNotices(root, vendor, python.packages),
   ];
   return {
-    receipt: { ...source, target: nativeTarget, rustVersion, features, ...(v8 ? { v8: v8.receipt } : {}) },
+    receipt: { ...source, target: nativeTarget, rustVersion, features, ...(retained ? { v8: retained.receipt } : {}) },
     notice: notices.join("\n"),
     packageId: python.packageId,
     env: { ...toolchain,

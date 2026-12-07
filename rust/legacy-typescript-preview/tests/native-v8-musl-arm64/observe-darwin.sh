@@ -21,6 +21,12 @@ if [[ "$flat_record" == 1 ]]; then
   test "$machine" = arm64
 fi
 closed_auto_npm="${SEMCTX_DARWIN_TS_CLOSED_AUTO_NPM:-0}"
+product_prebuild="${SEMCTX_DARWIN_V8_PRODUCT_PREBUILD:-}"
+if [[ -n "$product_prebuild" ]]; then
+  test "$machine" = arm64
+  test "$closed_auto" = 1
+  test "$closed_auto_npm" = 0
+fi
 if [[ "$closed_auto_npm" == 1 ]]; then
   test "$machine" = arm64
   test "$closed_auto" = 1
@@ -147,6 +153,12 @@ fi
 test ! -s "$hello/wrong-cdhash.stdout"
 grep -Fq 'loaded CDHash refused' "$hello/wrong-cdhash.stderr"
 printf '%s\n' "$signed_cdhash" > "$hello/suspended-worker.cdhash"
+if [[ -n "$product_prebuild" ]]; then
+  bun "$checkout/scripts/native-darwin-v8-product.ts" --prepare \
+    "$checkout" "$binary" "$frozen" "$product_prebuild" "$(git -C "$checkout" rev-parse --verify HEAD)" \
+    "$worker_bytes" "$binary_sha" "$signed_cdhash" > "$evidence/product-v8-prebuild.sha256"
+  exit 0
+fi
 if [[ "$machine" == arm64 && "${SEMCTX_DARWIN_TS_FLAT_DEPENDENCY_WITNESS:-0}" == 1 ]]; then
   flat_fixture="$work/flat-ts-extras"
   flat_vendor="$work/flat-vendor"
