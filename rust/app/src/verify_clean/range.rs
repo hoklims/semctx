@@ -24,6 +24,7 @@ pub(crate) struct RangeAnchors {
     pub(crate) merge_base: String,
 }
 
+#[derive(PartialEq, Eq)]
 pub(crate) struct Refusal {
     code: &'static str,
     message: String,
@@ -31,6 +32,10 @@ pub(crate) struct Refusal {
 }
 
 impl Refusal {
+    pub(crate) fn names_reference(&self) -> bool {
+        self.details.get("base").is_some() || self.details.get("head").is_some()
+    }
+
     pub(crate) fn outcome(self) -> Outcome {
         let color = index_read::color_enabled();
         let label = index_read::paint("ERROR", 31, color);

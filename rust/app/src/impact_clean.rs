@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 
 pub(crate) enum Outcome {
     Report(String),
+    RangeRefused(crate::verify_clean::range::Refusal),
     LinkedOutput {
         destination: PathBuf,
         linked: PathBuf,
@@ -34,6 +35,7 @@ impl Outcome {
                 println!("{report}");
                 0
             }
+            Self::RangeRefused(refusal) => refusal.outcome().write(),
             Self::LinkedOutput {
                 destination,
                 linked,
@@ -143,14 +145,18 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
             {
                 return Some(report);
             }
-            if source.base.is_some() {
-                return observe_committed_sql_addition(root, &source);
-            }
-            if source.staged {
+            if source.base.is_some() || source.staged {
                 return None;
             }
             observe_dirty_sql_impact(root, &source)
-        })?;
+        });
+    let report = match report {
+        Some(report) => report,
+        None => match observe_committed_sql_addition(root, &source)? {
+            Ok(report) => report,
+            Err(refusal) => return Some(Outcome::RangeRefused(refusal)),
+        },
+    };
     let json = if as_json || output.is_some() {
         Some(serde_json::to_string_pretty(&report).ok()?)
     } else {
@@ -437,12 +443,37 @@ fn observe_clean_impact(
     ))
 }
 
-fn observe_committed_sql_addition(root: &Path, source: &Source<'_>) -> Option<Value> {
+fn observe_committed_sql_addition(
+    root: &Path,
+    source: &Source<'_>,
+) -> Option<Result<Value, crate::verify_clean::range::Refusal>> {
     use crate::verify_clean::range::{observe, require_local_history};
 
     let base = source.base?;
     require_local_history(root)?;
-    let range = observe(root, base, source.head)?.ok()?;
+    let range = match observe(root, base, source.head)? {
+        Ok(range) => range,
+        Err(refusal) => {
+            observe_clean_impact(
+                root,
+                &Source {
+                    base: None,
+                    head: "HEAD",
+                    staged: false,
+                },
+                |capture| capture["config"]["version"] == 1,
+                decode_plain_sql_range_facts,
+                index_read::mcp_status,
+            )?;
+            if !refusal.names_reference()
+                || observe(root, base, source.head)?.err()? != refusal
+                || require_local_history(root).is_none()
+            {
+                return None;
+            }
+            return Some(Err(refusal));
+        }
+    };
     let diff = legacy_modified_hunks(&range.diff).ok()?;
     let (&path, hunks) = diff.first_key_value()?;
     if diff.len() != 1 {
@@ -466,23 +497,14 @@ fn observe_committed_sql_addition(root: &Path, source: &Source<'_>) -> Option<Va
         &pinned,
         |capture| capture["config"]["version"] == 1,
         |snapshot| {
-            let facts = decode_sql_facts(snapshot)?;
-            let nodes = facts["graph"]["nodes"].as_array();
-            let ordinary = nodes.is_some_and(|nodes| {
+            let facts = decode_plain_sql_range_facts(snapshot)?;
+            if !facts["graph"]["nodes"].as_array().is_some_and(|nodes| {
                 nodes
                     .iter()
-                    .all(|node| matches!(node["kind"].as_str(), Some("repository" | "migration")))
-                    && nodes
-                        .iter()
-                        .any(|node| node["id"] == id && node["filePath"] == path)
-            });
-            let edges = facts["graph"]["edges"].as_array();
-            if !ordinary
-                || facts["claims"] != json!([])
-                || !edges.is_some_and(|edges| edges.iter().all(|edge| edge["kind"] == "belongs_to"))
-            {
+                    .any(|node| node["id"] == id && node["filePath"] == path)
+            }) {
                 return Err(
-                    std::io::Error::other("range graph is outside the SQL impact profile").into(),
+                    std::io::Error::other("range path is outside the SQL impact profile").into(),
                 );
             }
             Ok(facts)
@@ -510,7 +532,25 @@ fn observe_committed_sql_addition(root: &Path, source: &Source<'_>) -> Option<Va
     });
     report["blastRadius"]["known"]["files"] = json!([path]);
     report["blastRadius"]["rationale"] = json!(["WITHIN_CHANGED_FILES"]);
-    Some(report)
+    Some(Ok(report))
+}
+
+fn decode_plain_sql_range_facts(
+    snapshot: IndexHealthSnapshot,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    let facts = decode_sql_facts(snapshot)?;
+    let nodes = facts["graph"]["nodes"].as_array();
+    let edges = facts["graph"]["edges"].as_array();
+    if !nodes.is_some_and(|nodes| {
+        nodes
+            .iter()
+            .all(|node| matches!(node["kind"].as_str(), Some("repository" | "migration")))
+    }) || facts["claims"] != json!([])
+        || !edges.is_some_and(|edges| edges.iter().all(|edge| edge["kind"] == "belongs_to"))
+    {
+        return Err(std::io::Error::other("range graph is outside the SQL impact profile").into());
+    }
+    Ok(facts)
 }
 
 fn matches_index(index: &IndexInputs, seal: &Value) -> bool {
