@@ -20,8 +20,10 @@ use serde_json::{Value, json};
 use crate::semantic_slice::indexing::IndexingSemantics;
 
 mod attestations;
+mod health;
 mod status;
 
+pub(crate) use health::{mcp_report as mcp_health, run as run_health};
 pub(crate) use status::mcp_report as mcp_status;
 pub(crate) use status::run as run_status;
 

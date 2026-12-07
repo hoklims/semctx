@@ -1206,8 +1206,10 @@ fn call(
     let started = Instant::now();
     match bounded_report(operation, root, &request, budget, cap, cancellation) {
         Ok(report)
-            if matches!(tool, Tool::ControlStatus | Tool::AltitudeAuthority)
-                && report.get("readinessError").is_some() =>
+            if matches!(
+                tool,
+                Tool::ControlStatus | Tool::AltitudeAuthority | Tool::IndexHealth
+            ) && report.get("readinessError").is_some() =>
         {
             match report["readinessError"].as_str() {
                 Some("CONFIG_INVALID") => {

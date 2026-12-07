@@ -170,7 +170,9 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
                     }
                     crate::index_typescript_status::windows_flat::mcp_status(root)
                 });
-                status.or_else(|| Some(crate::index_repository::mcp_status(root)))
+                #[cfg(all(feature = "native-only", any(unix, windows)))]
+                let status = status.or_else(|| Some(crate::index_repository::mcp_status(root)));
+                status
             }
             "preview_semantic_inspect" => {
                 crate::semantic_inspect::mcp_report(root, request["id"].as_str()?)
@@ -235,7 +237,22 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
                     }
                     crate::index_typescript_status::windows_flat::mcp_index_health(root)
                 });
-                semctx_index_health_projection::project_index_health_data(health?, request).ok()
+                match health {
+                    Some(health) => {
+                        semctx_index_health_projection::project_index_health_data(health, request)
+                            .ok()
+                    }
+                    None => {
+                        #[cfg(all(feature = "native-only", any(unix, windows)))]
+                        {
+                            Some(crate::index_repository::mcp_health(root, request))
+                        }
+                        #[cfg(not(all(feature = "native-only", any(unix, windows))))]
+                        {
+                            None
+                        }
+                    }
+                }
             }
             _ => None,
         }

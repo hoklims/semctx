@@ -489,7 +489,7 @@ try {
     const before = activeState();
     assert.ok(before.transactionOpen);
     for (const command of ["status", "index-health", "verify", "impact"]) {
-      if (flavor === "native-only" && command === "status") {
+      if (flavor === "native-only" && (command === "status" || command === "index-health")) {
         const output = nativeOnly(command);
         assert.equal(output.code, 1, output.stderr);
         assert.equal(output.stdout, "");
@@ -537,7 +537,20 @@ try {
   } else {
     assertNativeRefusal("status");
   }
-  assertNativeRefusal("index-health");
+  if (flavor === "native-only") {
+    const output = nativeOnly("index-health");
+    assert.equal(output.code, 3, output.stderr);
+    assert.equal(output.stderr, "");
+    const report = JSON.parse(output.stdout);
+    assert.equal(report.binding.status, "valid");
+    assert.equal(report.freshness.verdict, "UNSEALED");
+    assert.equal(report.freshness.canRunHighRiskControl, false);
+    assert.deepEqual(report.freshness.reasons, ["INDEX_SNAPSHOT_INVALID"]);
+    assert.equal(report.coverage.status, "insufficient");
+    assert.deepEqual(report.reasonSummary, ["CURRENT_STATE_UNSEALED", "NEGATIVE_COMPLETENESS_MISSING"]);
+  } else {
+    assertNativeRefusal("index-health");
+  }
   const restoreDatabase = new Database(editedDatabase);
   restoreDatabase.run("UPDATE meta SET value = ? WHERE key = ?", [hunks.value, hunkKey]);
   restoreDatabase.close();
@@ -587,7 +600,14 @@ try {
   } else {
     assertNativeRefusal("status");
   }
-  assertNativeRefusal("index-health");
+  if (flavor === "native-only") {
+    const output = nativeOnly("index-health");
+    assert.equal(output.code, 1, output.stderr);
+    assert.equal(output.stdout, "");
+    assert.match(output.stderr, /\[GIT_ERROR\] unsupported Git conversion attributes/);
+  } else {
+    assertNativeRefusal("index-health");
+  }
   assert.equal(existsSync(filterMarker), false);
   git("--no-optional-locks", "diff", "--binary", "--no-ext-diff", "HEAD", "--", "001.sql");
   assert.equal(existsSync(filterMarker), true);

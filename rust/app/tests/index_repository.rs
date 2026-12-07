@@ -352,6 +352,424 @@ fn general_status_observes_the_current_repository_without_writing() {
 }
 
 #[test]
+fn general_index_health_keeps_coverage_freshness_and_binding_separate() {
+    let (_temp, root, binary) = repository();
+    initialize_git(&root);
+    git(&root, &["add", "src"]);
+    git(
+        &root,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "commit",
+            "-qm",
+            "Initial",
+        ],
+    );
+    success(index(&binary, &root));
+    let database = root.join(".semctx/semctx.db");
+    let installed = fs::read(&database).unwrap();
+    let read = |exit| {
+        let output = Command::new(&binary)
+            .current_dir(&root)
+            .args(["index-health", "--json", "--root"])
+            .arg(&root)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(exit),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            !output.stdout.is_empty(),
+            "index-health did not produce its report: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let fresh = read(2);
+    assert_eq!(fresh["kind"], "index_health");
+    assert_eq!(fresh["binding"]["status"], "valid");
+    assert_eq!(fresh["freshness"]["verdict"], "FRESH");
+    assert_eq!(
+        fresh["coverage"],
+        json!({"status":"partial", "candidates":1, "selected":1, "excluded":0, "analyzed":1, "disabled":0, "unsupported":0, "failed":0})
+    );
+    assert_eq!(
+        fresh["reasonSummary"],
+        json!(["NEGATIVE_COMPLETENESS_MISSING"])
+    );
+    assert_eq!(fresh["candidates"][0]["path"], "src/payment.ts");
+    let decisions = fresh["evaluations"]["decisions"].as_array().unwrap();
+    assert!(!decisions.is_empty());
+    for decision in decisions {
+        assert_eq!(
+            decision["gates"],
+            json!({"discoveryAndScope":"passed", "bindingAndIntegrity":"passed", "currentFreshness":"passed", "capabilityMatch":"passed", "negativeCompleteness":"failed", "taskRelativeAuthority":"passed"})
+        );
+    }
+    let mcp = mcp_call(
+        &binary,
+        &root,
+        "semctx_index_health",
+        json!({"budgetMs":600000}),
+    );
+    assert_ne!(mcp["isError"], true, "{mcp}");
+    assert_eq!(mcp["structuredContent"]["coverage"], fresh["coverage"]);
+    assert_eq!(mcp["structuredContent"]["freshness"], fresh["freshness"]);
+    assert_eq!(fs::read(&database).unwrap(), installed);
+    let projected = Command::new(&binary)
+        .current_dir(&root)
+        .args([
+            "index-health",
+            "--json",
+            "--section",
+            "evaluations",
+            "--limit",
+            "1",
+            "--root",
+        ])
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert_eq!(projected.status.code(), Some(2));
+    let projected: Value = serde_json::from_slice(&projected.stdout).unwrap();
+    assert_eq!(projected["page"]["returned"], 1);
+    assert_eq!(projected["page"]["items"][0], decisions[0]);
+    let mcp = mcp_call(
+        &binary,
+        &root,
+        "semctx_index_health",
+        json!({"section":"evaluations", "limit":1, "budgetMs":600000}),
+    );
+    assert_eq!(mcp["structuredContent"], projected);
+    let cursor = projected["page"]["nextCursor"].as_str().unwrap();
+    let next = Command::new(&binary)
+        .current_dir(&root)
+        .args([
+            "index-health",
+            "--json",
+            "--section",
+            "evaluations",
+            "--limit",
+            "1",
+            "--cursor",
+            cursor,
+            "--root",
+        ])
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert_eq!(next.status.code(), Some(2));
+    let next: Value = serde_json::from_slice(&next.stdout).unwrap();
+    assert_eq!(next["page"]["offset"], 1);
+    assert_eq!(next["page"]["items"][0], decisions[1]);
+    let invalid_cursor = Command::new(&binary)
+        .current_dir(&root)
+        .args([
+            "index-health",
+            "--json",
+            "--section",
+            "evaluations",
+            "--cursor",
+            "invalid",
+            "--root",
+        ])
+        .arg(&root)
+        .output()
+        .unwrap();
+    refuses(invalid_cursor, "INDEX_HEALTH_CURSOR_INVALID");
+    fs::write(
+        root.join("src/payment.ts"),
+        "export interface Payment { amount: number; currency: string }\n",
+    )
+    .unwrap();
+    let stale = read(3);
+    assert_eq!(stale["binding"]["status"], "valid");
+    assert_eq!(stale["freshness"]["verdict"], "STALE");
+    assert_eq!(stale["coverage"]["status"], "insufficient");
+    assert_eq!(
+        stale["reasonSummary"],
+        json!(["CURRENT_STATE_STALE", "NEGATIVE_COMPLETENESS_MISSING"])
+    );
+    assert_eq!(fs::read(&database).unwrap(), installed);
+}
+
+fn health(binary: &Path, root: &Path, exit: i32) -> Value {
+    let output = Command::new(binary)
+        .current_dir(root)
+        .args(["index-health", "--json", "--root"])
+        .arg(root)
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(exit),
+        "stderr: {}\nstdout: {}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn edit_bound_plane(root: &Path, edit: impl FnOnce(&mut Value)) {
+    replace_index_with_edit(root, |snapshot| {
+        let metadata = &mut snapshot["metadata"];
+        let mut plane: Value =
+            serde_json::from_str(metadata["plane_a_index_snapshot_v1"].as_str().unwrap()).unwrap();
+        edit(&mut plane);
+        plane["sidecarDigest"] =
+            json!(semctx_canonical::digest_canonical(&plane["sidecar"]).unwrap());
+        plane["workspaceDigest"] =
+            json!(semctx_canonical::digest_canonical(&plane["workspace"]).unwrap());
+        let mut control: Value =
+            serde_json::from_str(metadata["control_index_snapshot_v1"].as_str().unwrap()).unwrap();
+        control["planeAIndexSnapshotHash"] =
+            json!(semctx_canonical::digest_canonical(&plane).unwrap());
+        metadata["control_index_snapshot_v1"] = json!(control.to_string());
+        metadata["plane_a_index_snapshot_v1"] = json!(plane.to_string());
+    });
+}
+
+#[test]
+fn general_health_evaluates_terminal_outcomes_capabilities_and_ambiguous_scopes() {
+    let (_temp, root, binary) = repository();
+    initialize_git(&root);
+    git(&root, &["add", "src"]);
+    git(
+        &root,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "commit",
+            "-qm",
+            "Initial",
+        ],
+    );
+    success(index(&binary, &root));
+    let database = root.join(".semctx/semctx.db");
+    let installed = fs::read(&database).unwrap();
+    edit_bound_plane(&root, |plane| {
+        for profile in plane["sidecar"]["capabilityProfiles"]
+            .as_array_mut()
+            .unwrap()
+        {
+            profile["negativeEvidenceEligible"] = json!(true);
+        }
+    });
+    let complete = health(&binary, &root, 0);
+    assert_eq!(complete["coverage"]["status"], "complete");
+    assert_eq!(complete["reasonSummary"], json!([]));
+    assert!(
+        complete["evaluations"]["decisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|decision| decision["outcome"] == "PASS" && decision["admissible"] == true)
+    );
+    for (outcome, reason) in [
+        ("disabled", "ANALYSIS_DISABLED"),
+        ("unsupported", "LANGUAGE_UNSUPPORTED"),
+        ("failed", "PRODUCER_FAILED"),
+    ] {
+        fs::write(&database, &installed).unwrap();
+        edit_bound_plane(&root, |plane| {
+            plane["sidecar"]["discoveryLedger"][0]["analysisOutcome"] = json!(outcome);
+            plane["sidecar"]["producerResults"] = json!([]);
+            plane["sidecar"]["factBatches"] = json!([]);
+        });
+        let report = health(&binary, &root, 3);
+        assert_eq!(report["binding"]["status"], "valid");
+        assert_eq!(report["freshness"]["verdict"], "FRESH");
+        assert_eq!(report["coverage"][outcome], 1);
+        assert_eq!(report["reasonSummary"], json!([reason]));
+        let decision = &report["evaluations"]["decisions"][0];
+        assert_eq!(decision["normalizedAnalysisOutcome"], outcome);
+        assert_eq!(decision["gates"]["discoveryAndScope"], "failed");
+        assert_eq!(decision["gates"]["bindingAndIntegrity"], "not_applicable");
+    }
+    fs::write(&database, &installed).unwrap();
+    edit_bound_plane(&root, |plane| {
+        plane["workspace"]["diagnostics"] = json!([{"code":"AMBIGUOUS_LAYOUT", "message":"Ambiguous source roots", "roots":["src", ".", "src"], "evidence":[]}]);
+    });
+    let report = health(&binary, &root, 3);
+    assert_eq!(
+        report["reasonSummary"],
+        json!(["AMBIGUOUS_LAYOUT", "NEGATIVE_COMPLETENESS_MISSING"])
+    );
+    let decision = &report["evaluations"]["decisions"][0];
+    assert_eq!(decision["decisionKind"], "pre_subject");
+    assert!(decision.get("scope").is_none());
+    assert_eq!(
+        decision["reasons"][0]["details"][0]["actual"],
+        json!([".", "src"])
+    );
+    fs::write(&database, &installed).unwrap();
+    edit_bound_plane(&root, |plane| {
+        for profile in plane["sidecar"]["capabilityProfiles"]
+            .as_array_mut()
+            .unwrap()
+        {
+            profile["producerConfigurationDigest"] = json!(format!("sha256:{}", "0".repeat(64)));
+        }
+    });
+    let report = health(&binary, &root, 3);
+    assert_eq!(
+        report["reasonSummary"],
+        json!(["CONFIG_DIGEST_MISMATCH", "NEGATIVE_COMPLETENESS_MISSING"])
+    );
+    assert_eq!(
+        report["evaluations"]["decisions"][0]["gates"]["capabilityMatch"],
+        "failed"
+    );
+    fs::write(&database, &installed).unwrap();
+    edit_bound_plane(&root, |plane| {
+        let batch = plane["sidecar"]["factBatches"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|batch| batch["scope"]["language"] == "typescript")
+            .unwrap();
+        batch["factKinds"] = json!([]);
+    });
+    let report = health(&binary, &root, 3);
+    assert_eq!(
+        report["reasonSummary"],
+        json!(["PRODUCER_FAILED", "NEGATIVE_COMPLETENESS_MISSING"])
+    );
+    assert_eq!(
+        report["evaluations"]["decisions"][0]["reasons"][0]["details"],
+        json!([{"coordinate":"factBatchCardinality", "expected":1, "actual":0}])
+    );
+}
+
+#[test]
+fn general_health_refuses_malformed_bound_snapshots_without_rewriting_them() {
+    let (_temp, root, binary) = repository();
+    success(index(&binary, &root));
+    let database = root.join(".semctx/semctx.db");
+    let installed = fs::read(&database).unwrap();
+    for edit in [
+        |plane: &mut Value| {
+            plane["sidecar"]["discoveryLedger"][0]["analysisOutcome"] = json!("not_applicable");
+        },
+        |plane: &mut Value| {
+            plane["sidecar"]["producerResults"] = json!([]);
+        },
+        |plane: &mut Value| {
+            plane["sidecar"]["factBatches"][0]["facts"][0]["kind"] = json!("unknown_kind");
+        },
+        |plane: &mut Value| {
+            plane["workspace"]["nodes"] = json!(null);
+        },
+    ] {
+        fs::write(&database, &installed).unwrap();
+        edit_bound_plane(&root, edit);
+        let before = fs::read(&database).unwrap();
+        let report = health(&binary, &root, 3);
+        assert_eq!(report["binding"]["status"], "invalid", "{report}");
+        assert_eq!(report["candidates"], json!([]));
+        assert_eq!(
+            report["reasonSummary"],
+            json!(["BINDING_INVALID", "CURRENT_STATE_UNSEALED"])
+        );
+        assert_eq!(fs::read(&database).unwrap(), before);
+    }
+    fs::write(&database, &installed).unwrap();
+    let unsealed = health(&binary, &root, 3);
+    assert_eq!(unsealed["binding"]["status"], "valid");
+    assert_eq!(unsealed["freshness"]["verdict"], "UNSEALED");
+    fs::remove_file(executable(
+        binary.parent().unwrap(),
+        "semctx-typescript-indexer",
+    ))
+    .unwrap();
+    let mcp = mcp_call(
+        &binary,
+        &root,
+        "semctx_index_health",
+        json!({"budgetMs":600000}),
+    );
+    assert_eq!(mcp["isError"], true);
+    assert_eq!(
+        serde_json::from_str::<Value>(mcp["content"][0]["text"].as_str().unwrap()).unwrap(),
+        json!({"code":"INVALID_TASK_INPUT", "error":"Tool input is invalid"})
+    );
+    assert!(mcp.get("structuredContent").is_none());
+    assert_eq!(fs::read(&database).unwrap(), installed);
+}
+
+#[test]
+fn general_health_rejects_truncated_control_and_forged_unresolved_references() {
+    let (_temp, root, binary) = repository();
+    success(index(&binary, &root));
+    let database = root.join(".semctx/semctx.db");
+    let installed = fs::read(&database).unwrap();
+    replace_index_with_edit(&root, |snapshot| {
+        let mut control: Value = serde_json::from_str(
+            snapshot["metadata"]["control_index_snapshot_v1"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        control.as_object_mut().unwrap().remove("repositoryRoot");
+        snapshot["metadata"]["control_index_snapshot_v1"] = json!(control.to_string());
+    });
+    let report = health(&binary, &root, 3);
+    assert_eq!(report["binding"]["status"], "invalid");
+    assert_eq!(report["candidates"], json!([]));
+    fs::write(&database, &installed).unwrap();
+    replace_index_with_edit(&root, |snapshot| {
+        let metadata = &mut snapshot["metadata"];
+        let mut registry: Value = serde_json::from_str(
+            metadata["plane_a_unresolved_reference_index_v1"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        registry["references"] = json!([{}]);
+        registry["indexHash"] =
+            json!(semctx_canonical::digest_canonical(&registry["references"]).unwrap());
+        let mut plane: Value =
+            serde_json::from_str(metadata["plane_a_index_snapshot_v1"].as_str().unwrap()).unwrap();
+        plane["unresolvedReferenceIndexHash"] = registry["indexHash"].clone();
+        let mut control: Value =
+            serde_json::from_str(metadata["control_index_snapshot_v1"].as_str().unwrap()).unwrap();
+        control["planeAIndexSnapshotHash"] =
+            json!(semctx_canonical::digest_canonical(&plane).unwrap());
+        metadata["control_index_snapshot_v1"] = json!(control.to_string());
+        metadata["plane_a_index_snapshot_v1"] = json!(plane.to_string());
+        metadata["plane_a_unresolved_reference_index_v1"] = json!(registry.to_string());
+    });
+    let report = health(&binary, &root, 3);
+    assert_eq!(report["binding"]["status"], "invalid");
+    assert!(
+        report["reasonSummary"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("BINDING_INVALID"))
+    );
+}
+
+#[test]
+fn empty_general_coverage_does_not_make_unsealed_freshness_succeed() {
+    let (_temp, root, binary) = repository();
+    fs::remove_file(root.join("src/payment.ts")).unwrap();
+    success(index(&binary, &root));
+    let report = health(&binary, &root, 3);
+    assert_eq!(report["coverage"]["status"], "complete");
+    assert_eq!(report["coverage"]["candidates"], 0);
+    assert_eq!(report["freshness"]["verdict"], "UNSEALED");
+    assert_eq!(report["binding"]["status"], "valid");
+}
+
+#[test]
 fn status_refuses_an_index_replaced_during_capture() {
     let (_temp, root, binary) = repository();
     success(index(&binary, &root));

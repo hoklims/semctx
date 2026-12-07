@@ -138,7 +138,7 @@ fn assert_native_refusal(root: &std::path::Path, args: &[&str]) -> io::Result<()
         .env("PATH", root)
         .output()?;
     assert!(output.stdout.is_empty());
-    if args[0] == "status" && !args.contains(&"--future-option") {
+    if matches!(args[0], "status" | "index-health") && !args.contains(&"--future-option") {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         let error = if args.contains(&"--root") {
             "[STORE_ERROR]"
