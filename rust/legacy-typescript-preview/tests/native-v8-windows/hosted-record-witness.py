@@ -389,8 +389,8 @@ def compare_recorded_mcp(stock, native, stock_times, native_times, modern):
         observed = {"isError": result.get("isError") is True, "structured": isinstance(data, dict)}
         if isinstance(data, dict):
             for field, allowed in (
-                ("verdict", ("FRESH", "STALE", "DIRTY_KNOWN", "UNKNOWN", "NOT_INDEXED")),
-                ("status", ("healthy", "degraded", "unavailable", "timeout")),
+                ("verdict", ("FRESH", "STALE", "DIRTY_KNOWN", "UNKNOWN", "NOT_INDEXED", "UNSEALED", "TIMEOUT")),
+                ("status", ("healthy", "degraded", "blocked", "unavailable", "timeout")),
             ):
                 if field in data:
                     observed[field] = data[field] if data[field] in allowed else "other"
