@@ -1,4 +1,4 @@
-import { copyWindowsV8ProductAssets, readWindowsV8Input, requireWindowsV8PrivateOutput, splitWindowsV8Args, windowsV8Feature } from "./native-windows-v8-product";
+import { copyWindowsV8ProductAssets, readWindowsV8Input, requireWindowsV8PrivateOutput, splitWindowsV8Args, windowsV8ProductFeature } from "./native-windows-v8-product";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import {
@@ -90,7 +90,7 @@ const continuationFeatures = continuationPreview
   : undefined;
 const changeOpenFeature = changeOpenPreview ? "unix-mcp-change-open-proof" : undefined;
 const feature = productTarget ? gnuV8ProductFeatures(productTarget, v8?.receipt)
-  + (darwin ? "," + darwinV8Feature : windowsV8 ? "," + windowsV8Feature : "") : pythonFeature === "python-workspace-unflagged-preview"
+  + (darwin ? "," + darwinV8Feature : windowsV8 ? "," + windowsV8ProductFeature(windowsV8.receipt) : "") : pythonFeature === "python-workspace-unflagged-preview"
   ? `${pythonFeature},sql-python-ordinary-record-preview`
   : pythonFeature ?? reconcileFeature ?? continuationFeatures ?? changeOpenFeature;
 const nativeFeatures = [

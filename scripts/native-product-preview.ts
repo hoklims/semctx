@@ -1,4 +1,4 @@
-import { windowsV8Feature, windowsV8InputSchema, windowsV8Target, workerPath as windowsV8Worker, type readWindowsV8Input } from "./native-windows-v8-product";
+import { windowsV8ProductFeature, windowsV8InputSchema, windowsV8Target, workerPath as windowsV8Worker, type readWindowsV8Input } from "./native-windows-v8-product";
 import { constants, copyFileSync, lstatSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { deepEqual } from "node:assert/strict";
 import { dirname, join, resolve } from "node:path";
@@ -359,7 +359,7 @@ export const windowsV8ProductReceiptSchema = productReceiptFields.extend({
 }).strict().refine(value =>
   value.head === value.v8.sourceHead
     && value.rustVersion.split(/\r?\n/u).includes("host: " + value.target)
-    && matchingWindowsProductFeatures(value.features, "," + windowsV8Feature),
+    && matchingWindowsProductFeatures(value.features, "," + windowsV8ProductFeature(value.v8)),
   "Windows V8 product receipt must match the pinned target and features");
 const gnu217Targets = z.enum([productTargets["linux-arm64"], productTargets["linux-x64"]]);
 

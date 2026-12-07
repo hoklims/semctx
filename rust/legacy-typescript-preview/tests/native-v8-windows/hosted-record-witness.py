@@ -1,4 +1,5 @@
 from pathlib import Path
+from runpy import run_path
 import base64
 import hashlib
 import json
@@ -19,18 +20,21 @@ checkout, frozen, host_assets, worker, observe_evidence, git, bun = [
     Path(value).resolve(strict=True) for value in sys.argv[1:8]
 ]
 replay_mode = sys.argv[10] if len(sys.argv) > 10 else None
-full_record = replay_mode == "--physical-flat-test-record"
-recorded_read = full_record and os.environ.get("SEMCTX_WINDOWS_PHYSICAL_FLAT_TEST_READ_WITNESS") == "1"
-private_build = replay_mode is None or full_record
+product_flat = replay_mode == "--installed-product-flat-test"
+product_alias = replay_mode == "--installed-product-alias" or product_flat
+full_record = replay_mode == "--physical-flat-test-record" or product_flat
+recorded_read = product_flat or (
+    full_record and os.environ.get("SEMCTX_WINDOWS_PHYSICAL_FLAT_TEST_READ_WITNESS") == "1")
+private_build = replay_mode is None or replay_mode == "--physical-flat-test-record"
 assert len(sys.argv) == {
     None: 10, "--capture-product-reference": 11, "--installed-product-alias": 15,
-    "--physical-flat-test-record": 13,
+    "--physical-flat-test-record": 13, "--installed-product-flat-test": 17,
 }[replay_mode]
 out = Path(sys.argv[8]).resolve()
 assert replay_mode is None or not out.is_relative_to(checkout)
 out.mkdir()
 target = Path(sys.argv[9]).resolve(strict=True)
-evidence = (observe_evidence / "physical-flat-first-record" if full_record else
+evidence = (observe_evidence / "physical-flat-first-record" if full_record and not product_flat else
             observe_evidence / "first-record" if replay_mode is None else out / "evidence")
 evidence.mkdir()
 deadline = time.monotonic() + 480
@@ -77,7 +81,7 @@ physical_tree = "1d429160f9c58b1244eb61dad794358ce83c7c51"
 physical_ledger_pin = "a2d475bcbd42fb2aadd831ebdaffccc4c565eac5c75a4cea19a3b78b3e33d4ff"
 expected_claims = 24 if full_record else 2
 if full_record:
-    physical_fixture, physical_ledger = [Path(value).absolute() for value in sys.argv[11:13]]
+    physical_fixture, physical_ledger = [Path(value).absolute() for value in sys.argv[-2:]]
     for path in (physical_fixture, physical_ledger):
         assert path.resolve(strict=True) == path and not path.is_relative_to(checkout)
         assert not path.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
@@ -169,16 +173,18 @@ if private_build:
     native = package / "semctx.exe"
     shutil.copyfile(target / "x86_64-pc-windows-msvc/release/semctx.exe", native)
 
-if replay_mode == "--installed-product-alias":
+if product_alias:
     installed, alias, expected_cli_sha, input_receipt = sys.argv[11:15]
-    installed = Path(installed).resolve(strict=True)
+    installed_cli = Path(installed).resolve(strict=True)
+    installed = installed_cli.parent
     alias = Path(alias).resolve(strict=True)
     assert alias.name == "semctx.cmd" and alias.parent.name == ".bin"
-    assert installed.name == "semctx.exe" and alias.parent.parent == installed.parent.parent
+    assert installed_cli.name == "semctx.exe" and alias.parent.parent == installed.parent
     assert not re.search(r'["%!?&|<>^\r\n]', str(alias))
     assert re.fullmatch(r"[a-f0-9]{64}", expected_cli_sha)
-    assert digest(installed.read_bytes()) == expected_cli_sha
-    product = json.loads((installed.parent / "package.json").read_bytes())["semctxWindowsV8ProductPreview"]
+    assert digest(installed_cli.read_bytes()) == expected_cli_sha
+    package_facts = json.loads((installed / "package.json").read_bytes())
+    product = package_facts["semctxWindowsV8ProductPreview"]
     input_path = Path(input_receipt).absolute()
     assert stat.S_ISREG(input_path.lstat().st_mode)
     prebuild = json.loads(input_path.read_bytes())
@@ -186,11 +192,46 @@ if replay_mode == "--installed-product-alias":
     assert product["artifactSha256"] == expected_cli_sha and product["v8"] == prebuild
     assert prebuild["runtime"]["libexec/semctx-v8-diagnostic.exe"]["sha256"] == receipt["peSha256"]
     assert prebuild["hostAssetManifestSha256"] == digest(manifest.encode("ascii"))
-    installed_libexec = installed.parent / "libexec"
+    installed_libexec = installed / "libexec"
     for source_member in libexec.rglob("*"):
         if source_member.is_file():
             assert digest((installed_libexec / source_member.relative_to(libexec)).read_bytes()) == digest(source_member.read_bytes())
-    native = installed
+    if product_flat:
+        profile = prebuild["physicalFlatTest"]
+        assert (profile["fixtureHead"], profile["fixtureTree"]) == (physical_head, physical_tree)
+        assert product["features"].split(",")[-1] == "typescript-v8-windows-flat-test-read-preview"
+        coverage_file = input_path.parent / "physical-flat-test-coverage-receipt.json"
+        coverage_bytes = coverage_file.read_bytes()
+        assert coverage_bytes == (observe_evidence / coverage_file.name).read_bytes()
+        assert profile["coverage"] == {"sha256": digest(coverage_bytes), "size": len(coverage_bytes)}
+        for path, facts in prebuild["runtime"].items():
+            parts = path.split("/")
+            assert parts[0] == "libexec" and len(parts) >= 2
+            assert all(re.fullmatch(r"[A-Za-z0-9._-]+", name) and name not in {".", ".."} for name in parts)
+            candidate_file = installed / path
+            metadata = candidate_file.lstat()
+            assert stat.S_ISREG(metadata.st_mode) and not metadata.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            assert metadata.st_size == facts["size"]
+            with candidate_file.open("rb") as stream:
+                assert stream_digest(stream, "sha256").hexdigest() == facts["sha256"]
+        consumer = installed.parent.parent
+        published = json.loads((consumer / "product.json").read_bytes())
+        integrity = published.pop("npmIntegrity")
+        lock_sha = published.pop("npmLockSha256")
+        assert published == product
+        lock_bytes = (consumer / "package-lock.json").read_bytes()
+        assert digest(lock_bytes) == lock_sha
+        name, version = package_facts["name"], package_facts["version"]
+        assert name == "semctx-native-preview-win32-x64" and re.fullmatch(r"[0-9A-Za-z.+-]+", version)
+        archive_name = f"{name}-{version}.tgz"
+        lock = json.loads(lock_bytes)
+        coordinate = f"node_modules/{name}"
+        assert lock["lockfileVersion"] == 3 and set(lock["packages"]) == {"", coordinate}
+        locked = lock["packages"][coordinate]
+        assert (locked["version"], locked["resolved"], locked["integrity"]) == (version, f"file:{archive_name}", integrity)
+        with (consumer / archive_name).open("rb") as stream:
+            assert integrity == "sha512-" + base64.b64encode(stream_digest(stream, "sha512").digest()).decode("ascii")
+    native = installed_cli
 
 gitconfig = out / "empty.gitconfig"
 gitconfig.touch()
@@ -483,7 +524,7 @@ def refuse_recorded_reads(alias, root, read_env, state, database, state_bytes):
 
 def candidate():
     flags = record_flags()
-    if replay_mode != "--installed-product-alias":
+    if not product_alias:
         return [native, *flags]
     return alias_command(alias, flags)
 
@@ -507,6 +548,78 @@ def rows(path):
         return {name: db.execute(f'SELECT * FROM "{name}" ORDER BY 1').fetchall() for name in tables}
     finally:
         db.close()
+
+read_exits = {"status": 0, "index-health": 2, "verify-diff": 0}
+
+
+def installed_recorded_reads(alias, installed_cli, record_root, read_env, state, database, installed_state):
+    read_temp = Path(read_env["TEMP"])
+    installed = installed_cli.parent
+    native_reads = {
+        command: recorded_read_result(f"recorded-read-native-{command}",
+                                      alias_command(alias, recorded_read_flags(command)),
+                                      record_root, read_env, expected_exit)
+        for command, expected_exit in read_exits.items()
+    }
+    assert json.loads(native_reads["index-health"].stdout)["coverage"]["status"] == "partial"
+    assert json.loads(native_reads["verify-diff"].stdout)["verdict"] == "PASS"
+    assert not list(read_temp.iterdir())
+    before_mcp = physical_snapshot(record_root)
+    mcp_times = {}
+    for modern in (False, True):
+        stock, stock_times = recorded_mcp_reports(
+            [str(bun), "--no-install", str(checkout / "packages/mcp-server/src/index.ts")],
+            record_root, read_env, modern,
+        )
+        actual_mcp, native_times = recorded_mcp_reports(
+            alias_command(alias, ["--semctx-mcp-native-preview"]), record_root, read_env, modern,
+        )
+        assert actual_mcp == stock, compare_recorded_mcp(stock, actual_mcp, stock_times, native_times, modern)
+        assert stock["semctx_control_status"]["structuredContent"]["verdict"] == "FRESH"
+        health_report = stock["semctx_index_health"]["structuredContent"]
+        assert health_report["status"] == "degraded" and health_report["coverage"]["status"] == "partial"
+        assert physical_snapshot(record_root) == before_mcp and not list(read_temp.iterdir())
+        mcp_times["modern" if modern else "legacy"] = {"bunMs": stock_times, "nativeMs": native_times}
+    observe_worker = run_path(str(Path(__file__).with_name("mcp_worker_custody.py")))["observe_worker"]
+
+    installed_worker = installed / "libexec/semctx-v8-diagnostic.exe"
+    assert installed_worker.is_file() and digest(installed_worker.read_bytes()) == receipt["peSha256"]
+    recorded_mcp_reports(
+        alias_command(alias, ["--semctx-mcp-native-preview"]), record_root, read_env, True,
+        lambda shell: observe_worker(shell, installed_cli, installed_worker),
+    )
+    assert physical_snapshot(record_root) == before_mcp
+    mcp_times["cancelAfterObservingWorker"] = {
+        "cancelledResponseSuppressed": True,
+        "observedProcessesExited": True,
+        "tempEmpty": True,
+    }
+    (evidence / "recorded-mcp-read-receipt.json").write_text(json.dumps(mcp_times) + "\n", encoding="utf-8")
+    refuse_recorded_reads(alias, record_root, read_env, state, database, installed_state)
+    return native_reads
+
+
+def compare_installed_recorded_reads(native_reads, bun_base, record_root, installed_at, installed_state, integrity):
+    for command, native_result in native_reads.items():
+        bun_result = recorded_read_result(f"recorded-read-bun-{command}", [*bun_base, *recorded_read_flags(command)],
+                                          record_root, dict(env, SEMCTX_FIXTURE_CAPTURED_AT=installed_at), read_exits[command])
+        assert (native_result.stdout, native_result.stderr) == (bun_result.stdout, bun_result.stderr)
+    (evidence / "recorded-read-receipt.json").write_text(json.dumps({
+        "platform": "Windows x64",
+        "profile": "physical-flat-tests",
+        "fixtureHead": physical_head,
+        "fixtureTree": physical_tree,
+        "packageIntegrity": integrity,
+        "verificationStateSha256": digest(installed_state),
+        "statusStdoutSha256": digest(native_reads["status"].stdout),
+        "indexHealthStdoutSha256": digest(native_reads["index-health"].stdout),
+        "verifyDiffStdoutSha256": digest(native_reads["verify-diff"].stdout),
+        "exitCodes": read_exits,
+        "bunStreamParity": True,
+        "readWorkspaceUnchanged": True,
+        "nativeRefusals": ["missing-state", "malformed-state", "forged-state", "wal"],
+    }, indent=2) + "\n", encoding="utf-8")
+
 
 if replay_mode == "--capture-product-reference":
     direct = fixture("direct-types", source["content"])
@@ -562,7 +675,7 @@ if replay_mode is None:
         refuse("modified-shim", record_root, b"Windows V8 host asset digest mismatch")
     finally:
         shim.write_bytes(original_shim)
-if full_record:
+if full_record and not product_flat:
     installed_proof_source = libexec / "v8-inputs/flat-test-coverage.js"
     proof_bytes = installed_proof_source.read_bytes()
     installed_proof_source.unlink()
@@ -602,11 +715,13 @@ refuse("incumbent", record_root, b"first index requires .semctx/config.json alon
 
 actual_rows = rows(database)
 assert len(actual_rows["meta"]) == 10 and len(actual_rows["claims"]) == expected_claims
+if product_flat:
+    native_reads = installed_recorded_reads(alias, installed_cli, record_root, env, state, database, actual_state)
 database.rename(out / "native.db")
 state.rename(out / "native-state.json")
 cli = checkout / "apps/cli/src/index.ts"
 clock = checkout / "rust/rust-extract/sealed-reader/tests/clock.mjs"
-if replay_mode == "--installed-product-alias":
+if product_alias:
     retained = input_path.parent / "reference"
     directory_facts = retained.lstat()
     assert stat.S_ISDIR(directory_facts.st_mode)
@@ -647,7 +762,12 @@ assert state.read_bytes() == actual_state
     "verdict": actual_payload["verification"]["report"]["verdict"],
 }, indent=2) + "\n", encoding="utf-8")
 print("Windows x64 retained V8 first record agrees with Bun on stdout, seven SQLite tables and v3")
-if replay_mode == "--installed-product-alias":
+if product_alias:
+    if product_flat:
+        compare_installed_recorded_reads(native_reads, bun_base, record_root, at, actual_state, integrity)
+        database.unlink()
+        state.unlink()
+        assert tree(record_root) == before
     assert digest(native.read_bytes()) == expected_cli_sha
     sys.exit(0)
 
@@ -746,48 +866,7 @@ assert not installed_record.stderr and not list(npm_temp.iterdir())
 assert npm_before == {path: facts for path, facts in tree(record_root).items()
                       if path not in (".semctx/semctx.db", ".semctx/verification-state.json")}
 if recorded_read:
-    read_exits = {"status": 0, "index-health": 2, "verify-diff": 0}
-    native_reads = {
-        command: recorded_read_result(f"recorded-read-native-{command}",
-                                      alias_command(alias, recorded_read_flags(command)),
-                                      record_root, npm_run_env, expected_exit)
-        for command, expected_exit in read_exits.items()
-    }
-    assert json.loads(native_reads["index-health"].stdout)["coverage"]["status"] == "partial"
-    assert json.loads(native_reads["verify-diff"].stdout)["verdict"] == "PASS"
-    assert not list(npm_temp.iterdir())
-    before_mcp = physical_snapshot(record_root)
-    mcp_times = {}
-    for modern in (False, True):
-        stock, stock_times = recorded_mcp_reports(
-            [str(bun), "--no-install", str(checkout / "packages/mcp-server/src/index.ts")],
-            record_root, npm_run_env, modern,
-        )
-        actual_mcp, native_times = recorded_mcp_reports(
-            alias_command(alias, ["--semctx-mcp-native-preview"]), record_root, npm_run_env, modern,
-        )
-        assert actual_mcp == stock, compare_recorded_mcp(stock, actual_mcp, stock_times, native_times, modern)
-        assert stock["semctx_control_status"]["structuredContent"]["verdict"] == "FRESH"
-        health_report = stock["semctx_index_health"]["structuredContent"]
-        assert health_report["status"] == "degraded" and health_report["coverage"]["status"] == "partial"
-        assert physical_snapshot(record_root) == before_mcp and not list(npm_temp.iterdir())
-        mcp_times["modern" if modern else "legacy"] = {"bunMs": stock_times, "nativeMs": native_times}
-    from mcp_worker_custody import observe_worker
-
-    installed_worker = installed / "libexec/semctx-v8-diagnostic.exe"
-    assert installed_worker.is_file() and digest(installed_worker.read_bytes()) == receipt["peSha256"]
-    recorded_mcp_reports(
-        alias_command(alias, ["--semctx-mcp-native-preview"]), record_root, npm_run_env, True,
-        lambda shell: observe_worker(shell, installed_cli, installed_worker),
-    )
-    assert physical_snapshot(record_root) == before_mcp
-    mcp_times["cancelAfterObservingWorker"] = {
-        "cancelledResponseSuppressed": True,
-        "observedProcessesExited": True,
-        "tempEmpty": True,
-    }
-    (evidence / "recorded-mcp-read-receipt.json").write_text(json.dumps(mcp_times) + "\n", encoding="utf-8")
-    refuse_recorded_reads(alias, record_root, npm_run_env, state, database, installed_state)
+    native_reads = installed_recorded_reads(alias, installed_cli, record_root, npm_run_env, state, database, installed_state)
 database.rename(out / "installed.db")
 state.rename(out / "installed-state.json")
 npm_reference = success([*bun_base, *bun_flags], record_root,
@@ -809,25 +888,7 @@ assert rows(database) == installed_rows and state.read_bytes() == installed_stat
     "aliasVersionSha256": digest(alias_version.stdout),
 }, indent=2) + "\n", encoding="utf-8")
 if recorded_read:
-    for command, native_result in native_reads.items():
-        bun_result = recorded_read_result(f"recorded-read-bun-{command}", [*bun_base, *recorded_read_flags(command)],
-                                          record_root, dict(env, SEMCTX_FIXTURE_CAPTURED_AT=installed_at), read_exits[command])
-        assert (native_result.stdout, native_result.stderr) == (bun_result.stdout, bun_result.stderr)
-    (evidence / "recorded-read-receipt.json").write_text(json.dumps({
-        "platform": "Windows x64",
-        "profile": "physical-flat-tests",
-        "fixtureHead": physical_head,
-        "fixtureTree": physical_tree,
-        "packageIntegrity": integrity,
-        "verificationStateSha256": digest(installed_state),
-        "statusStdoutSha256": digest(native_reads["status"].stdout),
-        "indexHealthStdoutSha256": digest(native_reads["index-health"].stdout),
-        "verifyDiffStdoutSha256": digest(native_reads["verify-diff"].stdout),
-        "exitCodes": read_exits,
-        "bunStreamParity": True,
-        "readWorkspaceUnchanged": True,
-        "nativeRefusals": ["missing-state", "malformed-state", "forged-state", "wal"],
-    }, indent=2) + "\n", encoding="utf-8")
+    compare_installed_recorded_reads(native_reads, bun_base, record_root, installed_at, installed_state, integrity)
 if full_record:
     assert len(installed_rows["meta"]) == 10 and len(installed_rows["claims"]) == expected_claims
     database.unlink()

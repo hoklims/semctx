@@ -1658,6 +1658,7 @@ jobs:
         shell: bash
     env:
       PRODUCT_V8_WINDOWS: ${{ contains(github.event.pull_request.labels.*.name, 'native-product-v8-windows-x64') }}
+      PRODUCT_V8_WINDOWS_FLAT_TEST: ${{ contains(github.event.pull_request.labels.*.name, 'native-product-v8-windows-flat-test-workspace') }}
       SEMCTX_WINDOWS_PRODUCT_PYTHON_MARKDOWN_FIRST_RECORD: ${{ contains(github.event.pull_request.labels.*.name, 'native-windows-python-markdown-first-record') }}
       EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
     steps:
@@ -1699,7 +1700,7 @@ jobs:
           test ! -e "$fixture/.git/objects/info/alternates"
           test -z "$(git -C "$fixture" status --porcelain)"
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
-        if: env.PRODUCT_V8_WINDOWS == 'true' && (contains(github.event.pull_request.labels.*.name, 'native-product-omp-windows-x64-v8-witness') || contains(github.event.pull_request.labels.*.name, 'native-product-windows-v8-selector-witness'))
+        if: env.PRODUCT_V8_WINDOWS == 'true' && (env.PRODUCT_V8_WINDOWS_FLAT_TEST == 'true' || contains(github.event.pull_request.labels.*.name, 'native-product-omp-windows-x64-v8-witness') || contains(github.event.pull_request.labels.*.name, 'native-product-windows-v8-selector-witness'))
         with:
           python-version: "3.13.5"
           architecture: x64
@@ -1709,6 +1710,8 @@ jobs:
         shell: pwsh
         env:
           RUSTUP_TOOLCHAIN: "1.95.0"
+          SEMCTX_WINDOWS_PHYSICAL_FLAT_WITNESS: ${{ contains(github.event.pull_request.labels.*.name, 'native-product-v8-windows-flat-test-workspace') && '1' || '0' }}
+          SEMCTX_WINDOWS_PHYSICAL_FLAT_TEST_COVERAGE_WITNESS: ${{ contains(github.event.pull_request.labels.*.name, 'native-product-v8-windows-flat-test-workspace') && '1' || '0' }}
         run: |
           $ErrorActionPreference = 'Stop'
           $attempt = Join-Path $env:RUNNER_TEMP 'semctx-native-product-v8-windows'
@@ -1806,6 +1809,38 @@ jobs:
           )
           & $python -I (Join-Path $attempt 'probe/hosted-record-witness.py') @inputs
           if ($LASTEXITCODE -ne 0) { throw 'Installed Windows V8 npm alias parity failed' }
+      - name: Replay the installed Windows V8 flat TypeScript product
+        if: ${{ !cancelled() && steps.windows_product_compare.outcome == 'success' && env.PRODUCT_V8_WINDOWS == 'true' && env.PRODUCT_V8_WINDOWS_FLAT_TEST == 'true' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $attempt = Join-Path $env:RUNNER_TEMP 'semctx-native-product-v8-windows'
+          $consumer = Join-Path $env:RUNNER_TEMP 'semctx-product-consumer'
+          $product = Get-Content -Raw -LiteralPath (Join-Path $consumer 'product.json') | ConvertFrom-Json
+          if (!$product.v8.physicalFlatTest -or $product.artifactSha256 -cnotmatch '^[a-f0-9]{64}$') { throw 'Missing measured Windows V8 physical test product' }
+          $git = (Get-Command git.exe -CommandType Application | Select-Object -First 1).Path
+          $bun = (Get-Command bun.exe -CommandType Application | Select-Object -First 1).Path
+          $python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Path
+          $inputs = @(
+            $env:GITHUB_WORKSPACE
+            (Join-Path $attempt 'coverage-frozen')
+            (Join-Path $attempt 'closed-host-assets')
+            (Join-Path $attempt 'native-build/target/release/semctx-v8-diagnostic.exe')
+            (Join-Path $attempt 'evidence')
+            $git
+            $bun
+            (Join-Path $attempt 'product-flat-replay')
+            (Join-Path $env:RUNNER_TEMP 'semctx-windows-typescript-observation-target')
+            '--installed-product-flat-test'
+            (Join-Path $consumer 'node_modules/semctx-native-preview-win32-x64/semctx.exe')
+            (Join-Path $consumer 'node_modules/.bin/semctx.cmd')
+            $product.artifactSha256
+            (Join-Path $attempt 'product-input/receipt.json')
+            (Join-Path $attempt 'ts-extras')
+            (Join-Path $attempt 'probe/inventory.json')
+          )
+          & $python -I (Join-Path $attempt 'probe/hosted-record-witness.py') @inputs
+          if ($LASTEXITCODE -ne 0) { throw 'Installed Windows V8 flat TypeScript parity failed' }
       - name: Replay the npm selector with the same installed private Windows V8 leaf
         if: ${{ !cancelled() && steps.windows_product_compare.outcome == 'success' && env.PRODUCT_V8_WINDOWS == 'true' && contains(github.event.pull_request.labels.*.name, 'native-product-windows-v8-selector-witness') }}
         timeout-minutes: 10
@@ -1870,6 +1905,7 @@ jobs:
             ${{ runner.temp }}/semctx-native-product-v8-windows/evidence/pe-imports.txt
             ${{ runner.temp }}/semctx-native-product-v8-windows/product-input/receipt.json
             ${{ runner.temp }}/semctx-native-product-v8-windows/product-replay/evidence/receipt.json
+            ${{ runner.temp }}/semctx-native-product-v8-windows/product-flat-replay/evidence/receipt.json
             ${{ runner.temp }}/semctx-native-product-v8-windows/selector.json
             ${{ runner.temp }}/semctx-native-product-v8-windows/omp-v8/receipt.json
           if-no-files-found: warn

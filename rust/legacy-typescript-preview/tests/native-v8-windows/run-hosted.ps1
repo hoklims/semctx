@@ -186,7 +186,13 @@ if ($ProductSourceHead) {
     $Prepared = Join-Path $Attempt 'product-input'
     $Prepare = Join-Path $Checkout 'scripts/native-windows-v8-product.ts'
     $Reference = Join-Path $Capture 'evidence'
-    $ReceiptDigest = & $Bun $Prepare --prepare $Checkout $Candidate $Assets $FrozenInputs $Reference $Prepared $ProductSourceHead ([string]$Measured.workerBytes) $Measured.workerSha256 $Measured.hostAssetManifestSha256 $Measured.referenceSha256
+    $ProductFrozen = $FrozenInputs
+    $PhysicalInput = @()
+    if ($env:SEMCTX_WINDOWS_PHYSICAL_FLAT_TEST_COVERAGE_WITNESS -eq '1') {
+        $ProductFrozen = $CoverageFrozen
+        $PhysicalInput = @('--physical-flat-test', $Fixture, (Join-Path $Probe 'inventory.json'))
+    }
+    $ReceiptDigest = & $Bun $Prepare --prepare $Checkout $Candidate $Assets $ProductFrozen $Reference $Prepared $ProductSourceHead ([string]$Measured.workerBytes) $Measured.workerSha256 $Measured.hostAssetManifestSha256 $Measured.referenceSha256 @PhysicalInput
     if ($LASTEXITCODE -ne 0 -or $ReceiptDigest -cnotmatch '^[a-f0-9]{64}$') { throw 'Windows V8 product input was not prepared' }
     Set-Content -LiteralPath (Join-Path $Attempt 'product-input.sha256') -Value $ReceiptDigest -Encoding ascii
     return
