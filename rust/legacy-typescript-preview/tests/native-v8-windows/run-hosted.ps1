@@ -7,6 +7,10 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 if ($CaptureLinkReceipt -and $ProductSourceHead) { throw 'Windows V8 linker receipt requires the diagnostic lane' }
+if ($env:SEMCTX_WINDOWS_PHYSICAL_TOPOLOGY_WITNESS -eq '1' -and
+    ($ProductSourceHead -or $env:SEMCTX_WINDOWS_PHYSICAL_FLAT_WITNESS -ne '1')) {
+    throw 'Physical TypeScript topology requires the retained physical diagnostic lane'
+}
 if ($env:SEMCTX_WINDOWS_PHYSICAL_FLAT_TEST_RECORD_WITNESS -eq '1') {
     if ($ProductSourceHead) { throw 'Physical TypeScript first record requires the diagnostic package lane' }
     if ($env:SEMCTX_WINDOWS_PHYSICAL_FLAT_WITNESS -ne '1' -or
@@ -135,6 +139,44 @@ if ($env:SEMCTX_WINDOWS_PHYSICAL_FLAT_TEST_COVERAGE_WITNESS -eq '1') {
 }
 & $Python (Join-Path $Probe 'run.windows.py') $Checkout $FrozenInputs $Fixture $Compiler $Bun $Git $Candidate $Evidence $Assets $Launcher @CoverageArgs
 if ($LASTEXITCODE -ne 0) { throw 'Resolved Windows diagnostic parity failed' }
+if ($env:SEMCTX_WINDOWS_PHYSICAL_TOPOLOGY_WITNESS -eq '1') {
+    $SourceArchive = Join-Path $Attempt 'topology-source.zip'
+    & $Git -C $Fixture archive --format=zip --output=$SourceArchive HEAD
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot archive the tracked topology source' }
+    $Roots = @{}
+    foreach ($Variant in @('a', 'b')) {
+        $Root = Join-Path $Attempt "topology-$Variant"
+        & $Python -m zipfile -e $SourceArchive $Root
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot extract the tracked topology source' }
+        [System.IO.File]::AppendAllText((Join-Path $Root 'source/array-at.ts'), "`nexport type SemctxTopology$Variant = never;`n")
+        & $Git -c maintenance.auto=false init -q --template= --object-format=sha1 $Root
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot initialize the topology fixture' }
+        & $Git -C $Root -c core.autocrlf=false add --all --force -- .
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot stage the topology fixture' }
+        & $Git -C $Root -c core.autocrlf=false -c core.hooksPath=no-hooks -c user.name=Semctx -c user.email=semctx@example.invalid commit --quiet --no-gpg-sign -m "Topology variant $Variant"
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot commit the topology fixture' }
+        $null = New-Item -ItemType Directory -Path (Join-Path $Root '.git/info') -Force
+        $null = New-Item -ItemType Directory -Path (Join-Path $Root '.semctx')
+        Copy-Item -LiteralPath (Join-Path $Workspace 'config.json') -Destination (Join-Path $Root '.semctx/config.json')
+        & $Python (Join-Path $Probe 'overlay.py') --materialize $Root
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot materialize the pinned topology dependencies' }
+        $Roots[$Variant] = & $Python -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve(strict=True))' $Root
+        if ($LASTEXITCODE -ne 0 -or !$Roots[$Variant]) { throw 'Cannot normalize the topology fixture root' }
+    }
+    $env:SEMCTX_WINDOWS_TOPOLOGY_ROOT_A = $Roots['a']
+    $env:SEMCTX_WINDOWS_TOPOLOGY_ROOT_B = $Roots['b']
+    $env:SEMCTX_WINDOWS_TOPOLOGY_SDK = Join-Path $FrozenInputs 'sdk.json'
+    $env:SEMCTX_WINDOWS_TOPOLOGY_LEDGER = Join-Path $Probe 'inventory.json'
+    $Test = 'capture::windows_v8_topology_collects_two_distinct_clean_heads'
+    $Result = & cargo test --locked --offline --release -j 2 --manifest-path (Join-Path $Producer 'Cargo.toml') --target x86_64-pc-windows-msvc --target-dir $LauncherTarget --features windows-v8-publication-preview --lib $Test -- --ignored --exact --color never
+    $ExitCode = $LASTEXITCODE
+    $Result | Set-Content -LiteralPath (Join-Path $Evidence 'physical-topology-collection.txt') -Encoding UTF8
+    $Result | Write-Output
+    if ($ExitCode -ne 0 -or $Result -cnotcontains 'running 1 test' -or
+        $Result -cnotcontains "test $Test ... ok") {
+        throw 'Windows physical topology collection did not pass exactly once'
+    }
+}
 if ($ProductSourceHead) {
     $Capture = Join-Path $Attempt 'product-reference'
     $Observation = & $Python (Join-Path $Probe 'hosted-record-witness.py') $Checkout $FrozenInputs $Assets $Candidate $Evidence $Git $Bun $Capture $LauncherTarget --capture-product-reference

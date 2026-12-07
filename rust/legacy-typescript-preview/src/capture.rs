@@ -1,4 +1,5 @@
 #[cfg(any(
+    all(windows, feature = "windows-v8-publication-preview"),
     all(
         feature = "linux-x64-flat-v8-test-record-preview",
         target_os = "linux",
@@ -1233,6 +1234,8 @@ pub(crate) enum CaptureVersion {
     WindowsV8 {
         physical_flat: bool,
     },
+    #[cfg(all(test, windows, feature = "windows-v8-publication-preview"))]
+    WindowsV8TopologyWitness,
     #[cfg(unix)]
     CleanOneMigration,
     #[cfg(all(unix, feature = "typescript-python-observation-witness"))]
@@ -1340,9 +1343,18 @@ impl CaptureVersion {
         }
     }
 
+    #[cfg(all(windows, feature = "windows-v8-capture-witness"))]
+    fn windows_v8_topology_witness(self) -> bool {
+        #[cfg(all(test, feature = "windows-v8-publication-preview"))]
+        if matches!(self, Self::WindowsV8TopologyWitness) {
+            return true;
+        }
+        false
+    }
+
     fn windows_v8(self) -> bool {
         #[cfg(all(windows, feature = "windows-v8-capture-witness"))]
-        if matches!(self, Self::WindowsV8 { .. }) {
+        if matches!(self, Self::WindowsV8 { .. }) || self.windows_v8_topology_witness() {
             return true;
         }
         false
@@ -1355,7 +1367,8 @@ impl CaptureVersion {
             Self::WindowsV8 {
                 physical_flat: true
             }
-        ) {
+        ) || self.windows_v8_topology_witness()
+        {
             return true;
         }
         self.exact_overlay()
@@ -1550,6 +1563,86 @@ fn windows_v8_git_coordinate(
 }
 
 #[cfg(all(windows, feature = "windows-v8-publication-preview"))]
+fn check_windows_physical_topology(
+    files: &BTreeMap<String, CapturedFile>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let source_directory = ["src", "source"]
+        .into_iter()
+        .find(|directory| {
+            files.keys().any(|path| {
+                path.split_once('/')
+                    .is_some_and(|(parent, leaf)| parent == *directory && leaf.ends_with(".ts"))
+            })
+        })
+        .ok_or("missing Windows physical TypeScript sources")?;
+    let mut has_tests = false;
+    for path in files.keys() {
+        let root_input = matches!(
+            path.as_str(),
+            ".editorconfig"
+                | ".gitattributes"
+                | ".github/workflows/main.yml"
+                | ".gitignore"
+                | ".npmrc"
+                | "LICENSE"
+                | "license"
+                | "package.json"
+                | "tsconfig.json"
+                | "test/tsconfig.json"
+        ) || (!path.contains('/')
+            && (path.ends_with(".md") || path.ends_with(".mdx")));
+        if root_input {
+            continue;
+        }
+        let source = path.split_once('/').is_some_and(|(parent, leaf)| {
+            if leaf.contains('/') || !leaf.ends_with(".ts") || leaf.ends_with(".d.ts") {
+                return false;
+            }
+            has_tests |= parent == "test";
+            parent == source_directory || parent == "test"
+        });
+        require(
+            source,
+            format!("unsupported Windows physical source path: {path}"),
+        )?;
+    }
+    require(has_tests, "missing Windows physical TypeScript tests")?;
+    let input = |path: &str| {
+        files
+            .get(path)
+            .and_then(CapturedFile::as_text)
+            .ok_or_else(|| format!("missing Windows physical resolver input: {path}"))
+    };
+    let root: Value = serde_json::from_str(input("tsconfig.json")?)?;
+    let test: Value = serde_json::from_str(input("test/tsconfig.json")?)?;
+    require(
+        root == json!({
+            "extends": "@sindresorhus/tsconfig", "include": [source_directory],
+            "compilerOptions": {"rootDir": source_directory},
+        }) && test
+            == json!({
+                "extends": "@sindresorhus/tsconfig", "include": ["."],
+                "compilerOptions": {"rootDir": "..", "noEmit": true, "types": ["node"]},
+            }),
+        "unexpected Windows physical TypeScript configuration",
+    )?;
+    let package: Value = serde_json::from_str(input("package.json")?)?;
+    require(
+        package
+            .as_object()
+            .is_some_and(|object| flat_test_package::compiler_readable(object, files.keys())),
+        "unexpected Windows physical compiler manifest",
+    )?;
+    if let Some(attributes) = files.get(".gitattributes") {
+        require(
+            attributes.as_bytes() == b"* text=auto eol=lf\n",
+            "unsupported root Git attributes policy",
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(all(windows, feature = "windows-v8-publication-preview"))]
 fn matches_windows_v8_profile(
     root: &Path,
     expected_head: &str,
@@ -1638,6 +1731,7 @@ pub(crate) struct RetainedWindowsV8 {
     directory: Directory,
     workspace: Directory,
     git_directory: Directory,
+    topology_git_info: Option<Directory>,
     config: std::fs::File,
     workspace_contents: WindowsV8Workspace,
     _index: std::fs::File,
@@ -1653,6 +1747,30 @@ pub(crate) struct RetainedWindowsV8 {
     at: String,
     version: CaptureVersion,
     capture: Value,
+}
+
+#[cfg(all(windows, feature = "windows-v8-capture-witness"))]
+fn check_windows_topology_git_info(git_directory: &Directory, info: &Directory) -> io::Result<()> {
+    let mut names = ["HEAD", "index", "info", "objects"]
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+    for name in git_directory.entries()? {
+        names.remove(name?.as_str());
+        if names.is_empty() {
+            break;
+        }
+    }
+    require(names.is_empty(), "aliased Windows Git capture coordinate")?;
+    require(
+        git_directory.child("info")?.identity()? == info.identity()?,
+        "Windows Git info directory identity changed",
+    )?;
+    require(
+        info.entry("attributes")
+            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound),
+        "local Git conversion attributes refused",
+    )?;
+    Ok(())
 }
 
 #[cfg(all(windows, feature = "windows-v8-capture-witness"))]
@@ -1762,9 +1880,21 @@ impl RetainedWindowsV8 {
                 "unexpected Windows physical dependency inventory",
             )?;
         }
-        let (root, directory) = open_root(root)?;
+        let requested = root;
+        let (root, directory) = open_root(requested)?;
         let workspace = directory.child(".semctx")?;
         let git_directory = directory.child(".git")?;
+        let topology_git_info = if version.windows_v8_topology_witness() {
+            require(
+                requested.as_os_str() == root.as_os_str(),
+                "Windows physical topology requires exact normalized root spelling",
+            )?;
+            let git_info = git_directory.child("info")?;
+            check_windows_topology_git_info(&git_directory, &git_info)?;
+            Some(git_info)
+        } else {
+            None
+        };
         let retain_workspace = || -> io::Result<_> {
             let contents = WindowsV8Workspace::retain(&workspace, workspace_mode)?;
             let config = workspace.read_file("config.json")?;
@@ -1775,7 +1905,7 @@ impl RetainedWindowsV8 {
             #[cfg(feature = "windows-v8-publication-preview")]
             WindowsV8WorkspaceMode::Recorded => Some(retain_workspace()?),
         };
-        if metadata.is_some() {
+        if metadata.is_some() && !version.windows_v8_topology_witness() {
             require(
                 windows_v8_git_coordinate(&root, "HEAD^{tree}")? == WINDOWS_V8_FIXTURE_TREE,
                 "unexpected Windows physical TypeScript Git tree",
@@ -1864,6 +1994,7 @@ impl RetainedWindowsV8 {
                 directory,
                 workspace,
                 git_directory,
+                topology_git_info,
                 config,
                 workspace_contents,
                 _index: index,
@@ -1920,6 +2051,9 @@ impl RetainedWindowsV8 {
                 && directory.child(".git")?.identity()? == self.git_directory.identity()?,
             "Windows V8 fixture identity changed",
         )?;
+        if let Some(git_info) = &self.topology_git_info {
+            check_windows_topology_git_info(&self.git_directory, git_info)?;
+        }
         self.workspace_contents
             .revalidate_recorded(&self.workspace)?;
         windows::require_single_link(&self.config)?;
@@ -1945,10 +2079,31 @@ impl RetainedWindowsV8 {
 
     pub(crate) fn revalidate_inputs(&self) -> Result<(), Box<dyn std::error::Error>> {
         let directory = self.current_directory()?;
+        #[cfg(feature = "windows-v8-publication-preview")]
+        let mut observed_head = None;
+        let capture = observe_inputs_guarded(
+            &self.root,
+            &self.at,
+            &self.sdk,
+            self.version,
+            |_, _, _| Ok(()),
+            |_, _, head| {
+                #[cfg(feature = "windows-v8-publication-preview")]
+                {
+                    observed_head = Some(head.to_owned());
+                }
+                #[cfg(not(feature = "windows-v8-publication-preview"))]
+                let _ = head;
+            },
+        )?;
         require(
-            observe_inputs(&self.root, &self.at, &self.sdk, self.version, |_, _| ())?
-                == self.capture,
+            capture == self.capture,
             "Windows V8 fixture changed during observation",
+        )?;
+        #[cfg(feature = "windows-v8-publication-preview")]
+        require(
+            observed_head.as_deref() == Some(self.source_head.as_str()),
+            "Windows V8 source HEAD changed during observation",
         )?;
         if let Some(held) = &self.dependencies {
             held.revalidate(&directory)?;
@@ -2029,7 +2184,9 @@ fn observe_inputs_guarded(
     }
     #[cfg(all(windows, feature = "windows-v8-capture-witness"))]
     require(
-        !version.windows_v8() || head == WINDOWS_V8_FIXTURE_HEAD,
+        !version.windows_v8()
+            || version.windows_v8_topology_witness()
+            || head == WINDOWS_V8_FIXTURE_HEAD,
         "unexpected Windows V8 fixture HEAD",
     )?;
     let tracked = inventory(&git(root, &["ls-tree", "-r", "-z", &head])?, false, version)?;
@@ -2114,6 +2271,10 @@ fn observe_inputs_guarded(
         match version {
             #[cfg(all(windows, feature = "windows-v8-capture-witness"))]
             CaptureVersion::WindowsV8 { .. } => {
+                return Err(format!("worktree bytes differ from Git blob: {path}").into());
+            }
+            #[cfg(all(test, windows, feature = "windows-v8-publication-preview"))]
+            CaptureVersion::WindowsV8TopologyWitness => {
                 return Err(format!("worktree bytes differ from Git blob: {path}").into());
             }
             CaptureVersion::Clean => {
@@ -2219,6 +2380,10 @@ fn observe_inputs_guarded(
         )?;
         false
     } else if version.exact_overlay() || version.windows_v8() {
+        #[cfg(all(windows, feature = "windows-v8-publication-preview"))]
+        if version.windows_v8() && version.skips_dependency_tree() {
+            check_windows_physical_topology(&capture.files)?;
+        }
         require(
             matches_default_v8_config(config.as_bytes()),
             "unexpected exact overlay configuration",
@@ -2796,6 +2961,120 @@ fn recorded_windows_v8_workspace_retains_only_the_exact_read_generation()
         state.with_file_name("VERIFICATION-STATE.JSON"),
     )?;
     assert!(WindowsV8Workspace::retain(&workspace, WindowsV8WorkspaceMode::Recorded).is_err());
+    Ok(())
+}
+
+#[cfg(all(test, windows, feature = "windows-v8-publication-preview"))]
+#[test]
+fn windows_physical_topology_requires_paired_flat_sources_and_inert_compiler_inputs() {
+    let source = |text: &str| CapturedFile::Text(text.to_owned());
+    let mut files = [
+        ("source/value.ts", "export type Value = string;"),
+        ("test/value.ts", "import type {Value} from '../source/value.js';"),
+        ("notes.md", "# Notes"),
+        ("tsconfig.json", r#"{"extends":"@sindresorhus/tsconfig","include":["source"],"compilerOptions":{"rootDir":"source"}}"#),
+        ("test/tsconfig.json", r#"{"extends":"@sindresorhus/tsconfig","include":["."],"compilerOptions":{"rootDir":"..","noEmit":true,"types":["node"]}}"#),
+        ("package.json", r#"{"type":"module","exports":{"types":"./distribution/index.d.ts","default":"./distribution/index.js"},"files":["distribution"]}"#),
+    ].into_iter().map(|(path, text)| (path.to_owned(), source(text))).collect();
+    check_windows_physical_topology(&files).unwrap();
+    for path in [
+        "source/nested/file.ts",
+        "src/other.ts",
+        "source/root.d.ts",
+        "test/package.json",
+        "distribution/index.ts",
+        "docs/notes.md",
+    ] {
+        files.insert(path.to_owned(), source(""));
+        assert!(check_windows_physical_topology(&files).is_err(), "{path}");
+        files.remove(path);
+    }
+    let test = files
+        .insert(
+            "test/tsconfig.json".to_owned(),
+            source(r#"{"extends":"../tsconfig.json"}"#),
+        )
+        .unwrap();
+    assert!(check_windows_physical_topology(&files).is_err());
+    files.insert("test/tsconfig.json".to_owned(), test);
+    files.remove("test/value.ts");
+    assert!(check_windows_physical_topology(&files).is_err());
+}
+
+#[cfg(all(test, windows, feature = "windows-v8-publication-preview"))]
+#[test]
+#[ignore = "requires the hosted physical dependency ledger and two clean Windows Git checkouts"]
+fn windows_v8_topology_collects_two_distinct_clean_heads() -> Result<(), Box<dyn std::error::Error>>
+{
+    let parameter =
+        |key| std::env::var_os(key).ok_or("missing Windows physical topology witness parameter");
+    let sdk = std::fs::read(parameter("SEMCTX_WINDOWS_TOPOLOGY_SDK")?)?;
+    let metadata = std::fs::read_to_string(parameter("SEMCTX_WINDOWS_TOPOLOGY_LEDGER")?)?;
+    let metadata = metadata
+        .strip_suffix('\n')
+        .ok_or("missing physical ledger terminator")?;
+    let mut heads = BTreeSet::new();
+    let mut trees = BTreeSet::new();
+    for key in [
+        "SEMCTX_WINDOWS_TOPOLOGY_ROOT_A",
+        "SEMCTX_WINDOWS_TOPOLOGY_ROOT_B",
+    ] {
+        let root = PathBuf::from(parameter(key)?);
+        let before = windows_v8_git_coordinate(&root, "HEAD")?;
+        assert!(heads.insert(before.clone()));
+        assert!(trees.insert(windows_v8_git_coordinate(&root, "HEAD^{tree}")?));
+        let capture = |root: &Path| {
+            RetainedWindowsV8::capture(
+                root,
+                sdk.clone(),
+                WINDOWS_V8_DIAGNOSTIC_CLOCK,
+                CaptureVersion::WindowsV8TopologyWitness,
+                Some(metadata),
+                WindowsV8WorkspaceMode::ConfigOnly,
+            )
+        };
+        let attributes = root.join(".git").join("info").join("attributes");
+        assert!(!attributes.exists());
+        let index = root.join(".git").join("index");
+        let index_before = std::fs::read(&index)?;
+        let (retained, _) = capture(&root)?;
+        assert_eq!(retained.source_head(), before);
+        retained.revalidate_inputs()?;
+        retained.revalidate_local()?;
+        std::fs::write(&attributes, b"* text=auto eol=lf\n")?;
+        let late = retained.revalidate_local();
+        std::fs::remove_file(&attributes)?;
+        assert_eq!(
+            late.unwrap_err().to_string(),
+            "local Git conversion attributes refused"
+        );
+        drop(retained);
+        let leaf = root
+            .file_name()
+            .and_then(|leaf| leaf.to_str())
+            .ok_or("missing Windows physical topology fixture basename")?;
+        let alias = root.with_file_name(leaf.to_ascii_uppercase());
+        assert_ne!(root.as_os_str(), alias.as_os_str());
+        assert_eq!(root.canonicalize()?, alias.canonicalize()?);
+        assert_eq!(
+            capture(&alias)
+                .err()
+                .ok_or("unexpected admission of root case alias")?
+                .to_string(),
+            "Windows physical topology requires exact normalized root spelling",
+        );
+        std::fs::write(&attributes, b"* text=auto eol=lf\n")?;
+        let rejected = capture(&root)
+            .err()
+            .ok_or("unexpected admission with local attributes");
+        std::fs::remove_file(&attributes)?;
+        assert_eq!(
+            rejected?.to_string(),
+            "local Git conversion attributes refused"
+        );
+        assert_eq!(std::fs::read(index)?, index_before);
+        assert_eq!(windows_v8_git_coordinate(&root, "HEAD")?, before);
+    }
     Ok(())
 }
 

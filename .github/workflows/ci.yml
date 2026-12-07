@@ -2087,6 +2087,7 @@ jobs:
         shell: pwsh
         env:
           SEMCTX_WINDOWS_V8_LINK_RECEIPT: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-windows-v8-link-receipt') && '1' || '0' }}
+          SEMCTX_WINDOWS_PHYSICAL_TOPOLOGY_WITNESS: ${{ contains(github.event.pull_request.labels.*.name, 'native-windows-v8-physical-flat') && contains(github.event.pull_request.labels.*.name, 'native-windows-v8-physical-topology') && '1' || '0' }}
           SEMCTX_WINDOWS_PHYSICAL_FLAT_WITNESS: ${{ contains(github.event.pull_request.labels.*.name, 'native-windows-v8-physical-flat') && '1' || '0' }}
           SEMCTX_WINDOWS_PHYSICAL_FLAT_TEST_COVERAGE_WITNESS: ${{ contains(github.event.pull_request.labels.*.name, 'native-windows-v8-physical-flat') && contains(github.event.pull_request.labels.*.name, 'native-windows-v8-physical-test-coverage') && '1' || '0' }}
           SEMCTX_WINDOWS_PHYSICAL_FLAT_TEST_RECORD_WITNESS: ${{ contains(github.event.pull_request.labels.*.name, 'native-windows-v8-physical-flat') && contains(github.event.pull_request.labels.*.name, 'native-windows-v8-physical-test-coverage') && contains(github.event.pull_request.labels.*.name, 'native-windows-v8-physical-test-record') && '1' || '0' }}
