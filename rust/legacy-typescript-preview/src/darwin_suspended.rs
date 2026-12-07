@@ -188,6 +188,13 @@ fn read_bounded(socket: &mut UnixStream, output: &mut Vec<u8>) -> io::Result<boo
         Err(error) => Err(error),
     }
 }
+fn worker_closed_input(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::BrokenPipe | io::ErrorKind::NotConnected
+    )
+}
+
 pub fn observe_suspended_darwin_worker(
     worker: &Path,
     args: &[OsString],
@@ -283,6 +290,7 @@ pub fn observe_suspended_darwin_worker(
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     let (mut stdout_end, mut stderr_end, mut writer) = (false, false, true);
     let mut status = None;
+    let mut request_sent = false;
     loop {
         if elapsed() {
             return Err(deadline());
@@ -298,11 +306,16 @@ pub fn observe_suspended_darwin_worker(
                         error.kind(),
                         io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
                     ) => {}
+                Err(error) if worker_closed_input(&error) => writer = false,
                 Err(error) => return Err(error),
             }
-            if cursor == request.len() {
-                input.shutdown(std::net::Shutdown::Write)?;
+            if writer && cursor == request.len() {
                 writer = false;
+                match input.shutdown(std::net::Shutdown::Write) {
+                    Ok(()) => request_sent = true,
+                    Err(error) if worker_closed_input(&error) => {}
+                    Err(error) => return Err(error),
+                }
             }
         }
         if !stdout_end {
@@ -315,8 +328,13 @@ pub fn observe_suspended_darwin_worker(
             && stdout_end
             && stderr_end
         {
-            if status != 0 || writer {
+            if status != 0 {
                 return Err(io::Error::other(format!("worker status {status}")));
+            }
+            if !request_sent {
+                return Err(io::Error::other(
+                    "worker exited before full request was sent",
+                ));
             }
             return Ok((stdout, stderr));
         }
@@ -343,5 +361,75 @@ pub fn observe_suspended_darwin_worker(
         {
             return Err(io::Error::last_os_error());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    #[test]
+    fn early_exit_preserves_nonzero_worker_status() {
+        assert_eq!(
+            early_exit(&[OsString::from("fail")]).to_string(),
+            "worker status 256"
+        );
+    }
+
+    #[test]
+    fn zero_exit_cannot_complete_an_unsent_request() {
+        assert_eq!(
+            early_exit(&[]).to_string(),
+            "worker exited before full request was sent"
+        );
+    }
+
+    fn early_exit(args: &[OsString]) -> io::Error {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("worker.c");
+        let binary = directory.path().join("worker");
+        std::fs::write(
+            &source,
+            "int main(int argc, char **argv) { return argc - 1; }",
+        )
+        .unwrap();
+        assert!(
+            Command::new("/usr/bin/cc")
+                .arg(&source)
+                .arg("-o")
+                .arg(&binary)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("/usr/bin/codesign")
+                .args(["--force", "--sign", "-"])
+                .arg(&binary)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        let identity = Command::new("/usr/bin/codesign")
+            .args(["-d", "--verbose=4"])
+            .arg(&binary)
+            .output()
+            .unwrap();
+        assert!(identity.status.success());
+        let details = String::from_utf8(identity.stderr).unwrap();
+        let cdhash = details
+            .lines()
+            .find_map(|line| line.strip_prefix("CDHash="))
+            .unwrap();
+        observe_suspended_darwin_worker(
+            &binary,
+            args,
+            cdhash,
+            &vec![0; 1024 * 1024],
+            Duration::from_secs(5),
+        )
+        .unwrap_err()
     }
 }
