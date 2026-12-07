@@ -447,6 +447,10 @@ if held_proof:
                 negative, _ = observe('arm64-flat-test-protocol-direct-import', flat_overlay, 1, mode=mode,
                                       capture_input=altered_capture, ledger_pin=flat_ledger_pin)
                 assert not negative.stdout and b'retained TypeScript test coverage proof refused' in negative.stderr
+                wrong_pin, _ = observe('arm64-flat-test-protocol-wrong-ledger', flat_overlay, 1, mode=mode,
+                                       ledger_pin=overlay_pin)
+                assert flat_ledger_pin != overlay_pin
+                assert not wrong_pin.stdout and b'wrong archive metadata hash' in wrong_pin.stderr
                 revalidate()
                 assert repository_snapshot(physical=True) == before
                 protocol_receipt = {
@@ -454,7 +458,8 @@ if held_proof:
                     'physicallyRetainedArchiveLedgerSha256': overlay_pin,
                     'primaryCalls': len(primary['calls']), 'primaryReads': len(trace['reads']),
                     'proofCalls': len(proof['calls']), 'proofReads': len(proof['reads']),
-                    'directImportRefused': True, 'sameRootPhysicallyRetained': True, 'wallSeconds': proof_seconds,
+                    'directImportRefused': True, 'wrongLedgerRefused': True,
+                    'sameRootPhysicallyRetained': True, 'wallSeconds': proof_seconds,
                 }
             stable_stage = shadow_sqlite(native.stdout, result, stock_seal, revalidate, dependency,
                                          replace_dependency=False)

@@ -2395,6 +2395,7 @@ jobs:
           SEMCTX_MUSL_TS_X64_FLAT_TEST_READ: ${{ matrix.arch == 'x64' && contains(github.event.pull_request.labels.*.name, 'native-v8-linux-x64-memfd') && contains(github.event.pull_request.labels.*.name, 'native-v8-linux-x64-test-coverage') && contains(github.event.pull_request.labels.*.name, 'native-v8-linux-x64-flat-test-record') && contains(github.event.pull_request.labels.*.name, 'native-v8-linux-x64-flat-test-read') && '1' || '0' }}
           SEMCTX_MUSL_TS_OVERLAY: ${{ (matrix.arch == 'x64' || contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay')) && '1' || '0' }}
           SEMCTX_MUSL_TS_DIRECT_SHADOW: ${{ matrix.arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay') && '1' || '0' }}
+          SEMCTX_MUSL_TS_ARM64_FLAT_TEST_PROTOCOL: ${{ matrix.arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay') && contains(github.event.pull_request.labels.*.name, 'native-v8-linux-arm64-flat-test-protocol') && '1' || '0' }}
           SEMCTX_MUSL_TS_RECORD_SHADOW: ${{ matrix.arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay') && '1' || '0' }}
           SEMCTX_MUSL_TS_RECORD_CLI: ${{ matrix.arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay') && '1' || '0' }}
           SEMCTX_MUSL_TS_RECORD_NPM: ${{ matrix.arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-v8-musl-overlay') && '1' || '0' }}
