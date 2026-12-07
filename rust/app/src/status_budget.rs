@@ -107,14 +107,7 @@ pub(crate) fn worker(args: &[OsString]) -> Option<i32> {
                 println!("{report}");
                 return exit;
             }
-            #[cfg(feature = "native-only")]
-            {
-                OUTSIDE_NATIVE_SCOPE
-            }
-            #[cfg(not(feature = "native-only"))]
-            {
-                crate::run_fallback(args.to_vec())
-            }
+            OUTSIDE_NATIVE_SCOPE
         })
         .unwrap_or(1),
     )

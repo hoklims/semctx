@@ -57,7 +57,7 @@ fn checks_simple_semantic_documents_without_bun() -> io::Result<()> {
 }
 
 #[test]
-fn leaves_indexed_and_model_dependent_checks_to_bun() -> io::Result<()> {
+fn refuses_checks_outside_the_native_build_scope() -> io::Result<()> {
     for (name, source) in [
         ("semctx.db", "an index"),
         (
@@ -79,7 +79,7 @@ fn leaves_indexed_and_model_dependent_checks_to_bun() -> io::Result<()> {
             .current_dir(root.path())
             .env("PATH", root.path())
             .output()?;
-        assert_eq!(output.status.code(), Some(127), "{output:?}");
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
         assert!(output.stdout.is_empty());
     }
     Ok(())

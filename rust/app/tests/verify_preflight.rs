@@ -54,54 +54,6 @@ fn verify_preflight_reports_original_outcomes_without_bun_or_git() -> io::Result
 }
 
 #[test]
-fn verify_preflight_delegates_when_git_analysis_or_report_writes_are_needed() -> io::Result<()> {
-    let workspace = tempfile::tempdir()?;
-    std::fs::write(workspace.path().join("caller-directory"), [])?;
-    std::fs::copy(
-        env!("CARGO_BIN_EXE_launcher-bun-fixture"),
-        workspace
-            .path()
-            .join(format!("bun{}", std::env::consts::EXE_SUFFIX)),
-    )?;
-    let (launcher, entry) = if cfg!(feature = "packaged-fallback") {
-        let launcher = workspace
-            .path()
-            .join(format!("semctx{}", std::env::consts::EXE_SUFFIX));
-        std::fs::copy(env!("CARGO_BIN_EXE_semctx"), &launcher)?;
-        let entry = workspace.path().join("semctx.js");
-        std::fs::write(&entry, [])?;
-        (launcher, Some(entry))
-    } else {
-        (env!("CARGO_BIN_EXE_semctx").into(), None)
-    };
-    for args in [
-        &["--dry-run", "--base", "main"][..],
-        &["--dry-run", "--head", "topic"][..],
-        &["--dry-run", "--output", "report.json"][..],
-        &[][..],
-    ] {
-        let mut command = Command::new(&launcher);
-        if let Some(entry) = &entry {
-            command.env("SEMCTX_EXPECT_ENTRYPOINT", entry);
-        }
-        let output = command
-            .args(["verify", "diff"])
-            .args(args)
-            .current_dir(workspace.path())
-            .env("PATH", workspace.path())
-            .output()?;
-        assert_eq!(output.status.code(), Some(37), "{output:?}");
-        let forwarded = ["verify", "diff"]
-            .into_iter()
-            .chain(args.iter().copied())
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert_eq!(output.stdout, format!("{forwarded}\n").as_bytes());
-    }
-    Ok(())
-}
-
-#[test]
 fn verify_dry_run_resolves_ordinary_refs_without_opening_an_index() -> io::Result<()> {
     let workspace = tempfile::tempdir()?;
     let root = workspace.path().join("repository with spaces");

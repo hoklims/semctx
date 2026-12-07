@@ -40,19 +40,19 @@ fn absent_semctx_directory_reports_unavailable_without_bun_or_writes() -> io::Re
 }
 
 #[test]
-fn indexed_workspace_and_other_flags_keep_using_bun() -> io::Result<()> {
+fn indexed_workspace_and_other_flags_refuse_unsupported_scope() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     fs::create_dir(root.path().join(".semctx"))?;
     fs::write(root.path().join(".semctx/config.json"), b"{}")?;
     fs::write(root.path().join(".semctx/semctx.db"), b"invalid")?;
     let uninitialized = tempfile::tempdir()?;
     for command in ["status", "index-health"] {
-        assert_uses_bun(root.path(), &[command, "--json"])?;
-        assert_uses_bun(
+        assert_native_refusal(root.path(), &[command, "--json"])?;
+        assert_native_refusal(
             uninitialized.path(),
             &[command, "--json", "--future-option"],
         )?;
-        assert_uses_bun(
+        assert_native_refusal(
             uninitialized.path(),
             &[command, "--json", "--root", "missing"],
         )?;
@@ -95,7 +95,7 @@ fn configured_without_index_reports_unavailable_without_bun() -> io::Result<()> 
 }
 
 #[test]
-fn malformed_workspace_members_keep_using_bun() -> io::Result<()> {
+fn malformed_workspace_members_refuse_unsupported_scope() -> io::Result<()> {
     for malformed in [
         "config.json",
         "context-packs",
@@ -114,7 +114,7 @@ fn malformed_workspace_members_keep_using_bun() -> io::Result<()> {
             fs::create_dir(workspace.join(malformed))?;
         }
         for command in ["status", "index-health"] {
-            assert_uses_bun(root.path(), &[command, "--json"])?;
+            assert_native_refusal(root.path(), &[command, "--json"])?;
         }
     }
     Ok(())
@@ -122,23 +122,23 @@ fn malformed_workspace_members_keep_using_bun() -> io::Result<()> {
 
 #[cfg(unix)]
 #[test]
-fn dangling_workspace_link_keeps_using_bun() -> io::Result<()> {
+fn dangling_workspace_link_refuses_unsupported_scope() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     std::os::unix::fs::symlink(root.path().join("missing"), root.path().join(".semctx"))?;
     for command in ["status", "index-health"] {
-        assert_uses_bun(root.path(), &[command, "--json"])?;
+        assert_native_refusal(root.path(), &[command, "--json"])?;
     }
     Ok(())
 }
 
-fn assert_uses_bun(root: &std::path::Path, args: &[&str]) -> io::Result<()> {
+fn assert_native_refusal(root: &std::path::Path, args: &[&str]) -> io::Result<()> {
     let output = Command::new(env!("CARGO_BIN_EXE_semctx"))
         .args(args)
         .current_dir(root)
         .env("PATH", root)
         .output()?;
-    assert_eq!(output.status.code(), Some(127), "{output:?}");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).starts_with("semctx: cannot run Bun: "));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("outside native preview scope"));
     Ok(())
 }

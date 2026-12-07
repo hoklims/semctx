@@ -68,6 +68,7 @@ tempfile = "=3.27.0"
 semctx-legacy-ts-observe = { path = "../legacy-typescript-preview", optional = true, features = ["embedded-legacy-typescript"] }
 
 [features]
+default = ["native-only"]
 rust-index-preview = ["dep:semctx-rust-markdown-observe"]
 rust-ordinary-record-preview = ["rust-index-preview", "native-only"]
 windows-rust-ordinary-first-record-preview = ["rust-index-preview", "native-only"]

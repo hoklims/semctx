@@ -1,6 +1,4 @@
-#[cfg(feature = "native-only")]
-const NATIVE_PREVIEW_SCOPE_REFUSAL: &str =
-    "semctx: command or repository outside native preview scope";
+const NATIVE_SCOPE_REFUSAL: &str = "semctx: command or repository outside native preview scope";
 
 #[cfg(all(not(any(unix, windows)), feature = "python-index-preview"))]
 compile_error!("PYTHON_INDEX_PREVIEW_UNSUPPORTED_PLATFORM: requires anchored SQLite publication");
@@ -136,14 +134,8 @@ mod verify_typescript_clean;
 ))]
 mod verify_typescript_windows;
 
-#[cfg(all(feature = "packaged-fallback", not(feature = "native-only")))]
-use std::io;
 use std::path::Path;
-#[cfg(not(feature = "native-only"))]
-use std::path::PathBuf;
 use std::process;
-#[cfg(not(feature = "native-only"))]
-use std::process::Command;
 
 fn main() {
     let started = std::time::Instant::now();
@@ -494,74 +486,6 @@ fn main() {
         process::exit(outcome.write());
     }
 
-    #[cfg(feature = "native-only")]
-    {
-        eprintln!("{NATIVE_PREVIEW_SCOPE_REFUSAL}");
-        process::exit(2);
-    }
-    #[cfg(not(feature = "native-only"))]
-    run_fallback(args);
-}
-
-#[cfg(not(feature = "native-only"))]
-fn run_fallback(args: Vec<std::ffi::OsString>) -> ! {
-    #[cfg(not(feature = "packaged-fallback"))]
-    let error = {
-        let (mut bun, entrypoint) = fallback();
-        bun.arg(entrypoint).args(args);
-        launch(bun)
-    };
-    #[cfg(feature = "packaged-fallback")]
-    let error = match fallback() {
-        Ok((mut bun, entrypoint)) => {
-            bun.arg(entrypoint).args(args);
-            launch(bun)
-        }
-        Err(error) => error,
-    };
-    eprintln!("semctx: cannot run Bun: {error}");
-    process::exit(127);
-}
-
-#[cfg(all(not(feature = "packaged-fallback"), not(feature = "native-only")))]
-fn fallback() -> (Command, PathBuf) {
-    let entrypoint = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/cli/src/index.ts");
-    (Command::new("bun"), entrypoint)
-}
-
-#[cfg(all(feature = "packaged-fallback", not(feature = "native-only")))]
-fn fallback() -> io::Result<(Command, PathBuf)> {
-    let executable = std::env::current_exe()?;
-    let directory = executable.parent().ok_or_else(|| {
-        io::Error::new(io::ErrorKind::NotFound, "launcher directory is unavailable")
-    })?;
-    let runtime = directory.join(format!("bun{}", std::env::consts::EXE_SUFFIX));
-    let entrypoint = directory.join("semctx.js");
-    for path in [&runtime, &entrypoint] {
-        if !path
-            .symlink_metadata()
-            .is_ok_and(|metadata| metadata.is_file())
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("missing regular packaged file: {}", path.display()),
-            ));
-        }
-    }
-    Ok((Command::new(runtime), entrypoint))
-}
-
-#[cfg(all(unix, not(feature = "native-only")))]
-fn launch(mut bun: Command) -> std::io::Error {
-    use std::os::unix::process::CommandExt;
-
-    bun.exec()
-}
-
-#[cfg(all(not(unix), not(feature = "native-only")))]
-fn launch(mut bun: Command) -> std::io::Error {
-    match bun.status() {
-        Ok(status) => process::exit(status.code().unwrap_or(1)),
-        Err(error) => error,
-    }
+    eprintln!("{NATIVE_SCOPE_REFUSAL}");
+    process::exit(2);
 }
