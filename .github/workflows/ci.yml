@@ -1223,6 +1223,7 @@ jobs:
     env:
       EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
       PRODUCT_V8: ${{ matrix.node-arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-arm64') && '1' || '0' }}
+      PRODUCT_SELECTOR_ARM64_V8: ${{ matrix.node-arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-arm64') && contains(github.event.pull_request.labels.*.name, 'native-product-gnu-arm64-v8-selector-witness') && '1' || '0' }}
       PRODUCT_OMP_ARM64_V8: ${{ matrix.node-arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-arm64') && contains(github.event.pull_request.labels.*.name, 'native-product-omp-gnu-arm64-v8-witness') && '1' || '0' }}
       PRODUCT_ARM64_TEST_PROTOCOL: ${{ matrix.node-arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-arm64') && contains(github.event.pull_request.labels.*.name, 'native-v8-linux-arm64-flat-test-protocol') && '1' || '0' }}
       PRODUCT_ARM64_TEST_PUBLICATION: ${{ matrix.node-arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-arm64') && contains(github.event.pull_request.labels.*.name, 'native-v8-linux-arm64-flat-test-protocol') && contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-arm64-test-workspace') && '1' || '0' }}
@@ -1497,6 +1498,7 @@ jobs:
           if [[ "$PRODUCT_V8" = 1 ]]; then
             mkdir "$state/v8-installed"
             docker run -i --network none --user "$(id -u):$(id -g)" "${verify[@]}" "${v8_replay_mounts[@]}" \
+              --env PRODUCT_SELECTOR_ARM64_V8 --env PRODUCT_OMP_ARM64_V8 \
               --env HOME=/proof/v8-installed "$image" bash -se <<'V8_REPLAY'
           set -euo pipefail
           test "$(ls /sys/class/net)" = lo
@@ -1525,6 +1527,16 @@ jobs:
           python3 -B rust/legacy-typescript-preview/tests/native-v8-musl-arm64/record-cli-witness.py \
             "$installed" "$zod" /v8-reference /proof/v8-installed --dependency-free \
             --installed-cli-alias "$consumer/node_modules/.bin/semctx"
+          if [[ "$PRODUCT_SELECTOR_ARM64_V8" = 1 || "$PRODUCT_OMP_ARM64_V8" = 1 ]]; then
+            rm -- "$zod/.semctx/semctx.db" "$zod/.semctx/verification-state.json"
+          fi
+          if [[ "$PRODUCT_SELECTOR_ARM64_V8" = 1 ]]; then
+            producer=/proof/gnu217-arm64/handoff/producer.json
+            producer_sha=$(sha256sum "$producer" | cut -d ' ' -f1)
+            bun scripts/check-installed-gnu-v8-product-selector.ts "$consumer" /source "$EXPECTED_HEAD" \
+              "$producer" "$producer_sha" "$zod" /v8-reference "$(command -v python3)" \
+              --gnu-arm64-zod > /proof/receipts/v8-zod-selector.json
+          fi
           if [[ "$PRODUCT_ARM64_TEST_PUBLICATION" = 1 ]]; then
             mkdir /proof/v8-flat-test-installed
             python3 -B rust/legacy-typescript-preview/tests/native-v8-musl-arm64/record-cli-witness.py \
@@ -1565,7 +1577,6 @@ jobs:
           fixture="$PRODUCT_V8_FIXTURE"
           reference=/v8-reference
           inventory="$work/reference.sha256"
-          rm -- "$fixture/.semctx/semctx.db" "$fixture/.semctx/verification-state.json"
           sha256sum "$fixture/.git/index" "$fixture/.semctx/config.json" \
             "$reference/receipt.json" "$reference/stock.db" "$reference/stock-v3.json" \
             "$reference/stock-index.stdout" "$reference/stock-index.stderr" "$reference/stock-index.exit" \
@@ -3033,7 +3044,7 @@ jobs:
           producer=/proof/handoff/producer.json
           producer_sha=$(sha256sum "$producer" | cut -d ' ' -f1)
           cd /checkout
-          /run/bun scripts/check-installed-gnu-x64-v8-product-selector.ts /proof/consumer /checkout \
+          /run/bun scripts/check-installed-gnu-v8-product-selector.ts /proof/consumer /checkout \
             "$EXPECTED_HEAD" "$producer" "$producer_sha" "$V8_FIXTURE_PARENT/ts-extras" \
             /proof/x64-v8/reference/ts-extras "$python" > /proof/summary/v8-selector.json
           PRODUCT_SELECTOR

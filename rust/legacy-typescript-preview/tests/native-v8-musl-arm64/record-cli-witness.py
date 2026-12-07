@@ -98,7 +98,8 @@ if args.embedded_node:
 elif args.selector_node:
     darwin_selector = args.darwin_suspended and closed_auto == "claimless" and not args.quickjs_precedence
     linux_selector = linux_flat and args.flat_test_coverage and args.flat_test_ts_extras
-    assert darwin_selector or linux_selector
+    arm64_zod_selector = dependency_free and sys.platform == "linux" and platform.machine() == "aarch64"
+    assert darwin_selector or linux_selector or arm64_zod_selector
     assert args.selector_node.is_absolute() and args.selector_node.is_file() and args.installed_cli_alias
     modules = bundle.parent
     if darwin_selector:
@@ -107,7 +108,7 @@ elif args.selector_node:
         platform_package = "semctx-native-preview-darwin-" + ("arm64" if machine == "arm64" else "x64")
         selector_entry = "semctx/dist/index.js"
     else:
-        platform_package = "semctx-native-preview-linux-x64"
+        platform_package = "semctx-native-preview-linux-" + ("arm64" if arm64_zod_selector else "x64")
         selector_entry = "semctx-native-selector-preview/cli.mjs"
     assert modules.name == "node_modules" and bundle.name == platform_package
     launcher = modules / selector_entry
@@ -843,7 +844,7 @@ if not closed_profile and not installed_zod and not flat_dependency:
     assert sorted(path.name for path in workspace.iterdir()) == ['config.json', 'semctx.db', 'verification-state.json']
     repository_unchanged()
     assert comparison(json.loads(ordinary.stdout), sqlite_observation(database), v3.read_bytes()) == stock_observation
-    if dependency_free and args.omp_cache_cli:
+    if dependency_free and (args.omp_cache_cli or args.selector_node):
         database.unlink()
         v3.unlink()
         require_pristine()
@@ -968,6 +969,6 @@ if linux_arm_flat_test:
     **({'embeddedNpmAliasExercised': True} if args.embedded_node else {}),
     **({'selectorNpmAliasExercised': True} if args.selector_node else {}),
     **({'ompCachedCliExercised': True} if args.omp_cache_cli else {}),
-    **({'fixtureRestored': True} if dependency_free and args.omp_cache_cli else {}),
+    **({'fixtureRestored': True} if dependency_free and (args.omp_cache_cli or args.selector_node) else {}),
     **({'missingClaimProofRefusedBeforeWrite': True, 'alteredClaimProofRefusedBeforeWrite': True} if dependency_free else {}),
 }) + '\n')

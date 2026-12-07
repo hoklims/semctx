@@ -6,20 +6,22 @@ import { dirname, isAbsolute, join } from "node:path";
 import { z } from "../packages/core/node_modules/zod";
 import { selectorName } from "./build-native-preview-selector";
 import { hybridFiles } from "./hybrid-product-archive";
-import { gnu217ProductSource, gnu217X64V8ProductReceiptSchema, gnuX64V8Readme, verifyGnuV8Assets } from "./native-product-preview";
+import { gnu217ProductSource, gnu217ProductReceiptSchema, gnu217X64V8ProductReceiptSchema, gnuX64V8Readme, verifyGnuV8Assets } from "./native-product-preview";
 import { projectV8SelectorLeaf } from "./project-v8-selector-leaf";
 import { MCP_CONFIG_NAME } from "./semctx-mcp-config.mjs";
 
 const [input, checkout, head, producerReceipt, producerSha, fixturePath, referencePath, python, ...extra] = process.argv.slice(2);
+const arm64Zod = extra.length === 1 && extra[0] === "--gnu-arm64-zod";
+const arch = arm64Zod ? "arm64" : "x64";
 assert(input && checkout && head && producerReceipt && producerSha && fixturePath && referencePath && python
-  && isAbsolute(python) && /^[a-f0-9]{64}$/u.test(producerSha) && !extra.length);
-assert(process.platform === "linux" && process.arch === "x64" && Bun.version === "1.4.3");
+  && isAbsolute(python) && /^[a-f0-9]{64}$/u.test(producerSha) && (!extra.length || arm64Zod));
+assert(process.platform === "linux" && process.arch === arch && Bun.version === "1.4.3");
 assert.deepEqual(readdirSync("/sys/class/net").sort(), ["lo"], "expected network-none qualification");
 const npm = Bun.which("npm"), node = Bun.which("node"), git = Bun.which("git");
 assert(npm && node && git);
 const source = realpathSync(checkout), prior = realpathSync(input);
 const fixture = realpathSync(fixturePath), reference = realpathSync(referencePath);
-const name = "semctx-native-preview-linux-x64", coordinate = "node_modules/" + name;
+const name = "semctx-native-preview-linux-" + arch, coordinate = "node_modules/" + name;
 const digest = (data: Uint8Array, algorithm = "sha256", format: "hex" | "base64" = "hex") =>
   createHash(algorithm).update(data).digest(format);
 function bounded(path: string, maximum: number) {
@@ -35,14 +37,20 @@ const packedEntry = z.object({version: z.string().regex(/^[0-9]+\.[0-9]+\.[0-9]+
 const producer = bounded(realpathSync(producerReceipt), 64 * 1024);
 assert.equal(digest(producer), producerSha);
 const handoff = z.object({profile: z.literal("cargo-release-locked-full-product-gnu217"),
-  product: gnu217X64V8ProductReceiptSchema, files: z.record(fileSha)}).strict().parse(JSON.parse(producer.toString()));
+  product: arm64Zod ? gnu217ProductReceiptSchema : gnu217X64V8ProductReceiptSchema, files: z.record(fileSha)}).strict().parse(JSON.parse(producer.toString()));
 const build = handoff.product;
+assert(build.v8 && build.target === (arm64Zod ? "aarch64-unknown-linux-gnu" : "x86_64-unknown-linux-gnu"));
+const v8 = build.v8;
 const expectedSource = gnu217ProductSource(source, head);
 for (const key of ["head", "tree", "producerLibc", "cargoLockSha256", "bunLockSha256"] as const) {
   assert.equal(build[key], expectedSource[key], key);
 }
-const expectedFixture = build.v8.fixtures["ts-extras"];
-assert(expectedFixture, "required exact GNU x64 V8 ts-extras profile");
+const expectedFixture = "fixtures" in v8 ? v8.fixtures["ts-extras"] : v8;
+assert(expectedFixture, "required measured GNU V8 reference");
+if (arm64Zod) {
+  assert.equal(expectedFixture.fixtureHead, "bc85638ef017bd7561b2b6332c54492cace2d69e");
+  assert.equal(expectedFixture.fixtureTree, "cc36f7adb538b06b1eea12deccc77ed7eddeace6");
+}
 for (const [member, entry] of Object.entries(expectedFixture.bunReference)) {
   const bytes = bounded(join(reference, member), entry.size);
   assert.equal(bytes.length, entry.size, member);
@@ -59,25 +67,29 @@ const leaf = bounded(join(prior, leafName), 64 * 1024 * 1024);
 assert.equal("sha512-" + digest(leaf, "sha512", "base64"), platformLock.integrity);
 const files = await hybridFiles(leaf);
 const nativeBin = {semctx: "semctx", "semctx-mcp": "semctx-mcp"};
-const members = [...Object.values(nativeBin), MCP_CONFIG_NAME, "LICENSE", "NOTICE", "README.md", ...Object.keys(build.v8.runtime)];
+const members = [...Object.values(nativeBin), MCP_CONFIG_NAME, "LICENSE", "NOTICE", ...(arm64Zod ? [] : ["README.md"]), ...Object.keys(v8.runtime)];
 assert.deepEqual([...files.keys()].sort(), [...members, "package.json"].map(file => "package/" + file).sort());
-const leafManifest = z.object({name: z.literal(name), version: z.literal(version), private: z.literal(true),
+const manifestFields = z.object({name: z.literal(name), version: z.literal(version), private: z.literal(true),
   description: z.literal("Local Semctx native preview"), license: z.literal("Apache-2.0"), os: z.tuple([z.literal("linux")]),
-  cpu: z.tuple([z.literal("x64")]), libc: z.literal("glibc"), files: z.array(z.string()), bin: z.record(z.string()),
-  semctxGnu217X64V8ProductPreview: gnu217X64V8ProductReceiptSchema}).strict().parse(JSON.parse(await files.get("package/package.json")!.text()));
+  cpu: z.tuple([z.literal(arch)]), libc: z.literal("glibc"), files: z.array(z.string()), bin: z.record(z.string())});
+const leafManifestSchema = arm64Zod
+  ? manifestFields.extend({semctxGnu217ProductPreview: gnu217ProductReceiptSchema})
+  : manifestFields.extend({semctxGnu217X64V8ProductPreview: gnu217X64V8ProductReceiptSchema});
+const leafManifest = leafManifestSchema.strict().parse(JSON.parse(await files.get("package/package.json")!.text()));
 assert.deepEqual(leafManifest.bin, nativeBin);
 assert.deepEqual([...leafManifest.files].sort(), [...members].sort());
-assert.deepEqual(leafManifest.semctxGnu217X64V8ProductPreview, build);
+assert.deepEqual("semctxGnu217ProductPreview" in leafManifest
+  ? leafManifest.semctxGnu217ProductPreview : leafManifest.semctxGnu217X64V8ProductPreview, build);
 const baselinePayload = join(prior, coordinate);
 assert.equal(realpathSync(baselinePayload), baselinePayload);
-await verifyGnuV8Assets(baselinePayload, build.v8);
+await verifyGnuV8Assets(baselinePayload, v8);
 for (const member of members) {
   const file = files.get("package/" + member)!;
   const bytes = bounded(join(baselinePayload, member), file.size);
   assert.equal(digest(bytes), handoff.files[member], member);
   assert.equal(digest(await file.bytes()), handoff.files[member], member);
 }
-assert.equal(await files.get("package/README.md")!.text(), gnuX64V8Readme);
+if (!arm64Zod) assert.equal(await files.get("package/README.md")!.text(), gnuX64V8Readme);
 const baselineModes = Object.fromEntries(members.map(member =>
   ["package/" + member, lstatSync(join(baselinePayload, member)).mode & 0o777]));
 const executableModes = Object.fromEntries(Object.values(nativeBin).map(member => {
@@ -153,7 +165,7 @@ try {
     verifyAliases();
     assert.deepEqual(readdirSync(modules).filter(member => !member.startsWith(".")).sort(), [selectorName, name].sort());
     assert.deepEqual(readdirSync(payload).sort(), [...members.filter(file => !file.startsWith("libexec/")), "libexec", "package.json"].sort());
-    await verifyGnuV8Assets(payload, build.v8);
+    await verifyGnuV8Assets(payload, v8);
     for (const [member, file] of projectedFiles) {
       const path = join(payload, member.slice("package/".length));
       assert.equal(digest(bounded(path, file.size)), digest(await file.bytes()), member);
@@ -178,19 +190,32 @@ try {
   const response = z.object({id: z.literal(2), result: z.object({tools: z.array(z.object({name:z.string()})).length(39)})})
     .parse(JSON.parse(success(inventory).split("\n")[1] ?? ""));
   assert.equal(new Set(response.result.tools.map(tool => tool.name)).size, 39);
-  const ordinary = build.v8.tsExtrasRecordMode === "ordinary";
-  success(run([python, "-B", join(source, "rust/legacy-typescript-preview/tests/native-v8-musl-arm64/record-cli-witness.py"),
-    payload, fixture, reference, evidence, "--flat-dependency", "--flat-test-coverage", "--flat-test-ts-extras",
-    "--linux-x64-flat-verdict", "direct-types", "--recorded-linux-flat-reader", "--installed-cli-alias", cli, "--selector-node", node,
+  const ordinary = "tsExtrasRecordMode" in v8 && v8.tsExtrasRecordMode === "ordinary";
+  const workspace = join(fixture, ".semctx");
+  const witnessFlags = arm64Zod ? ["--dependency-free"] : [
+    "--flat-dependency", "--flat-test-coverage", "--flat-test-ts-extras",
+    "--linux-x64-flat-verdict", "direct-types", "--recorded-linux-flat-reader",
     ...(ordinary ? ["--flat-test-ordinary"] : []),
+  ];
+  if (arm64Zod) assert.deepEqual(readdirSync(workspace), ["config.json"]);
+  success(run([python, "-B", join(source, "rust/legacy-typescript-preview/tests/native-v8-musl-arm64/record-cli-witness.py"),
+    payload, fixture, reference, evidence, ...witnessFlags, "--installed-cli-alias", cli, "--selector-node", node,
   ], scratch, {...runtimeEnv, PATH: oracleTools}));
   const replay = z.object({selectorNpmAliasExercised: z.literal(true), fixtureRestored: z.literal(true),
-    fullTsExtrasRecordMatchesBun: z.literal(true), fullRecordedStatusMatchesBun: z.literal(true),
-    fullRecordedIndexHealthMatchesBun: z.literal(true)}).passthrough().parse(JSON.parse(bounded(join(evidence, "receipt.json"), 64 * 1024).toString()));
+  }).passthrough().parse(JSON.parse(bounded(join(evidence, "receipt.json"), 64 * 1024).toString()));
+  if (arm64Zod) {
+    z.object({ordinaryRecordMatchesBun: z.literal(true), existingIndexPreserved: z.literal(true),
+      missingClaimProofRefusedBeforeWrite: z.literal(true), alteredClaimProofRefusedBeforeWrite: z.literal(true)}).parse(replay);
+    assert.deepEqual(readdirSync(workspace), ["config.json"]);
+    assert.deepEqual(bounded(join(workspace, "config.json"), config.length), config);
+  } else {
+    z.object({fullTsExtrasRecordMatchesBun: z.literal(true), fullRecordedStatusMatchesBun: z.literal(true),
+      fullRecordedIndexHealthMatchesBun: z.literal(true)}).parse(replay);
+  }
   if (ordinary) {
     z.object({ordinaryTsExtrasRecordMatchesBun: z.literal(true), ordinaryTsExtrasTextRecordMatchesBun: z.literal(true),
       linuxX64OrdinarySelectedAssetsRequiredBeforeWrite: z.literal(true)}).parse(replay);
-  } else {
+  } else if (!arm64Zod) {
     z.object({ordinaryTsExtrasScopeRefusalPreserved: z.literal(true)}).parse(replay);
   }
   await verifyPayload();
@@ -208,9 +233,9 @@ try {
   assert.equal(digest(bounded(join(prior, leafName), leaf.length)), digest(leaf));
   assert.equal(digest(bounded(join(prior, "package-lock.json"), 64 * 1024)), digest(baselineLock));
   assert.deepEqual(gnu217ProductSource(source, head), expectedSource);
-  console.log(JSON.stringify({profile:"private-gnu-x64-v8-ts-extras-selector", head, sourceTree: build.tree,
+  console.log(JSON.stringify({profile:arm64Zod ? "private-gnu-arm64-v8-zod-selector" : "private-gnu-x64-v8-ts-extras-selector", head, sourceTree: build.tree,
     leafSha256: digest(leaf), producerSha, projectedSha256, projectedIntegrity, selectorIntegrity, mcpTools: 39,
-    tsExtrasRecordMode: ordinary ? "ordinary" : "explicit", replay}));
+    ...(arm64Zod ? {} : {tsExtrasRecordMode: ordinary ? "ordinary" : "explicit"}), replay}));
 } finally {
   rmSync(scratch, {recursive: true, force: true});
 }
