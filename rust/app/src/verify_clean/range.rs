@@ -270,6 +270,16 @@ pub(crate) fn observe(root: &Path, base: &str, head: &str) -> Option<Result<Rang
         Ok(anchors) => anchors,
         Err(refusal) => return Some(Err(refusal)),
     };
+    let patch = diff_between(root, &merge_base, &head_oid)?;
+    Some(Ok(RangeInputs {
+        base: base_oid,
+        head: head_oid,
+        merge_base,
+        diff: patch,
+    }))
+}
+
+pub(super) fn diff_between(root: &Path, older: &str, current: &str) -> Option<Vec<u8>> {
     let patch = git(
         root,
         &[
@@ -279,8 +289,8 @@ pub(crate) fn observe(root: &Path, base: &str, head: &str) -> Option<Result<Rang
             "--no-color",
             "--no-ext-diff",
             "--no-textconv",
-            &merge_base,
-            &head_oid,
+            older,
+            current,
             "--",
         ],
     )
@@ -288,12 +298,7 @@ pub(crate) fn observe(root: &Path, base: &str, head: &str) -> Option<Result<Rang
     if !patch.status.success() || !patch.stderr.is_empty() {
         return None;
     }
-    Some(Ok(RangeInputs {
-        base: base_oid,
-        head: head_oid,
-        merge_base,
-        diff: patch.stdout,
-    }))
+    Some(patch.stdout)
 }
 
 pub(crate) fn resolve_anchors(

@@ -204,9 +204,42 @@ impl Outcome {
     }
 }
 
-fn same_head_tree(root: &Path, object: &str, observed: &Value) -> Option<bool> {
+#[derive(PartialEq, Eq)]
+struct ExplicitHeadDiff {
+    patch: Vec<u8>,
+    co_changes: Vec<semctx_co_change::CoChange>,
+}
+
+fn explicit_head_diff(
+    root: &Path,
+    object: &str,
+    observed: &VerificationInputs,
+) -> Option<ExplicitHeadDiff> {
+    let current = observed.git.0["headCommit"].as_str()?;
     let tree = semctx_verification_state_native::capture_commit_tree_hash(root, object).ok()?;
-    Some(observed["headTreeHash"] == tree)
+    if observed.git.0["headTreeHash"] == tree {
+        return Some(ExplicitHeadDiff {
+            patch: Vec::new(),
+            co_changes: Vec::new(),
+        });
+    }
+
+    let patch = range::diff_between(root, object, current)?;
+    let changed = semctx_verify_diff::legacy_changed_files(&patch).ok()?;
+    let [path] = changed.as_slice() else {
+        return None;
+    };
+    let files = observed.capture["files"].as_array()?;
+    if !files.iter().all(|file| {
+        file["relPath"]
+            .as_str()
+            .is_some_and(|path| path.ends_with(".sql"))
+    }) || !files.iter().any(|file| file["relPath"] == *path)
+    {
+        return None;
+    }
+    let co_changes = index_record::worktree_co_changes(root, &changed, object).ok()?;
+    Some(ExplicitHeadDiff { patch, co_changes })
 }
 
 fn format_and_failure_threshold<'a>(
@@ -672,21 +705,27 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     } else {
         None
     };
-    let uses_different_head = head
-        .as_ref()
-        .is_some_and(|(_, object)| before.git.0["headCommit"] != *object);
-    if uses_different_head {
-        let (_, object) = head.as_ref()?;
-        if !same_head_tree(root, object, &before.git.0)? {
-            return None;
+    let explicit_diff = match &head {
+        Some((_, object)) if before.git.0["headCommit"] != *object => {
+            Some(explicit_head_diff(root, object, &before)?)
         }
-    }
+        _ => None,
+    };
     #[cfg(all(unix, feature = "native-only"))]
     if has_output && !output::ordinary_clean_sql(&before) {
         return None;
     }
-    let verification =
-        index_record::verify_worktree(root, &before.git, &before.capture, &before.rows).ok()?;
+    let verification = if let Some(diff) = &explicit_diff {
+        semctx_verify_diff::compute_legacy_diff(
+            &diff.patch,
+            &before.rows,
+            &before.capture["config"],
+            &diff.co_changes,
+        )
+        .ok()?
+    } else {
+        index_record::verify_worktree(root, &before.git, &before.capture, &before.rows).ok()?
+    };
     let mut report = verification.report;
     if let Some((reference, _)) = &head {
         report["head"] = json!(reference);
@@ -698,7 +737,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
             unknowns.push(unknown);
         }
     }
-    if uses_different_head {
+    if explicit_diff.is_some() {
         block_analyzed_commit_mismatch(&mut report)?;
     }
     #[cfg(all(unix, feature = "native-only"))]
@@ -725,7 +764,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     if let Some((reference, object)) = &head {
         range::require_local_history(root)?;
         if range::resolve(root, reference, "head")?.ok()?.as_str() != object
-            || uses_different_head && !same_head_tree(root, object, &before.git.0)?
+            || explicit_diff.as_ref().is_some_and(|diff| {
+                explicit_head_diff(root, object, &before).as_ref() != Some(diff)
+            })
         {
             return None;
         }

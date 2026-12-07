@@ -188,6 +188,31 @@ exec ${gitExecutable} "$@"
   assert.equal(actualDifferent.exit, 2);
   assert.equal(actualDifferent.stdout, "");
   assert.deepEqual(snapshot(), beforeDifferent);
+  invokeGit("branch", "prior-schema");
+  writeFileSync(source, baseline + "-- additional schema note\n");
+  invokeGit("add", "--", "schema.sql");
+  invokeGit("-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=Fixture",
+    "-c", "user.email=fixture@example.test", "commit", "-qm", "ordinary SQL-only successor");
+  const indexedEdited = run([...original, "index", "--record", "--json"]);
+  assert.equal(indexedEdited.exit, 0, indexedEdited.stderr);
+  compareHead("prior-schema", "json", 3);
+  compareHead("prior-schema", "github", 0, ["--fail-on", "none"]);
+  invokeGit("branch", "prior-mode");
+  chmodSync(source, 0o755);
+  invokeGit("update-index", "--chmod=+x", "--", "schema.sql");
+  invokeGit("-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=Fixture",
+    "-c", "user.email=fixture@example.test", "commit", "-qm", "change SQL mode only");
+  const indexedMode = run([...original, "index", "--record", "--json"]);
+  assert.equal(indexedMode.exit, 0, indexedMode.stderr);
+  const oldMode = ["verify", "diff", "--head", "prior-mode", "--json"];
+  const beforeMode = snapshot();
+  const expectedMode = run([...original, ...oldMode]);
+  assert.equal(expectedMode.exit, 1);
+  assert.match(expectedMode.stderr, /unified diff block has no canonical paths/u);
+  const actualMode = run([native, ...oldMode]);
+  assert.equal(actualMode.exit, 2);
+  assert.equal(actualMode.stdout, "");
+  assert.deepEqual(snapshot(), beforeMode);
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }
