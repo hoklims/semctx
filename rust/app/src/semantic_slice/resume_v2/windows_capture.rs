@@ -250,74 +250,94 @@ fn refused(reason: &str) -> Option<Result<Value, CaptureError>> {
 #[test]
 fn windows_capture_refuses_source_changes_at_final_observation_boundary()
 -> Result<(), Box<dyn std::error::Error>> {
-    use std::{fs, process::Command};
+    use std::{fs, io::Write, process::Command};
 
     let scratch = tempfile::tempdir()?;
     let witness = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../packages/mcp-server/test/control-resume-v2-witness.ts");
-    let seed = Command::new("bun")
-        .arg(witness)
-        .args(["legacy", "seed-capture"])
-        .env(
-            "SEMCTX_CONTROL_RESUME_V2_FIXTURE",
-            scratch.path().join("seed"),
-        )
-        .output()?;
-    assert!(
-        seed.status.success(),
-        "Bun fixture: {}",
-        String::from_utf8_lossy(&seed.stderr)
-    );
-    let seed: Value = serde_json::from_slice(&seed.stdout)?;
-    let root = Path::new(seed["root"].as_str().ok_or("missing fixture root")?);
-    let request = &seed["request"];
-    let workspace = root.join(".semctx");
-    let destination = DESTINATION
-        .iter()
-        .fold(root.to_path_buf(), |path, part| path.join(part));
-    let source = root.join("src").join("value.sql");
-    let original = fs::read(&source)?;
-    let ignored = root.join("late.sql");
-    fs::write(root.join(".git").join("info").join("exclude"), "late.sql\n")?;
-    let index = fs::read(root.join(".git").join("index"))?;
-    let database = fs::read(workspace.join("semctx.db"))?;
-    let config = fs::read(workspace.join("config.json"))?;
-    let control = capture_after_observation(root, request, None, || {});
-    let Some(Ok(control)) = control else {
-        panic!("no clean control report")
-    };
-    assert_eq!(control["status"], "CAPTURED", "{control}");
-    let digest = control["capsule"]["capsuleHash"]
-        .as_str()
-        .and_then(|value| value.strip_prefix("sha256:"))
-        .ok_or("missing capsule digest")?;
-    fs::remove_file(destination.join(format!("{digest}.json")))?;
-    assert_eq!(fs::read_dir(&destination)?.count(), 0);
-
-    for changed in [&source, &ignored] {
+    for case in ["control", "tracked-source", "ignored-new-source"] {
+        let seed = Command::new("bun")
+            .arg(&witness)
+            .args(["legacy", "seed-capture"])
+            .env(
+                "SEMCTX_CONTROL_RESUME_V2_FIXTURE",
+                scratch.path().join(case),
+            )
+            .output()?;
+        assert!(
+            seed.status.success(),
+            "{case} Bun fixture: {}",
+            String::from_utf8_lossy(&seed.stderr)
+        );
+        let seed: Value = serde_json::from_slice(&seed.stdout)?;
+        let root = Path::new(seed["root"].as_str().ok_or("missing fixture root")?);
+        let request = &seed["request"];
+        let workspace = root.join(".semctx");
+        let destination = DESTINATION
+            .iter()
+            .fold(root.to_path_buf(), |path, part| path.join(part));
+        let changed = match case {
+            "control" => None,
+            "tracked-source" => Some(root.join("src").join("value.sql")),
+            _ => Some(root.join("late.sql")),
+        };
+        fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(root.join(".git").join("info").join("exclude"))?
+            .write_all(b"\nlate.sql\n")?;
+        assert_eq!(fs::read_dir(&destination)?.count(), 0, "{case}");
+        let index = fs::read(root.join(".git").join("index"))?;
+        let database = fs::read(workspace.join("semctx.db"))?;
+        let config = fs::read(workspace.join("config.json"))?;
         let reached = Cell::new(false);
         let result = capture_after_observation(root, request, None, || {
-            assert_eq!(fs::read_dir(&destination).unwrap().count(), 1);
-            reached.set(true);
-            fs::write(changed, "CREATE TABLE late (id integer);\n").unwrap();
+            assert_eq!(fs::read_dir(&destination).unwrap().count(), 1, "{case}");
+            assert!(!reached.replace(true), "{case} final observation repeated");
+            if let Some(changed) = &changed {
+                fs::write(changed, "CREATE TABLE late (id integer);\n").unwrap();
+            }
         });
-        assert!(reached.get(), "final staged observation did not run");
-        let Some(Ok(report)) = result else {
-            panic!("no refusal report")
+        let report = match result {
+            Some(Ok(report)) => report,
+            Some(Err(CaptureError::AfterPublication)) => {
+                panic!("{case} failed post-publication readback")
+            }
+            None => panic!("{case} declined before reporting"),
         };
-        assert_eq!(report["status"], "REFUSED", "{report}");
-        assert_eq!(report["reasonCodes"], json!(["CAPTURE_STATE_CHANGED"]));
-        assert_eq!(fs::read_dir(&destination)?.count(), 0);
-        assert_eq!(fs::read(changed)?, b"CREATE TABLE late (id integer);\n");
-        assert_eq!(fs::read(root.join(".git").join("index"))?, index);
-        assert_eq!(fs::read(workspace.join("semctx.db"))?, database);
-        assert_eq!(fs::read(workspace.join("config.json"))?, config);
-        assert!(!workspace.join("verification-state.json").exists());
-        if changed == &source {
-            fs::write(&source, &original)?;
+        assert!(
+            reached.get(),
+            "{case} final staged observation did not run: {report}"
+        );
+        if let Some(changed) = &changed {
+            assert_eq!(report["status"], "REFUSED", "{case}: {report}");
+            assert_eq!(
+                report["reasonCodes"],
+                json!(["CAPTURE_STATE_CHANGED"]),
+                "{case}"
+            );
+            assert_eq!(fs::read_dir(&destination)?.count(), 0, "{case}");
+            assert_eq!(
+                fs::read(changed)?,
+                b"CREATE TABLE late (id integer);\n",
+                "{case}"
+            );
         } else {
-            fs::remove_file(changed)?;
+            assert_eq!(report["status"], "CAPTURED", "{report}");
+            let digest = report["capsule"]["capsuleHash"]
+                .as_str()
+                .and_then(|value| value.strip_prefix("sha256:"))
+                .ok_or("missing capsule digest")?;
+            assert!(destination.join(format!("{digest}.json")).is_file());
+            assert_eq!(fs::read_dir(&destination)?.count(), 1);
         }
+        assert_eq!(fs::read(root.join(".git").join("index"))?, index, "{case}");
+        assert_eq!(fs::read(workspace.join("semctx.db"))?, database, "{case}");
+        assert_eq!(fs::read(workspace.join("config.json"))?, config, "{case}");
+        assert!(
+            !workspace.join("verification-state.json").exists(),
+            "{case}"
+        );
     }
     Ok(())
 }
