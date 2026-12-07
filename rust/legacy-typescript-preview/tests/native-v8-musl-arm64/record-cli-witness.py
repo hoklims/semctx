@@ -36,7 +36,7 @@ installed_zod = args.installed_zod
 assert not (installed_zod or closed_auto) or args.darwin_suspended
 assert not args.claimful_refusal or closed_claimless
 assert not args.darwin_suspended or (sys.platform == "darwin" and (closed_profile or installed_zod))
-assert not closed_profile or args.installed_cli_alias is None
+assert not closed_profile or closed_auto or args.installed_cli_alias is None
 closed_proof = 'closed-direct-types' if closed_direct_types else 'closed-claimless'
 explicit_mode = ('--legacy-typescript-v8-installed-zod-record-preview' if installed_zod else f'--legacy-typescript-v8-{closed_proof}-record-preview' if closed_profile
                  else '--legacy-typescript-v8-record-preview')
