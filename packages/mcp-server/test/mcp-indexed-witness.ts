@@ -161,11 +161,23 @@ try {
       assert.deepEqual(fields(dirtyVerification.structuredContent)["changedFiles"], ["migrations/a.sql"]);
       assert.deepEqual(persisted.map((file) => readFileSync(file)), beforeDirtyVerify);
       run(git, "add", "migrations/a.sql");
-      const staged = await preview.callTool({
-        name: "semctx_verify_change", arguments: { repositoryRoot: root },
-      });
-      assert.equal(staged.isError, true);
-      assert.equal(staged.structuredContent, undefined);
+      if (process.platform !== "win32") {
+        const protectedPaths = [...persisted, migration, join(root, ".git/index")];
+        const stagedBefore = protectedPaths.map((file) => readFileSync(file));
+        const staged = fields((await same("semctx_verify_change")).structuredContent);
+        assert.equal(staged["verdict"], "PASS");
+        assert.deepEqual(staged["changedFiles"], ["migrations/a.sql"]);
+        assert.deepEqual(staged["unknowns"], [
+          "Could not confirm index binding (STALE: WORKING_DIFF_MISMATCH); impact is reported without a freshness proof.",
+        ]);
+        assert.deepEqual(protectedPaths.map((file) => readFileSync(file)), stagedBefore);
+      } else {
+        const staged = await preview.callTool({
+          name: "semctx_verify_change", arguments: { repositoryRoot: root },
+        });
+        assert.equal(staged.isError, true);
+        assert.equal(staged.structuredContent, undefined);
+      }
       assert.deepEqual(persisted.map((file) => readFileSync(file)), beforeDirtyVerify);
       run(git, "reset", "HEAD", "--", "migrations/a.sql");
       writeFileSync(migration, source);

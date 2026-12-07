@@ -651,6 +651,23 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     let before = observe();
     #[cfg(all(unix, feature = "native-only"))]
     if before.is_none()
+        && matches!(format, Format::Json)
+        && args
+            .flags()
+            .iter()
+            .all(|(name, _)| matches!(*name, "root" | "json"))
+        && let Some(verification) = staged_sql_preimage::verify_indexed_worktree(root)
+    {
+        let verdict = verification.report["verdict"].as_str()?;
+        return Some(Outcome::Report {
+            stdout: serde_json::to_string_pretty(&verification.report).ok()?,
+            stderr: None,
+            recorded_line: None,
+            exit: verification_exit(verdict, fail_on),
+        });
+    }
+    #[cfg(all(unix, feature = "native-only"))]
+    if before.is_none()
         && matches!(format, Format::Text | Format::Json)
         && args
             .flags()

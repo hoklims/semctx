@@ -330,6 +330,107 @@ struct StagedSqlDiff {
     unstaged_path: Option<String>,
 }
 
+pub(super) fn verify_indexed_worktree(
+    root: &Path,
+) -> Option<semctx_verify_diff::LegacyVerification> {
+    let anchor = FirstIndexWorkspace::from_root(root).ok()?;
+    verify_indexed_staged_sql(&anchor).ok()
+}
+
+fn verify_indexed_staged_sql(
+    anchor: &FirstIndexWorkspace,
+) -> Result<semctx_verify_diff::LegacyVerification, Box<dyn Error>> {
+    let root = anchor.root_path();
+    let index = read_git_index(root)?;
+    let config_file = RetainedInput::open(anchor.current_workspace()?, OsStr::new(CONFIG))?;
+    let baseline = capture_baseline(root)?;
+    let git = capture_staged_sql_diff(root)?;
+    let changed = semctx_verify_diff::legacy_changed_files(&git.working_patch)?;
+    let [path] = changed.as_slice() else {
+        return Err("expected one indexed SQL edit".into());
+    };
+    if git.unstaged_path.is_some() {
+        return Err("expected matching staged and working SQL content".into());
+    }
+    let raw = semctx_sql_index::capture_staged_sql_reconciliation(root, path)?;
+    crate::index_record::validate_change_scope(&git.working_patch, &raw)?;
+    let capture = unstaged_postimage(&raw, path)?;
+    let mut previous_git = git.state.clone();
+    previous_git["indexStateHash"] = git.state["headTreeHash"].clone();
+    let version = crate::index_read::tool_version().ok_or("missing tool version")?;
+
+    read_immutable_checkpointed_index(root, |database| {
+        let (metadata, rows) = read_checkpointed_generation(database)?;
+        let indexed_at = metadata
+            .get("indexed_at")
+            .filter(|text| canonical_recorded_time(text))
+            .ok_or("missing indexed SQL timestamp")?;
+        let expected = semctx_sql_index::prepare_index(root, &capture, indexed_at, &version)?;
+        let rows = validate_sql_v2_generation(&metadata, rows, &expected)?;
+        let mut verification = crate::index_record::verify_worktree(
+            root,
+            &(git.state.clone(), git.working_patch.clone()),
+            &raw,
+            &rows,
+        )?;
+        let input = json!({
+            "before": previous_git, "after": previous_git,
+            "analyzedSourceHash": git.state["analyzedSourceHash"],
+            "verdict": verification.report["verdict"], "recordedAt": indexed_at,
+        });
+        if verification_state_bytes(&input.to_string())? != baseline.bytes() {
+            return Err("recorded SQL postimage differs from verified prior worktree".into());
+        }
+        let unknowns = verification.report["unknowns"]
+            .as_array_mut()
+            .ok_or("missing verification unknowns")?;
+        unknowns.push(json!("Could not confirm index binding (STALE: WORKING_DIFF_MISMATCH); impact is reported without a freshness proof."));
+        if capture_staged_sql_diff(root)? != git
+            || semctx_sql_index::capture_staged_sql_reconciliation(root, path)? != raw
+            || !config_file.matches(RetainedInput::open(
+                anchor.current_workspace()?,
+                OsStr::new(CONFIG),
+            )?)?
+            || !index.matches(read_git_index(root)?)?
+        {
+            return Err("indexed SQL worktree changed during verification".into());
+        }
+        baseline.revalidate(root)?;
+        anchor.current_workspace()?;
+        Ok(verification)
+    })
+}
+
+fn unstaged_postimage(raw: &Value, path: &str) -> Result<Value, Box<dyn Error>> {
+    let status: Vec<u8> = serde_json::from_value(raw["gitStatus"].clone())?;
+    let (headers, record) = std::str::from_utf8(&status)?
+        .strip_suffix('\0')
+        .and_then(|status| status.rsplit_once('\0'))
+        .ok_or("missing staged SQL status")?;
+    let fields = record.split(' ').collect::<Vec<_>>();
+    let [
+        "1",
+        "M.",
+        "N...",
+        "100644",
+        "100644",
+        "100644",
+        head,
+        _,
+        changed,
+    ] = fields.as_slice()
+    else {
+        return Err("unsupported staged SQL status".into());
+    };
+    if *changed != path {
+        return Err("staged SQL status path changed".into());
+    }
+    let mut prior = raw.clone();
+    let status = format!("{headers}\u{0}1 .M N... 100644 100644 100644 {head} {head} {path}\0");
+    prior["gitStatus"] = json!(status.into_bytes());
+    Ok(prior)
+}
+
 fn capture_staged_sql_diff(root: &Path) -> Result<StagedSqlDiff, Box<dyn Error>> {
     let unstaged = git(
         root,
