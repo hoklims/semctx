@@ -13,7 +13,8 @@ pub(crate) fn dispatch(operation: &OsStr, root: &Path, request: &OsStr) -> Value
 
 pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) -> i32 {
     let stdin_request = if (operation == "preview_control_reconcile_diff"
-        || operation == "preview_change_verify")
+        || operation == "preview_change_verify"
+        || operation == "preview_verify_change")
         && request == "--request-stdin"
     {
         match semctx_git_observation::await_start_request(semctx_mcp_stdio::MAX_MESSAGE_BYTES) {
@@ -206,14 +207,22 @@ fn reconcile_workspace_absent(root: &Path) -> bool {
 }
 
 fn verify_change_report(root: &Path, request: &Value) -> Option<Value> {
-    if let Some(provided) = request.get("providedPatchDigest") {
+    if let Some(diff) = request["gitDiff"].as_str() {
         #[cfg(all(unix, feature = "python-index-first-record-preview"))]
-        if let Some(report) = crate::verify_clean::provided_python_report(root, provided.as_str()?)
         {
+            use sha2::{Digest, Sha256};
+
+            let digest = format!("{:x}", Sha256::digest(diff.as_bytes()));
+            if let Some(report) = crate::verify_clean::provided_python_report(root, &digest) {
+                return Some(report);
+            }
+        }
+        #[cfg(unix)]
+        if let Some(report) = crate::verify_clean::provided_sql_report(root, diff) {
             return Some(report);
         }
-        let _ = provided;
-        return Some(json!({"readinessError": "UNSUPPORTED"}));
+        let _ = diff;
+        return Some(json!({"readinessError":"UNSUPPORTED"}));
     }
     if let Some(status) = unavailable_control_status(root) {
         let code = match status["reasons"][0].as_str()? {

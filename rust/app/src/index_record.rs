@@ -1005,6 +1005,24 @@ pub(crate) fn validate_change_scope(
     Ok(changed)
 }
 
+pub(crate) fn block_provided_sql(underlying: &mut Value) -> Option<()> {
+    if underlying["verdict"] != "PASS" || !underlying["findings"].as_array()?.is_empty() {
+        return None;
+    }
+    underlying["head"] = json!("(provided)");
+    underlying["verdict"] = json!("BLOCK");
+    underlying["unknowns"].as_array_mut()?.push(json!(
+        "No impact conclusion holds while the index binding is broken (SOURCE_IDENTITY_ABSENT). Re-run `semctx index`, then verify again."
+    ));
+    underlying["findings"] = json!([{
+        "rule":"index_binding_stale", "tier":"strict", "severity":"block",
+        "message":"impact was computed against an index bound to a different source state: SOURCE_IDENTITY_ABSENT",
+        "nodeIds":[], "locations":[]
+    }]);
+    underlying["summary"]["blockCount"] = json!(1);
+    Some(())
+}
+
 pub(crate) fn verify_provided_sql(
     diff: &[u8],
     capture: &Value,

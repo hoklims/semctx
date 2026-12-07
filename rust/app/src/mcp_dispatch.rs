@@ -1,4 +1,3 @@
-use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
 pub(crate) mod planning_input;
 pub(crate) mod reconciliation_input;
@@ -1149,7 +1148,7 @@ fn call(
                 .trim_matches(crate::mcp_read_only::ecmascript_trim_character)
                 .is_empty()
     });
-    if provided_diff.is_some() && !cfg!(all(unix, feature = "python-index-first-record-preview")) {
+    if provided_diff.is_some() && cfg!(not(unix)) {
         return error_result("UNSUPPORTED", "Operation is unsupported");
     }
     let (operation, request) = if tool == Tool::IndexHealth {
@@ -1163,10 +1162,7 @@ fn call(
             .collect();
         ("preview_index_health", Value::Object(request))
     } else if tool == Tool::VerifyChange {
-        let request = provided_diff.map_or_else(
-            || json!({}),
-            |diff| json!({"providedPatchDigest": format!("{:x}", Sha256::digest(diff.as_bytes()))}),
-        );
+        let request = provided_diff.map_or_else(|| json!({}), |diff| json!({"gitDiff":diff}));
         ("preview_verify_change", request)
     } else if tool == Tool::CliCompatibility {
         ("preview_cli_compatibility", json!({}))
@@ -1255,8 +1251,9 @@ fn bounded_report(
         .arg(root);
     let payload = request.to_string();
     let timeout = Duration::from_millis(budget);
-    let stream_request =
-        reconcile || (operation == "preview_change_verify" && request["gitDiff"].is_string());
+    let stream_request = reconcile
+        || (matches!(operation, "preview_change_verify" | "preview_verify_change")
+            && request["gitDiff"].is_string());
     let output = if stream_request {
         if payload.len() > semctx_mcp_stdio::MAX_MESSAGE_BYTES {
             return Err(io::Error::from(io::ErrorKind::FileTooLarge));

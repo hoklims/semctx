@@ -52,20 +52,7 @@ pub(crate) fn report_with_provided_diff(root: &Path, raw_id: &str, diff: &str) -
 
 fn block_provided(mut report: Value) -> Option<Value> {
     let underlying = &mut report["underlying"];
-    if underlying["verdict"] != "PASS" || !underlying["findings"].as_array()?.is_empty() {
-        return None;
-    }
-    underlying["head"] = json!("(provided)");
-    underlying["verdict"] = json!("BLOCK");
-    underlying["unknowns"].as_array_mut()?.push(json!(
-        "No impact conclusion holds while the index binding is broken (SOURCE_IDENTITY_ABSENT). Re-run `semctx index`, then verify again."
-    ));
-    underlying["findings"] = json!([{
-        "rule":"index_binding_stale", "tier":"strict", "severity":"block",
-        "message":"impact was computed against an index bound to a different source state: SOURCE_IDENTITY_ABSENT",
-        "nodeIds":[], "locations":[]
-    }]);
-    underlying["summary"]["blockCount"] = json!(1);
+    index_record::block_provided_sql(underlying)?;
     report["verdict"] = json!("BLOCKED");
     report["findings"].as_array_mut()?.insert(
         0,

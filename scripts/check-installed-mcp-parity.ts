@@ -22,6 +22,8 @@ const installedWitnesses = [
   ["control-traversal", "TRAVERSAL", "TRAVERSAL", process.platform === "win32" ? [] : ["fresh", "unknown", "stale"], ["explain"]],
   ["change-verify-authored", "AUTHORED_VERIFY", "AUTHORED_VERIFY",
     process.platform === "win32" ? [] : ["provided-blank", "provided-whitespace", "provided-blank-partial", "provided-clean", "provided-clean-preimage-mismatch"], []],
+  ["change-verify-authored", "AUTHORED_VERIFY", "AUTHORED_VERIFY",
+    process.platform === "win32" ? [] : ["provided-clean", "provided-clean-preimage-mismatch", "provided-whitespace"], ["basic"]],
   ["control-architecture", "ARCHITECTURE", "ARCHITECTURE", ["authored-change"], []],
   ["control-impact", "IMPACT", "IMPACT", ["mixed"], []],
   ["control-explorer-native", "EXPLORER", "EXPLORER", ["edge-limit"], []],

@@ -790,6 +790,23 @@ impl Binding {
     }
 }
 
+#[cfg(unix)]
+pub(crate) fn provided_sql_report(root: &Path, diff: &str) -> Option<Value> {
+    let before = VerificationInputs::observe(root)?;
+    if !matches!(before.binding, Binding::Current(_)) || !before.git.1.is_empty() {
+        return None;
+    }
+    let mut report =
+        index_record::verify_provided_sql(diff.as_bytes(), &before.capture, &before.rows)
+            .ok()?
+            .report;
+    if before != VerificationInputs::observe(root)? {
+        return None;
+    }
+    index_record::block_provided_sql(&mut report)?;
+    Some(report)
+}
+
 impl VerificationInputs {
     fn observe(root: &Path) -> Option<Self> {
         Self::observe_with_index(root).map(|(inputs, _)| inputs)

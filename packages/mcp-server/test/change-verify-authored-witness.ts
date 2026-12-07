@@ -6,13 +6,14 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const [era, scenario] = process.argv.slice(2);
+const [era, scenario, surface] = process.argv.slice(2);
 const binary = process.env.SEMCTX_CONTROL_AUTHORED_VERIFY_NATIVE ?? process.env.SEMCTX_AUTHORED_VERIFY_NATIVE;
 const fixture = process.env.SEMCTX_CONTROL_AUTHORED_VERIFY_FIXTURE;
 if (fixture !== undefined) mkdirSync(fixture);
 const directory = realpathSync.native(fixture ?? mkdtempSync(join(tmpdir(), "semctx-change-verify-")));
 const repositoryRoot = join(directory, "repository");
-const tool = "semctx_change_verify";
+const basic = surface === "basic";
+const tool = basic ? "semctx_verify_change" : "semctx_change_verify";
 const cli = join(import.meta.dir, "../../../apps/cli/src/index.ts");
 const git = Bun.which("git");
 assert.ok(git);
@@ -48,25 +49,27 @@ try {
   commit("schema");
   if (scenario !== "missing" && scenario !== "catalogue") {
     run(process.execPath, cli, "setup", "--json");
-    writeFileSync(join(repositoryRoot, ".semctx/semantic/evidence.sem"), [
-      "evidence evidence.fixture.account", "  statement: Fixture verifies account integrity",
-      `  status: ${scenario === "partial" || scenario === "provided-blank-partial" ? "proposed" : "tested"}`, "",
-    ].join("\n"));
-    run(process.execPath, cli, "change", "open", "fixture", "--statement", "Account schema", "--json",
-      "--requires", "evidence.fixture.account",
-      ...(scenario === "dangling" ? ["--preserves", "invariant.fixture.required"] : []));
-    const authoredPaths = [".semctx/semantic/changes/change.fixture.sem", ".semctx/semantic/evidence.sem"];
+    const authoredPaths = basic ? [] : [".semctx/semantic/changes/change.fixture.sem", ".semctx/semantic/evidence.sem"];
+    if (!basic) {
+      writeFileSync(join(repositoryRoot, ".semctx/semantic/evidence.sem"), [
+        "evidence evidence.fixture.account", "  statement: Fixture verifies account integrity",
+        `  status: ${scenario === "partial" || scenario === "provided-blank-partial" ? "proposed" : "tested"}`, "",
+      ].join("\n"));
+      run(process.execPath, cli, "change", "open", "fixture", "--statement", "Account schema", "--json",
+        "--requires", "evidence.fixture.account",
+        ...(scenario === "dangling" ? ["--preserves", "invariant.fixture.required"] : []));
+    }
     if (scenario === "untracked-authorship") {
       writeFileSync(join(repositoryRoot, ".git/info/exclude"), authoredPaths.join("\n") + "\n");
     }
     const scaffold = readdirSync(join(repositoryRoot, ".semctx/semantic"))
-      .filter((name) => name.endsWith(".sem") && name !== "evidence.sem")
+      .filter((name) => name.endsWith(".sem") && (basic || name !== "evidence.sem"))
       .map((name) => ".semctx/semantic/" + name);
     run(git, "add", "-f", ".gitignore", ".semctx/config.json", ...scaffold,
       ...(scenario === "untracked-authorship" ? [] : authoredPaths));
 
     commit("repository semantic inputs");
-    for (const local of [".semctx/working/active-change.sem", ".semctx/semctx.db"]) {
+    for (const local of basic ? [".semctx/semctx.db"] : [".semctx/working/active-change.sem", ".semctx/semctx.db"]) {
       run(git, "check-ignore", "--", local);
     }
     for (const authoredPath of authoredPaths) {
@@ -132,8 +135,17 @@ try {
         : scenario === "provided" ? {
           gitDiff: "diff --git a/migrations/fixture.sql b/migrations/fixture.sql\n--- a/migrations/fixture.sql\n+++ b/migrations/fixture.sql\n@@ -1 +1 @@\n-CREATE TABLE account (id integer);\n+CREATE TABLE account (id integer, label text);\n",
         } : blank ? { gitDiff: scenario === "provided-whitespace" ? "\u00a0\n\ufeff\u2002" : "" } : {};
-      const response = await client.callTool({ name: tool, arguments: { repositoryRoot, changeId: "fixture", ...provided } });
-      if (blank || hypothetical) {
+      const response = await client.callTool({ name: tool, arguments: { repositoryRoot, ...(basic ? {} : { changeId: "fixture" }), ...provided } });
+      if (basic) {
+        assert.equal(response.isError, undefined);
+        const verification = response.structuredContent as {
+          verdict: string; head: string; changedFiles: string[]; unknowns: string[];
+        };
+        assert.equal(verification.verdict, hypothetical ? "BLOCK" : "PASS");
+        assert.equal(verification.head, hypothetical ? "(provided)" : "HEAD");
+        assert.deepEqual(verification.changedFiles, hypothetical ? ["migrations/fixture.sql"] : []);
+        if (hypothetical) assert.match(verification.unknowns[0] ?? "", /SOURCE_IDENTITY_ABSENT/u);
+      } else if (blank || hypothetical) {
         assert.equal(response.isError, undefined);
         const report = response.structuredContent as {
           verdict: string; findings: { kind: string }[];
