@@ -889,6 +889,7 @@ jobs:
       EXPECTED_MACHINE: ${{ matrix.machine }}
       EXPECTED_ARCH: ${{ matrix.arch }}
       EXPECTED_RUST_TARGET: ${{ matrix.target }}
+      PRODUCT_DARWIN_V8: ${{ matrix.arch == 'arm64' && contains(github.event.pull_request.labels.*.name, 'native-product-v8-darwin-arm64') && '1' || '0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -926,6 +927,11 @@ jobs:
           git -C "$fixture" -c core.autocrlf=false checkout --quiet --detach FETCH_HEAD
           test "$(git -C "$fixture" rev-parse HEAD)" = "$head"
           test "$(git -C "$fixture" rev-parse 'HEAD^{tree}')" = "$tree"
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        if: matrix.arch == 'arm64'
+        with:
+          python-version: "3.13.5"
+          architecture: arm64
       - name: Build once and compare the installed native product preview
         run: |
           set -euo pipefail
@@ -933,13 +939,38 @@ jobs:
           df -Pk "$RUNNER_TEMP"
           preview="$RUNNER_TEMP/semctx-product-package"
           consumer="$RUNNER_TEMP/semctx-product-consumer"
-          bun scripts/build-native-preview-package.ts "$preview" --product-preview
+          if [[ "$PRODUCT_DARWIN_V8" = 1 ]]; then
+            test "$EXPECTED_RUST_TARGET" = aarch64-apple-darwin
+            signed_state=$(mktemp -d "$RUNNER_TEMP/semctx-darwin-v8-product.XXXXXX")
+            trap 'rm -r -- "$signed_state"' EXIT
+            observation="$signed_state/observation"
+            prebuild="$signed_state/prebuild"
+            preview="$signed_state/package"
+            consumer="$signed_state/consumer"
+            export npm_config_cache="$signed_state/npm-cache" npm_config_update_notifier=false
+            RUSTUP_TOOLCHAIN=1.95.0 SEMCTX_DARWIN_TS_CLOSED_AUTO_RECORD=1 SEMCTX_DARWIN_TS_CLOSED_AUTO_NPM=0 \
+              SEMCTX_DARWIN_V8_PRODUCT_PREBUILD="$prebuild" \
+              bash rust/legacy-typescript-preview/tests/native-v8-musl-arm64/observe-darwin.sh "$observation"
+            prebuild_sha=$(cat "$observation/evidence/product-v8-prebuild.sha256")
+            [[ "$prebuild_sha" =~ ^[a-f0-9]{64}$ ]]
+            set -- --private-darwin-v8-input "$prebuild/assets" "$prebuild/receipt.json" "$prebuild_sha"
+          else
+            set --
+          fi
+          run_offline() {
+            if [[ "$PRODUCT_DARWIN_V8" = 1 ]]; then
+              /usr/bin/sandbox-exec -p '(version 1) (allow default) (deny network*)' "$@"
+            else
+              "$@"
+            fi
+          }
+          bun scripts/build-native-preview-package.ts "$@" "$preview" --product-preview
           test "$(lipo -archs "$preview/semctx")" = "$EXPECTED_MACHINE"
           mkdir "$consumer"
-          npm pack --offline --ignore-scripts --json --pack-destination "$consumer" "$preview" > "$consumer/npm-pack.json"
-          bun scripts/prepare-preview-consumer.ts native "$preview" "$consumer"
-          (cd "$consumer" && npm ci --offline --ignore-scripts --no-audit --no-fund)
-          bun scripts/check-installed-product-preview.ts "$preview" "$consumer" "$RUNNER_TEMP/semctx-product-public-ts" | tee "$consumer/product-check.log"
+          run_offline npm pack --offline --ignore-scripts --json --pack-destination "$consumer" "$preview" > "$consumer/npm-pack.json"
+          run_offline bun scripts/prepare-preview-consumer.ts native "$preview" "$consumer"
+          (cd "$consumer" && run_offline npm ci --offline --ignore-scripts --no-audit --no-fund)
+          run_offline bun scripts/check-installed-product-preview.ts "$preview" "$consumer" "$RUNNER_TEMP/semctx-product-public-ts" | tee "$consumer/product-check.log"
           tail -n 1 "$consumer/product-check.log" > "$consumer/product.json"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           packages=("$consumer"/semctx-native-preview-*.tgz)
@@ -949,7 +980,32 @@ jobs:
             test -f "$consumer/$member" && test ! -L "$consumer/$member"
             test "$(wc -c < "$consumer/$member")" -le 65536
           done
+          if [[ "$PRODUCT_DARWIN_V8" = 1 ]]; then
+            installed="$consumer/node_modules/semctx-native-preview-darwin-arm64"
+            alias="$consumer/node_modules/.bin/semctx"
+            witness=rust/legacy-typescript-preview/tests/native-v8-musl-arm64/record-cli-witness.py
+            receipts="$RUNNER_TEMP/semctx-darwin-v8-product-receipts"
+            mkdir "$receipts"
+            shasum -a 256 "${packages[0]}" "$consumer/package-lock.json" "$prebuild/receipt.json" \
+              "$installed/semctx" "$installed/semctx-mcp" "$installed/package.json" > "$receipts/input.sha256"
+            mkdir "$signed_state/hello" "$signed_state/sort"
+            run_offline python3 -B "$witness" "$installed" "$observation/work/hello" "$observation/evidence/hello" "$signed_state/hello" \
+              --closed-auto claimless --darwin-suspended --installed-cli-alias "$alias"
+            run_offline python3 -B "$witness" "$installed" "$observation/work/sort" "$observation/evidence/sort" "$signed_state/sort" \
+              --closed-auto direct-types --quickjs-precedence --darwin-suspended --installed-cli-alias "$alias"
+            run_offline bun -e '
+              import { darwinV8InputSchema, verifyDarwinV8ProductAssets } from "./scripts/native-darwin-v8-product.ts";
+              const input = darwinV8InputSchema.parse(await Bun.file(process.argv[2]).json());
+              verifyDarwinV8ProductAssets(process.argv[1], input, process.argv[3]);
+            ' "$installed" "$prebuild/receipt.json" "$GITHUB_WORKSPACE"
+            shasum -a 256 -c "$receipts/input.sha256"
+            cp "$prebuild/receipt.json" "$receipts/prebuild.json"
+            cp "$consumer/product.json" "$receipts/product.json"
+            cp "$signed_state/hello/receipt.json" "$receipts/hello-v8.json"
+            cp "$signed_state/sort/receipt.json" "$receipts/sort-quickjs.json"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: env.PRODUCT_DARWIN_V8 != '1'
         with:
           name: native-product-input-${{ github.run_attempt }}-darwin-${{ matrix.arch }}
           path: |
@@ -960,13 +1016,16 @@ jobs:
           retention-days: 1
           compression-level: 0
 
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
-        if: matrix.arch == 'arm64'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: env.PRODUCT_DARWIN_V8 == '1'
         with:
-          python-version: "3.13.5"
-          architecture: arm64
+          name: native-product-darwin-arm64-signed-worker-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/semctx-darwin-v8-product-receipts/
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Observe the exact private product payload through stock Codex
-        if: matrix.arch == 'arm64'
+        if: matrix.arch == 'arm64' && env.PRODUCT_DARWIN_V8 != '1'
         run: |
           set -euo pipefail
           test "$(git rev-parse --verify HEAD)" = "$EXPECTED_HEAD"
@@ -998,7 +1057,7 @@ jobs:
             --product-archive-sha256 "$archive_sha" --codex "$probe/$codex_member" --node "$probe/node" --out "$probe/witness"
           cp "$probe/witness/receipt.json" "$RUNNER_TEMP/semctx-product-codex.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: matrix.arch == 'arm64'
+        if: matrix.arch == 'arm64' && env.PRODUCT_DARWIN_V8 != '1'
         with:
           name: native-product-preview-codex-darwin-arm64-${{ github.run_attempt }}
           path: ${{ runner.temp }}/semctx-product-codex.json
@@ -1407,7 +1466,7 @@ jobs:
 
   native-product-preview-monotar:
     name: Optional private product package from five installed archives
-    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-product-preview-smoke') && !contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-arm64')
+    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-product-preview-smoke') && !contains(github.event.pull_request.labels.*.name, 'native-product-v8-gnu-arm64') && !contains(github.event.pull_request.labels.*.name, 'native-product-v8-darwin-arm64')
     needs: [native-product-preview, native-product-preview-linux, native-product-preview-windows-x64]
     runs-on: ubuntu-24.04
     timeout-minutes: 12
