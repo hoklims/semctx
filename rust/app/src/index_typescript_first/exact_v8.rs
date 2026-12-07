@@ -688,6 +688,11 @@ fn prove_flat_test_candidate(
         target_arch = "aarch64"
     ),
     all(
+        feature = "typescript-v8-linux-arm64-flat-test-read-preview",
+        target_os = "linux",
+        target_arch = "aarch64"
+    ),
+    all(
         feature = "typescript-v8-linux-x64-flat-test-read-preview",
         target_os = "linux",
         target_arch = "x86_64"
@@ -699,6 +704,11 @@ pub(crate) struct RecordedFlatDatabase(Database);
     all(
         feature = "typescript-v8-darwin-flat-test-record-preview",
         target_os = "macos",
+        target_arch = "aarch64"
+    ),
+    all(
+        feature = "typescript-v8-linux-arm64-flat-test-read-preview",
+        target_os = "linux",
         target_arch = "aarch64"
     ),
     all(
@@ -913,6 +923,13 @@ fn prove_flat_linux_x64(
     }
     Ok(retained)
 }
+
+#[cfg(all(
+    feature = "typescript-v8-linux-arm64-flat-test-read-preview",
+    target_os = "linux",
+    target_arch = "aarch64"
+))]
+pub(crate) use linux_arm64::prove_flat_test_observation;
 
 #[cfg(all(
     feature = "typescript-v8-linux-x64-flat-test-read-preview",

@@ -1159,6 +1159,11 @@ fn call(
         ),
         all(
             target_os = "linux",
+            target_arch = "aarch64",
+            feature = "typescript-v8-linux-arm64-flat-test-read-preview"
+        ),
+        all(
+            target_os = "linux",
             target_arch = "x86_64",
             feature = "typescript-v8-linux-x64-flat-test-read-preview"
         ),

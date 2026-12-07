@@ -75,7 +75,9 @@ assert not linux_arm_flat_test or (
     and not args.embedded_node and sys.platform == 'linux' and platform.machine() == 'aarch64'
 )
 assert not args.recorded_linux_flat_reader or (linux_flat and args.flat_test_ts_extras)
-assert not args.installed_mcp_alias or (args.recorded_linux_flat_reader and args.installed_cli_alias)
+assert not args.installed_mcp_alias or (
+    (args.recorded_linux_flat_reader or args.linux_arm64_flat_ordinary_forward) and args.installed_cli_alias
+)
 assert not linux_flat or (flat_dependency and not args.flat_ordinary and not args.darwin_suspended
                           and sys.platform == 'linux' and platform.machine() == 'x86_64')
 assert not args.flat_test_coverage or (
@@ -447,14 +449,16 @@ if not args.quickjs_precedence:
     repository_unchanged()
     assert sorted(path.name for path in workspace.iterdir()) == ['config.json', 'semctx.db', 'verification-state.json']
     assert database.read_bytes() == database_bytes and v3.read_bytes() == actual_v3
-recorded_read = args.flat_test_ts_extras and (args.darwin_suspended or args.recorded_linux_flat_reader)
+recorded_read = args.flat_test_ts_extras and (
+    args.darwin_suspended or args.recorded_linux_flat_reader or args.linux_arm64_flat_ordinary_forward
+)
 if recorded_read:
     bun = Path(shutil.which('bun')).resolve(strict=True)
     assert subprocess.check_output([bun, '--version'], env=env, timeout=10).strip() == b'1.4.3'
     stock_entry = Path(__file__).resolve().parents[4] / 'apps/cli/src/index.ts'
     reader_env = {**env, 'BUN_RUNTIME_TRANSPILER_CACHE_PATH': '0', 'GIT_OPTIONAL_LOCKS': '0', 'NO_COLOR': '1'}
     retained = {path: path.stat().st_ino for path in (database, v3)}
-    if args.darwin_suspended:
+    if args.darwin_suspended or args.linux_arm64_flat_ordinary_forward:
         stock_tools = stock_entry.parents[3] / 'packages/mcp-server/src/tools.ts'
         unseeded = sqlite_observation(database)['tables']
         task = subprocess.run(
@@ -532,19 +536,20 @@ if recorded_read:
         (evidence / 'recorded-mcp-status.jsonl').write_bytes(mcp.stdout)
         (evidence / 'recorded-mcp-status.stderr').write_bytes(mcp.stderr)
         assert mcp.returncode == 0 and not mcp.stderr, mcp
-        cleanup = subprocess.run(
-            [sys.executable, '-B', Path(__file__).with_name('mcp-status-cleanup-witness.py'),
-             fixture, alias, tools, evidence],
-            cwd=fixture, env=reader_env, capture_output=True, timeout=60,
-        )
-        (evidence / 'recorded-mcp-cleanup.jsonl').write_bytes(cleanup.stdout)
-        (evidence / 'recorded-mcp-cleanup.stderr').write_bytes(cleanup.stderr)
-        assert cleanup.returncode == 0 and not cleanup.stderr, cleanup
+        if not args.linux_arm64_flat_ordinary_forward:
+            cleanup = subprocess.run(
+                [sys.executable, '-B', Path(__file__).with_name('mcp-status-cleanup-witness.py'),
+                 fixture, alias, tools, evidence],
+                cwd=fixture, env=reader_env, capture_output=True, timeout=60,
+            )
+            (evidence / 'recorded-mcp-cleanup.jsonl').write_bytes(cleanup.stdout)
+            (evidence / 'recorded-mcp-cleanup.stderr').write_bytes(cleanup.stderr)
+            assert cleanup.returncode == 0 and not cleanup.stderr, cleanup
         assert database.read_bytes() == database_bytes and v3.read_bytes() == actual_v3
         assert all(path.stat().st_ino == inode for path, inode in retained.items())
         assert sorted(path.name for path in workspace.iterdir()) == ['config.json', 'semctx.db', 'verification-state.json']
         repository_unchanged()
-if args.recorded_linux_flat_reader:
+if args.recorded_linux_flat_reader or args.linux_arm64_flat_ordinary_forward:
     def refuse_read(label, expected_state):
         for command in ('status', 'index-health'):
             failed = subprocess.run(

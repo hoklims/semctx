@@ -78,6 +78,7 @@ typescript-v8-overlay-shadow-witness = ["native-only", "legacy-typescript-index-
 typescript-v8-dependency-free-record-preview = ["typescript-v8-overlay-shadow-witness"]
 typescript-v8-darwin-closed-claimless-record-preview = ["typescript-v8-overlay-shadow-witness", "semctx-legacy-ts-observe/macos-closed-v8-worker"]
 typescript-v8-linux-arm64-flat-test-ordinary-record-preview = ["typescript-v8-linux-arm64-flat-test-record-preview"]
+typescript-v8-linux-arm64-flat-test-read-preview = ["typescript-v8-linux-arm64-flat-test-record-preview"]
 typescript-v8-linux-arm64-flat-test-record-preview = ["typescript-v8-overlay-shadow-witness", "semctx-legacy-ts-observe/linux-arm64-flat-v8-test-witness", "dep:semctx-markdown-index"]
 typescript-v8-linux-x64-flat-test-ordinary-record-preview = ["typescript-v8-linux-x64-flat-test-record-preview"]
 typescript-v8-linux-x64-flat-test-read-preview = ["typescript-v8-linux-x64-flat-test-record-preview"]

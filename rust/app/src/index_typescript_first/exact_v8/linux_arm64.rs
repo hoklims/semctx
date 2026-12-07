@@ -5,7 +5,7 @@ use super::{
     installed_paths, installed_worker_pins, layout, observe_clean_status,
     open_nofollow_directory_chain, validate_flat_test_documents,
 };
-use semctx_legacy_ts_observe::observation::FlatLinuxArm64TestCandidate;
+use semctx_legacy_ts_observe::observation::{FlatLinuxArm64TestCandidate, ProvedFlatWorkspace};
 use serde_json::Value;
 
 pub(super) fn first_record(anchor: &FirstIndexWorkspace) -> Result<Outcome, Box<dyn Error>> {
@@ -55,6 +55,23 @@ fn finish(
     at: &str,
     capture: impl FnOnce() -> Result<FlatLinuxArm64TestCandidate, Box<dyn Error>>,
 ) -> Result<Outcome, Box<dyn Error>> {
+    let retained = prove_candidate(anchor.root_path(), at, capture)?;
+    finish_flat_record(anchor, before, head, at, retained, None, || Ok(()))
+}
+
+#[cfg(feature = "typescript-v8-linux-arm64-flat-test-read-preview")]
+pub(crate) fn prove_flat_test_observation(
+    root: &std::path::Path,
+    at: &str,
+) -> Result<ProvedFlatWorkspace, Box<dyn Error>> {
+    prove_candidate(root, at, || FlatLinuxArm64TestCandidate::capture(root, at))
+}
+
+fn prove_candidate(
+    root: &std::path::Path,
+    at: &str,
+    capture: impl FnOnce() -> Result<FlatLinuxArm64TestCandidate, Box<dyn Error>>,
+) -> Result<ProvedFlatWorkspace, Box<dyn Error>> {
     let proof_pin = include_str!(
         "../../../../legacy-typescript-preview/tests/native-v8-musl-arm64/driver/flat-test-coverage.sha256"
     ).trim();
@@ -65,6 +82,6 @@ fn finish(
     let _package_directories = open_nofollow_directory_chain(&frozen)?;
     let (length, pin) = installed_worker_pins()?;
     let retained = capture()?.prove(at, &worker, length, pin, &frozen)?;
-    validate_flat_test_documents(retained.observation(), anchor.root_path())?;
-    finish_flat_record(anchor, before, head, at, retained, None, || Ok(()))
+    validate_flat_test_documents(retained.observation(), root)?;
+    Ok(retained)
 }

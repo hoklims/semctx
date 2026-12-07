@@ -144,6 +144,11 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
                     ),
                     all(
                         target_os = "linux",
+                        target_arch = "aarch64",
+                        feature = "typescript-v8-linux-arm64-flat-test-read-preview"
+                    ),
+                    all(
+                        target_os = "linux",
                         target_arch = "x86_64",
                         feature = "typescript-v8-linux-x64-flat-test-read-preview"
                     )
@@ -201,6 +206,11 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
                         target_os = "macos",
                         target_arch = "aarch64",
                         feature = "typescript-v8-darwin-flat-test-record-preview"
+                    ),
+                    all(
+                        target_os = "linux",
+                        target_arch = "aarch64",
+                        feature = "typescript-v8-linux-arm64-flat-test-read-preview"
                     ),
                     all(
                         target_os = "linux",

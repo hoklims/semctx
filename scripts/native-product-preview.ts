@@ -144,6 +144,7 @@ export const gnuArmV8InputSchema = z.object({
 const gnuArmFlatTestProof = "libexec/v8-inputs/flat-test-coverage.js";
 const gnuArmFlatTestFeature = "typescript-v8-linux-arm64-flat-test-record-preview";
 const gnuArmFlatTestOrdinaryFeature = "typescript-v8-linux-arm64-flat-test-ordinary-record-preview";
+const gnuArmFlatTestReadFeature = "typescript-v8-linux-arm64-flat-test-read-preview";
 const gnuArmFlatTestProfile = "gnu-arm64-v8-flat-test-prebuild";
 const gnuArmV8FlatTestInputSchema = gnuArmV8InputSchema.extend({
   schemaVersion: z.literal(3),
@@ -210,7 +211,8 @@ export function gnuV8ProductFeatures(target: string, input?: V8Input) {
   const base = productPreviewFeatures(target, input !== undefined);
   if (input?.profile !== gnuArmFlatTestProfile) return base;
   const flatTest = base + "," + gnuArmFlatTestFeature;
-  return input.tsExtrasRecordMode === "ordinary" ? flatTest + "," + gnuArmFlatTestOrdinaryFeature : flatTest;
+  return input.tsExtrasRecordMode === "ordinary"
+    ? [flatTest, gnuArmFlatTestOrdinaryFeature, gnuArmFlatTestReadFeature].join(",") : flatTest;
 }
 
 export function splitGnuV8Args(args: string[]) {

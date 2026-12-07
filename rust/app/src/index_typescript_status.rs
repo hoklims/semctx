@@ -45,6 +45,11 @@ mod mixed_python;
         target_arch = "aarch64"
     ),
     all(
+        feature = "typescript-v8-linux-arm64-flat-test-read-preview",
+        target_os = "linux",
+        target_arch = "aarch64"
+    ),
+    all(
         feature = "typescript-v8-linux-x64-flat-test-read-preview",
         target_os = "linux",
         target_arch = "x86_64"
@@ -68,6 +73,11 @@ pub(crate) mod windows_flat;
     all(
         feature = "typescript-v8-darwin-flat-test-record-preview",
         target_os = "macos",
+        target_arch = "aarch64"
+    ),
+    all(
+        feature = "typescript-v8-linux-arm64-flat-test-read-preview",
+        target_os = "linux",
         target_arch = "aarch64"
     ),
     all(
@@ -140,9 +150,17 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
         return Some(result);
     }
     let linux_flat_json_read = cfg!(all(
-        feature = "typescript-v8-linux-x64-flat-test-read-preview",
         target_os = "linux",
-        target_arch = "x86_64"
+        any(
+            all(
+                target_arch = "x86_64",
+                feature = "typescript-v8-linux-x64-flat-test-read-preview"
+            ),
+            all(
+                target_arch = "aarch64",
+                feature = "typescript-v8-linux-arm64-flat-test-read-preview"
+            )
+        )
     )) && parsed.flag_bool("json")
         && parsed.flags().iter().all(|(name, value)| match *name {
             "json" => *value == semctx_cli_args::FlagValue::Present,
@@ -261,9 +279,17 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
             .map(|(status, disk, _)| (status, Some(disk)))
     });
     #[cfg(all(
-        feature = "typescript-v8-linux-x64-flat-test-read-preview",
         target_os = "linux",
-        target_arch = "x86_64"
+        any(
+            all(
+                target_arch = "x86_64",
+                feature = "typescript-v8-linux-x64-flat-test-read-preview"
+            ),
+            all(
+                target_arch = "aarch64",
+                feature = "typescript-v8-linux-arm64-flat-test-read-preview"
+            )
+        )
     ))]
     let assessed = assessed.or_else(|| {
         if !linux_flat_json_read {

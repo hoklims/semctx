@@ -1545,7 +1545,7 @@ jobs:
             mkdir /proof/v8-flat-test-installed
             ordinary_args=()
             if [[ "$PRODUCT_ARM64_TEST_ORDINARY" = 1 ]]; then
-              ordinary_args+=(--linux-arm64-flat-ordinary-forward)
+              ordinary_args+=(--linux-arm64-flat-ordinary-forward --installed-mcp-alias "$consumer/node_modules/.bin/semctx-mcp")
             fi
             python3 -B rust/legacy-typescript-preview/tests/native-v8-musl-arm64/record-cli-witness.py \
               "$installed" "$ts_extras" /v8-prebuild/reference/ts-extras /proof/v8-flat-test-installed \
