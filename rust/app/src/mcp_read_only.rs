@@ -127,6 +127,10 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
             "preview_control_status" => {
                 let status = unavailable_control_status(root)
                     .or_else(|| crate::index_read::mcp_status(root));
+                #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+                let status = status.or_else(|| {
+                    crate::index_read::mcp_python_workspace(root).map(|observed| observed.status)
+                });
                 #[cfg(all(unix, feature = "rust-ordinary-record-preview"))]
                 let status = status.or_else(|| {
                     let observed = crate::index_rust_first::observe_ordinary_recorded_reads(root)?;
@@ -154,6 +158,9 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
             "preview_index_health" => {
                 let health = unavailable_report("index-health", root)
                     .or_else(|| crate::index_read::mcp_index_health(root));
+                #[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+                let health =
+                    health.or_else(|| crate::index_read::mcp_python_workspace_health(root));
                 #[cfg(all(unix, feature = "rust-ordinary-record-preview"))]
                 let health = health.or_else(|| {
                     let observed = crate::index_rust_first::observe_ordinary_recorded_reads(root)?;

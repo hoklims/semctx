@@ -572,6 +572,25 @@ pub(crate) fn mcp_index_health(root: &Path) -> Option<Value> {
     index_health(&status, &plane).ok()
 }
 
+#[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+pub(crate) fn mcp_python_workspace(root: &Path) -> Option<RecordedPythonWorkspace> {
+    let version = tool_version()?;
+    semctx_python_extract::with_workspace_extraction_reuse(|| {
+        observe_ordinary_python_workspace_index(root, &version).ok()
+    })
+}
+
+#[cfg(all(unix, feature = "python-workspace-unflagged-preview"))]
+pub(crate) fn mcp_python_workspace_health(root: &Path) -> Option<Value> {
+    let observed = mcp_python_workspace(root)?;
+    index_health_projection(
+        &observed.status,
+        &observed.plane,
+        HealthProducer::PythonWorkspace,
+    )
+    .ok()
+}
+
 #[cfg(feature = "native-only")]
 pub(crate) fn setup_sql_health(
     root: &Path,

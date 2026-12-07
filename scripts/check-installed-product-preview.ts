@@ -257,6 +257,7 @@ function verifyUnixProduct(): void {
     witness(app + "typescript-python-first-record-witness.ts", [semctx, checkout]);
     witness(app + "python-workspace-first-preview-witness.ts", [join(pkg, "semctx")], {
       ...process.env,
+      SEMCTX_WITNESS_MCP_ALIAS: mcp,
       SEMCTX_WITNESS_PYTHON_UNFLAGGED: "1",
       SEMCTX_WITNESS_PYTHON_UNFLAGGED_READERS: "1",
       SEMCTX_WITNESS_PYTHON_UNFLAGGED_VERIFY_RECORD: "1",

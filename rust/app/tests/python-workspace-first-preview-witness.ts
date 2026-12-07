@@ -114,6 +114,50 @@ function workspaceReadEffects() {
   });
 }
 
+async function compareRecordedMcp(alias: string, tracked: () => Buffer[]) {
+  const pkg = join(source, "packages/mcp-server");
+  const { Client } = await import(Bun.resolveSync("@modelcontextprotocol/client", pkg)) as
+    typeof import("../../../packages/mcp-server/node_modules/@modelcontextprotocol/client/dist/index.mjs");
+  const { StdioClientTransport } = await import(Bun.resolveSync("@modelcontextprotocol/client/stdio", pkg)) as
+    typeof import("../../../packages/mcp-server/node_modules/@modelcontextprotocol/client/dist/stdio.mjs");
+  const childEnv = { ...baseEnvironment, SEMCTX_ROOT: root };
+  assert.equal(Bun.which("bun", { PATH: gitOnlyPath }), null);
+  const connect = (command: string, args: string[]) =>
+    new StdioClientTransport({ command, args, cwd: temporary, env: childEnv, stderr: "pipe" });
+  const retained = () => [workspaceReadEffects(), readFileSync(join(root, ".git/index")), tracked()];
+  const expectedEffects = retained();
+  for (const mode of ["legacy", { pin: "2026-07-28" }] as const) {
+    const client = () => new Client({ name: "semctx-python-workspace-mcp-witness", version: "0.1.0" },
+      { versionNegotiation: { mode, probe: { timeoutMs: 10_000 } } });
+    const [stock, installed] = [client(), client()];
+    try {
+      await stock.connect(connect(process.execPath, [join(pkg, "src/index.ts")]));
+      await installed.connect(connect(alias, []));
+      const same = async (name: string, args: Record<string, unknown> = {}) => {
+        const request = { name, arguments: { repositoryRoot: root, ...args } };
+        const expected = await stock.callTool(request);
+        assert.deepEqual(await installed.callTool(request), expected, name);
+        assert.deepEqual(retained(), expectedEffects);
+        return expected;
+      };
+      const status = await same("semctx_control_status");
+      assert.equal(status.structuredContent?.["verdict"], "FRESH");
+      const health = await same("semctx_index_health");
+      assert.equal(health.structuredContent?.["status"], "degraded");
+      const page = await same("semctx_index_health", { section: "candidates", limit: 1 });
+      const { nextCursor } = z.object({ nextCursor: z.string() }).parse(page.structuredContent?.["page"]);
+      await same("semctx_index_health", { section: "candidates", limit: 1, cursor: nextCursor });
+      const refused = await same("semctx_index_health", { section: "capabilities", cursor: nextCursor });
+      assert.equal(refused.isError, true);
+      const [content] = z.array(z.object({ type: z.literal("text"), text: z.string() })).length(1).parse(refused.content);
+      assert.match(content?.text ?? "", /INDEX_HEALTH_CURSOR_INVALID/u);
+    } finally {
+      await Promise.all([stock.close(), installed.close()]);
+    }
+  }
+  console.log("Matched ordinary Python workspace MCP status, health and cursor refusals against Bun in both protocol eras");
+}
+
 function assertDotenvReadsRefused(commands: string[][]) {
   const before = workspaceReadEffects();
   for (const args of commands) {
@@ -322,7 +366,7 @@ function proveDotenv(git: string) {
   console.log("The installed Unix member records and reads python-dotenv without Bun and preserves Git, SQLite and v3 boundaries");
 }
 
-function prove(originalGit: string) {
+async function prove(originalGit: string) {
   const git = windows ? originalGit : join(gitOnlyPath, "git");
   if (!windows) {
     mkdirSync(gitOnlyPath);
@@ -402,6 +446,8 @@ function prove(originalGit: string) {
   const windowsOrdinaryReads = windows && unflagged;
   const unflaggedReaders = process.env.SEMCTX_WITNESS_PYTHON_UNFLAGGED_READERS === "1";
   assert(!unflaggedReaders || unflagged && !windows);
+  const mcpAlias = process.env.SEMCTX_WITNESS_MCP_ALIAS;
+  assert(!mcpAlias || !windows && unflaggedReaders && option === undefined);
   const standaloneRecord = process.env.SEMCTX_WITNESS_PYTHON_UNFLAGGED_VERIFY_RECORD === "1";
   assert(!standaloneRecord || unflaggedReaders);
   const readFlags = unflaggedReaders ? [] : [flag];
@@ -545,6 +591,9 @@ function prove(originalGit: string) {
     return implicit;
   });
   const nativeReadText = unflaggedReaders ? commands.map(([command, code]) => run([...command], code)) : undefined;
+  if (mcpAlias) {
+    await compareRecordedMcp(mcpAlias, tracked);
+  }
   const windowsProfiledReads = [];
   if (windowsOrdinaryReads) {
     const identity = () => [database, state].map((path) => {
@@ -884,7 +933,7 @@ function prove(originalGit: string) {
 }
 
 try {
-  prove(originalGit);
+  await prove(originalGit);
 } finally {
   rmSync(temporary, { recursive: true, force: true });
 }
