@@ -347,9 +347,9 @@ if os.environ.get('SEMCTX_WINDOWS_PHYSICAL_FLAT_WITNESS') == '1':
             slot = inventory.index(str(fixture/'.editorconfig'))
             previous = inventory[slot]
             inventory[slot] = outside
-            invalid, _ = stage('physical-proof-sibling-path-refused', raw_argv, cwd=physical_work,
+            invalid, _ = stage('physical-capture-sibling-path-refused', raw_argv, cwd=physical_work,
                                stdin=json.dumps(raw).encode(), env=raw_env, expected=1)
-            assert not invalid.stdout and b'retained TypeScript test coverage proof refused' in invalid.stderr
+            assert not invalid.stdout and b'Incomplete enumerated repository source capture' in invalid.stderr
             inventory[slot] = previous
             assert snapshot(fixture, 64*1024*1024) == seeded
             (evidence/'physical-flat-test-coverage-receipt.json').write_text(json.dumps({
