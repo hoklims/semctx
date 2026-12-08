@@ -103,6 +103,17 @@ impl IndexingSemantics {
         }
         Ok(())
     }
+
+    pub(crate) fn semantic_input_hash(&self) -> Result<String, Failure> {
+        let mut digest = Sha256::new();
+        digest.update(b"semctx:semantic-recovery-input:v1\0");
+        digest.update(canonical_json(&json!({
+            "modelHash": self.model_hash,
+            "lifecycle": self.lifecycle,
+            "baselinePresent": self.baseline.is_some(),
+        }))?);
+        Ok(format!("sha256:{:x}", digest.finalize()))
+    }
 }
 
 fn merge_document(

@@ -260,6 +260,13 @@ fn report(
 }
 
 pub(super) fn observe(root: &Path) -> Result<Value, Failure> {
+    observe_with_status_mode(root, false)
+}
+
+pub(super) fn observe_with_status_mode(
+    root: &Path,
+    ignore_stale_baseline: bool,
+) -> Result<Value, Failure> {
     let root = semctx_index_publication::canonical_repository_path(root)?;
     let config = match load_config(&root) {
         Ok(config) => config,
@@ -268,13 +275,17 @@ pub(super) fn observe(root: &Path) -> Result<Value, Failure> {
                 .downcast_ref::<super::CodedFailure>()
                 .is_some_and(|error| error.code == "CONFIG_NOT_FOUND") =>
         {
-            return Ok(unavailable(&status::observe(&root)?, None, "absent"));
+            return Ok(unavailable(
+                &status::observe_with_stale_gate(&root, ignore_stale_baseline)?,
+                None,
+                "absent",
+            ));
         }
         Err(error) => return Err(error),
     };
     let snapshot =
         read_checkpointed_index_health_snapshot(&root).map_err(|error| format!("{error:?}"))?;
-    let status = status::observe(&root)?;
+    let status = status::observe_with_stale_gate(&root, ignore_stale_baseline)?;
     let health = report(&snapshot, &status, &config)?;
     if read_checkpointed_index_health_snapshot(&root).map_err(|error| {
         coded(

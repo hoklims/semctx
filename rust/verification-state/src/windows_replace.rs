@@ -1,5 +1,5 @@
 use crate::windows_publication::{BaselineRename, open_workspace, rename_baseline};
-use crate::{validate_baseline, verification_state_bytes};
+use crate::{validate_baseline, validate_replaceable_baseline, verification_state_bytes};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
 use std::mem::size_of;
@@ -43,10 +43,21 @@ impl PriorBaseline {
 }
 
 pub fn capture_baseline(root: &Path) -> io::Result<PriorBaseline> {
+    capture_with(root, validate_baseline)
+}
+
+pub fn capture_replaceable_baseline(root: &Path) -> io::Result<PriorBaseline> {
+    capture_with(root, validate_replaceable_baseline)
+}
+
+fn capture_with(
+    root: &Path,
+    validate: impl FnOnce(&[u8]) -> io::Result<()>,
+) -> io::Result<PriorBaseline> {
     let (workspace, directories) = open_workspace(root)?;
     let mut file = open_baseline(&workspace.join(BASELINE), FILE_SHARE_WRITE)?;
     let bytes = read_baseline(&mut file)?;
-    validate_baseline(&bytes)?;
+    validate(&bytes)?;
     Ok(PriorBaseline {
         directories,
         file,

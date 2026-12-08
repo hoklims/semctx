@@ -55,6 +55,7 @@ pub(super) struct QualifiedContext<'a> {
     pub(super) status_before: &'a Value,
     pub(super) health_report: &'a Value,
     pub(super) extra_breaks: &'a [String],
+    pub(super) ignore_stale_baseline: bool,
 }
 
 pub(super) fn apply_qualified_admission(
@@ -80,7 +81,7 @@ pub(super) fn apply_qualified_admission(
     let (change_coverage, analyzed_complete) =
         change_coverage(&expected, ctx.health_report, &mut reasons);
 
-    let status_after = status::observe(ctx.root)?;
+    let status_after = status::observe_with_stale_gate(ctx.root, ctx.ignore_stale_baseline)?;
     let check_changed = status_after["freshnessSeal"] != ctx.status_before["freshnessSeal"];
     if check_changed {
         reasons.insert("CHECK_INPUT_CHANGED".to_owned());

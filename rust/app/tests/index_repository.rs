@@ -10,6 +10,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+#[path = "index_repository/record.rs"]
+mod record;
 #[path = "index_repository/semantic_check.rs"]
 mod semantic_check;
 #[path = "index_repository/verify.rs"]

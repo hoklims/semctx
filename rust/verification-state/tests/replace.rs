@@ -1,7 +1,8 @@
 #![cfg(unix)]
 
 use semctx_verification_state_native::{
-    capture_baseline, publish_first, replace_baseline, replace_baseline_if,
+    capture_baseline, capture_replaceable_baseline, publish_first, replace_baseline,
+    replace_baseline_if,
 };
 use std::fs;
 use std::io;
@@ -171,5 +172,29 @@ fn refuses_changed_staging_bytes_and_cleans_up_its_own_inode() -> io::Result<()>
     assert!(replacement.is_err(), "published changed staging bytes");
     assert_eq!(fs::read(path)?, prior.bytes());
     assert_eq!(workspace.read_dir()?.count(), 1);
+    Ok(())
+}
+
+#[test]
+fn capture_replaceable_baseline_accepts_v1_while_capture_baseline_refuses_it() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let workspace = root.join(".semctx");
+    fs::create_dir(&workspace)?;
+    let path = workspace.join("verification-state.json");
+    let zero_digest = format!("sha256:{}", "0".repeat(64));
+    fs::write(
+        &path,
+        format!(
+            r#"{{"version":1,"diffHash":"{zero_digest}","verdict":"PASS","recordedAt":"2026-01-01T00:00:00.000Z"}}"#
+        ),
+    )?;
+    assert!(capture_baseline(root).is_err());
+    let prior = capture_replaceable_baseline(root)?;
+    replace_baseline(root, &prior, NEXT)?;
+    assert_eq!(
+        fs::read_to_string(&path)?,
+        include_str!("fixtures/unicode.stdout")
+    );
     Ok(())
 }

@@ -43,6 +43,17 @@ struct VerificationOutcome {
     seal: Value,
 }
 
+pub(super) struct RecoveryVerificationOutcome {
+    pub(super) report: Value,
+    pub(super) head_sha: String,
+    pub(super) diff_bytes: Vec<u8>,
+    pub(super) seal: Value,
+    pub(super) analyzed_snapshot_hash: String,
+    pub(super) analyzed_facts_hash: String,
+    pub(super) analyzed_config_hash: String,
+    pub(super) analyzed_semantic_hash: String,
+}
+
 pub(crate) fn run(raw_args: &[OsString]) -> Option<i32> {
     let tokens = raw_args
         .iter()
@@ -160,11 +171,27 @@ pub(crate) fn mcp_report(root: &Path, request: &Value) -> Value {
     }
 }
 
+pub(super) fn verify_for_recovery(root_arg: &Path) -> Result<RecoveryVerificationOutcome, Failure> {
+    let (_, recovery) =
+        execute_verify_inner(root_arg, source::SourceSpec::WorkingTree, true, true)?;
+    Ok(recovery)
+}
+
 fn execute_verify(
     root_arg: &Path,
     spec: source::SourceSpec,
     detailed_store_errors: bool,
 ) -> Result<VerificationOutcome, Failure> {
+    let (outcome, _) = execute_verify_inner(root_arg, spec, detailed_store_errors, false)?;
+    Ok(outcome)
+}
+
+fn execute_verify_inner(
+    root_arg: &Path,
+    spec: source::SourceSpec,
+    detailed_store_errors: bool,
+    recovery_mode: bool,
+) -> Result<(VerificationOutcome, RecoveryVerificationOutcome), Failure> {
     let root = canonical_repository_path(root_arg).map_err(|error| {
         if !root_arg.exists() {
             coded("CONFIG_NOT_FOUND", error)
@@ -173,10 +200,16 @@ fn execute_verify(
         }
     })?;
     let config = load_config(&root)?;
+    let analyzed_config_hash =
+        digest_canonical(&config).map_err(|error| coded("INTERNAL_ERROR", error))?;
     let snapshot = read_checkpointed_index_health_snapshot(&root)
         .map_err(|error| map_readiness_error(error, detailed_store_errors))?;
+    let analyzed_snapshot_hash = digest_canonical(&json!(snapshot.control_index_snapshot))
+        .map_err(|error| coded("INTERNAL_ERROR", error))?;
     let unresolved_info = check_unresolved_references(&snapshot);
     let rows = decode_repository_facts(snapshot).map_err(|error| coded("STORE_ERROR", error))?;
+    let analyzed_facts_hash = semctx_index_publication::repository_facts_hash(&rows)
+        .map_err(|error| coded("INTERNAL_ERROR", error))?;
     let is_qualified_profile = qualified::is_qualified(&config);
     let is_staged_or_range = matches!(
         spec,
@@ -212,11 +245,13 @@ fn execute_verify(
         guards::apply_lost_guards(&root, &config, merge_base, &resolved.diff, &parsed, report)?;
     }
 
-    let status_report = status::observe(&root)?;
+    let observed_status = status::observe_detailed(&root, recovery_mode)?;
+    let status_report = observed_status.report;
+    let analyzed_semantic_hash = observed_status.semantic_input_hash.unwrap_or_default();
     disclose_unresolved_unknowns(report, &unresolved_info);
     let extra_breaks = apply_binding_gate(report, &status_report, &resolved, &unresolved_info);
     if config["version"] == 2 {
-        let health_report = health::observe(&root)?;
+        let health_report = health::observe_with_status_mode(&root, recovery_mode)?;
         apply_health_preflight(report, &root, &config, &health_report, &parsed)?;
         if is_qualified_profile {
             let qctx = qualified::QualifiedContext {
@@ -227,20 +262,32 @@ fn execute_verify(
                 status_before: &status_report,
                 health_report: &health_report,
                 extra_breaks: &extra_breaks,
+                ignore_stale_baseline: recovery_mode,
             };
             qualified::apply_qualified_admission(report, &qctx)?;
         }
     }
     recompute_summary_and_verdict(report);
 
-    Ok(VerificationOutcome {
+    let recovery = RecoveryVerificationOutcome {
+        report: computed.report.clone(),
+        head_sha: resolved.head.clone(),
+        diff_bytes: resolved.diff.clone(),
+        seal: status_report["freshnessSeal"].clone(),
+        analyzed_snapshot_hash,
+        analyzed_facts_hash,
+        analyzed_config_hash,
+        analyzed_semantic_hash,
+    };
+    let outcome = VerificationOutcome {
         report: computed.report,
         impacted_nodes: computed.impacted_nodes,
         source_label: resolved.label,
         head_sha: resolved.head,
         diff_bytes: resolved.diff,
         seal: status_report["freshnessSeal"].clone(),
-    })
+    };
+    Ok((outcome, recovery))
 }
 
 enum UnresolvedStatus {

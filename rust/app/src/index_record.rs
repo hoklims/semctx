@@ -80,6 +80,18 @@ impl Baseline {
         None
     }
 
+    pub(crate) fn capture_replaceable(root: &Path) -> Option<Self> {
+        if missing(&root.join(STATE_PATH)) {
+            return Some(Self::Absent);
+        }
+        #[cfg(any(unix, windows))]
+        return semctx_verification_state_native::capture_replaceable_baseline(root)
+            .ok()
+            .map(Self::Existing);
+        #[cfg(not(any(unix, windows)))]
+        None
+    }
+
     pub(crate) fn still_matches(&self, root: &Path) -> bool {
         match (self, Self::capture(root)) {
             (Self::Absent, Some(Self::Absent)) => true,

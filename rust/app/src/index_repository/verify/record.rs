@@ -13,7 +13,7 @@ pub(super) struct RecordedContext {
 }
 
 pub(super) fn capture_before(root: &Path) -> Result<RecordedContext, Failure> {
-    let baseline = Baseline::capture(root).ok_or_else(|| {
+    let baseline = Baseline::capture_replaceable(root).ok_or_else(|| {
         coded(
             "INVALID_TASK_INPUT",
             "existing verification baseline cannot be captured for replacement",

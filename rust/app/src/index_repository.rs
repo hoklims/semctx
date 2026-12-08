@@ -21,6 +21,7 @@ use crate::semantic_slice::indexing::IndexingSemantics;
 
 mod attestations;
 mod health;
+mod record;
 mod status;
 mod verify;
 
@@ -62,14 +63,17 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         .map(|value| value.to_str())
         .collect::<Option<Vec<_>>>()?;
     let args = parse_args(&tokens);
-    if args.positionals() != ["index"] || args.flag_bool("record") {
+    if args.positionals() != ["index"] {
         return None;
     }
     if !args.duplicate_flags().is_empty()
         || args
             .flags()
             .iter()
-            .any(|(name, _)| !matches!(*name, "root" | "json" | "workers"))
+            .any(|(name, _)| !matches!(*name, "root" | "json" | "workers" | "record"))
+        || args.flags().iter().any(|(name, value)| {
+            *name == "record" && !matches!(value, semctx_cli_args::FlagValue::Present)
+        })
     {
         return None;
     }
@@ -89,6 +93,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         .flag_string("root")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
+    if args.flag_bool("record") {
+        return Some(record::recover(&root, workers, args.flag_bool("json")));
+    }
     Some(match index(&root, workers) {
         Ok((payload, stale_baseline)) => crate::index_record::Outcome::Indexed {
             payload,

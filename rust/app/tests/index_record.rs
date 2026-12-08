@@ -234,7 +234,11 @@ exec "$SEMCTX_FIXTURE_GIT" "$@"
         let refused = cli(&root, &["index", "--record", "--json"]);
         assert!(!refused.status.success(), "{refused:?}");
         if cfg!(feature = "native-only") {
-            assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+            assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+            assert!(
+                String::from_utf8_lossy(&refused.stderr).contains("INVALID_TASK_INPUT"),
+                "{refused:?}"
+            );
         }
         assert!(refused.stdout.is_empty());
         assert_eq!(fs::read(&database).unwrap(), before);
@@ -391,7 +395,12 @@ fn indexes_authored_document_relations_without_recording_or_overwriting_conflict
     assert_eq!(fs::read(&database).unwrap(), prior);
     assert!(!verification.exists());
     let refused = run(&root);
-    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("INVALID_TASK_INPUT"),
+        "{refused:?}"
+    );
+    assert!(refused.stdout.is_empty(), "{refused:?}");
     assert_eq!(fs::read(&database).unwrap(), prior);
     assert!(!verification.exists());
 
@@ -730,7 +739,7 @@ exec /usr/bin/git "$@"
                     .starts_with(".verification-state-")
             }));
         } else {
-            assert_eq!(output.status.code(), Some(2), "{case}: {output:?}");
+            assert_eq!(output.status.code(), Some(1), "{case}: {output:?}");
             assert!(output.stdout.is_empty(), "{case}: {output:?}");
             assert!(!state_path.exists(), "{case}");
             if case == "incumbent-db" {

@@ -15,7 +15,10 @@ pub use git_evidence::{
 #[cfg(unix)]
 mod replace;
 #[cfg(unix)]
-pub use replace::{PriorBaseline, capture_baseline, replace_baseline, replace_baseline_if};
+pub use replace::{
+    PriorBaseline, capture_baseline, capture_replaceable_baseline, replace_baseline,
+    replace_baseline_if,
+};
 
 #[cfg(windows)]
 mod windows_publication;
@@ -25,7 +28,10 @@ pub use windows_publication::{publish_first, publish_first_if};
 #[cfg(windows)]
 mod windows_replace;
 #[cfg(windows)]
-pub use windows_replace::{PriorBaseline, capture_baseline, replace_baseline, replace_baseline_if};
+pub use windows_replace::{
+    PriorBaseline, capture_baseline, capture_replaceable_baseline, replace_baseline,
+    replace_baseline_if,
+};
 
 #[cfg(any(unix, windows))]
 const ISO_MILLISECONDS: &[time::format_description::BorrowedFormatItem<'static>] = time::macros::format_description!(
@@ -68,6 +74,39 @@ fn validate_baseline(bytes: &[u8]) -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+#[cfg(any(unix, windows))]
+pub(crate) fn validate_replaceable_baseline(bytes: &[u8]) -> io::Result<()> {
+    let state: serde_json::Value = serde_json::from_slice(bytes)?;
+    let has_sha = |value: &serde_json::Value| {
+        value
+            .as_str()
+            .and_then(|digest| digest.strip_prefix("sha256:"))
+            .is_some_and(|hex| hex.len() == 64 && is_hex(hex))
+    };
+    let head_valid = state["headCommit"]
+        .as_str()
+        .is_some_and(|head| (40..=64).contains(&head.len()) && is_hex(head));
+    let clock_valid = state["recordedAt"].as_str().is_some_and(|timestamp| {
+        time::OffsetDateTime::parse(timestamp, &time::format_description::well_known::Rfc3339)
+            .is_ok()
+    });
+    if !matches!(state["verdict"].as_str(), Some("PASS" | "WARN" | "BLOCK")) || !clock_valid {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected a compatible verification baseline",
+        ));
+    }
+    match state["version"].as_f64() {
+        Some(1.0) if has_sha(&state["diffHash"]) => Ok(()),
+        Some(2.0) if head_valid && has_sha(&state["workingStateHash"]) => Ok(()),
+        Some(3.0) => validate_baseline(bytes),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected a compatible verification baseline",
+        )),
+    }
 }
 
 #[derive(Deserialize, Serialize, PartialEq)]

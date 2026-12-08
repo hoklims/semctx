@@ -69,7 +69,26 @@ pub(crate) fn mcp_report(root: &Path) -> Value {
     }
 }
 
+pub(super) struct ObservedStatus {
+    pub(super) report: Value,
+    pub(super) semantic_input_hash: Option<String>,
+}
+
 pub(super) fn observe(root: &Path) -> Result<Value, Failure> {
+    observe_with_stale_gate(root, false)
+}
+
+pub(super) fn observe_with_stale_gate(
+    root: &Path,
+    ignore_stale_baseline: bool,
+) -> Result<Value, Failure> {
+    observe_detailed(root, ignore_stale_baseline).map(|observed| observed.report)
+}
+
+pub(super) fn observe_detailed(
+    root: &Path,
+    ignore_stale_baseline: bool,
+) -> Result<ObservedStatus, Failure> {
     let root = semctx_index_publication::canonical_repository_path(root)?;
     let config = match load_config(&root) {
         Ok(config) => config,
@@ -78,19 +97,25 @@ pub(super) fn observe(root: &Path) -> Result<Value, Failure> {
                 .downcast_ref::<super::CodedFailure>()
                 .is_some_and(|error| error.code == "CONFIG_NOT_FOUND") =>
         {
-            return Ok(unsealed(
-                "REPOSITORY_NOT_INITIALIZED",
-                "no .semctx/config.json: the repository was never set up",
-                Value::Null,
-            ));
+            return Ok(ObservedStatus {
+                report: unsealed(
+                    "REPOSITORY_NOT_INITIALIZED",
+                    "no .semctx/config.json: the repository was never set up",
+                    Value::Null,
+                ),
+                semantic_input_hash: None,
+            });
         }
         Err(error) => return Err(error),
     };
     let git = semctx_index_publication::capture_index_git_state(&root)
         .map_err(|error| super::coded("GIT_ERROR", error))?;
     let semantics = match IndexingSemantics::read(&root) {
-        Ok(semantics) if semantics.stale_baseline => {
-            return Ok(crate::index_read::stale_baseline_status());
+        Ok(semantics) if semantics.stale_baseline && !ignore_stale_baseline => {
+            return Ok(ObservedStatus {
+                report: crate::index_read::stale_baseline_status(),
+                semantic_input_hash: None,
+            });
         }
         Ok(semantics) => semantics,
         Err(error) => match error.downcast_ref::<SemanticReadError>() {
@@ -102,28 +127,38 @@ pub(super) fn observe(root: &Path) -> Result<Value, Failure> {
                         report["explanation"][0]["remedy"] = Value::Null;
                     }
                 }
-                return Ok(report);
+                return Ok(ObservedStatus {
+                    report,
+                    semantic_input_hash: None,
+                });
             }
             None => return Err(error),
         },
     };
+    let semantic_input_hash = Some(semantics.semantic_input_hash()?);
     let snapshot =
         read_checkpointed_index_health_snapshot(&root).map_err(|error| format!("{error:?}"))?;
     let Some(raw) = snapshot.control_index_snapshot.as_deref() else {
-        return Ok(unsealed(
-            "INDEX_SNAPSHOT_MISSING",
-            "the index carries no control snapshot (it predates sealing or was built without one)",
-            Value::Null,
-        ));
+        return Ok(ObservedStatus {
+            report: unsealed(
+                "INDEX_SNAPSHOT_MISSING",
+                "the index carries no control snapshot (it predates sealing or was built without one)",
+                Value::Null,
+            ),
+            semantic_input_hash,
+        });
     };
     let (indexed, plane_hash) = match binding(&snapshot, raw) {
         Ok(binding) => binding,
         Err(_) => {
-            return Ok(unsealed(
-                "INDEX_SNAPSHOT_INVALID",
-                "a persisted index record is malformed or no longer bound to its index",
-                Value::Null,
-            ));
+            return Ok(ObservedStatus {
+                report: unsealed(
+                    "INDEX_SNAPSHOT_INVALID",
+                    "a persisted index record is malformed or no longer bound to its index",
+                    Value::Null,
+                ),
+                semantic_input_hash,
+            });
         }
     };
     let Some(schema) = snapshot
@@ -132,20 +167,26 @@ pub(super) fn observe(root: &Path) -> Result<Value, Failure> {
         .and_then(|schema| schema.parse::<u64>().ok())
         .filter(|schema| *schema < (1 << 53))
     else {
-        return Ok(unsealed(
-            "STORE_SCHEMA_UNAVAILABLE",
-            "the store schema version could not be read",
-            Value::Null,
-        ));
+        return Ok(ObservedStatus {
+            report: unsealed(
+                "STORE_SCHEMA_UNAVAILABLE",
+                "the store schema version could not be read",
+                Value::Null,
+            ),
+            semantic_input_hash,
+        });
     };
     let rows = match decode_repository_facts(snapshot.clone()) {
         Ok(rows) => rows,
         Err(_) => {
-            return Ok(unsealed(
-                "INDEX_SNAPSHOT_INVALID",
-                "a persisted repository row is malformed",
-                Value::Null,
-            ));
+            return Ok(ObservedStatus {
+                report: unsealed(
+                    "INDEX_SNAPSHOT_INVALID",
+                    "a persisted repository row is malformed",
+                    Value::Null,
+                ),
+                semantic_input_hash,
+            });
         }
     };
     let request =
@@ -209,13 +250,19 @@ pub(super) fn observe(root: &Path) -> Result<Value, Failure> {
     .iter()
     .any(|key| seal[*key].is_null())
     {
-        return Ok(unsealed(
-            "GIT_STATE_UNAVAILABLE",
-            "HEAD or the working diff could not be captured, at sealing time or now",
-            seal,
-        ));
+        return Ok(ObservedStatus {
+            report: unsealed(
+                "GIT_STATE_UNAVAILABLE",
+                "HEAD or the working diff could not be captured, at sealing time or now",
+                seal,
+            ),
+            semantic_input_hash,
+        });
     }
-    crate::index_read::status_report(seal)
+    Ok(ObservedStatus {
+        report: crate::index_read::status_report(seal)?,
+        semantic_input_hash,
+    })
 }
 
 fn binding(snapshot: &IndexHealthSnapshot, raw: &str) -> Result<(IndexedInputs, String), Failure> {
