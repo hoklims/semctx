@@ -30,25 +30,40 @@ fn known_plan(bundle: &Value) -> bool {
     let Some(expectation_id) = expectation["expectationId"].as_str() else {
         return false;
     };
-    let Some(edit_id) = edit["editId"].as_str() else {
+    let Some(path) = binding["repositoryPath"].as_str() else {
         return false;
     };
-    let path = &binding["repositoryPath"];
+    let _ = path;
     let graph_seal = &envelope["coordinateGraphSeal"];
     let commit = &envelope["planningCommit"];
-    let steps: Vec<_> = ["localize", "bind_repository", "verify"].iter().enumerate()
-        .map(|(index,phase)|json!({
-            "schemaVersion":1,"stepId":format!("refinement:local_patch:0{}:{phase}",index+1),
-            "order":index,"fromExpectationIds":if index == 0 {vec![]} else {vec![expectation_id]},
-            "toExpectationIds":[expectation_id],
-            "repositoryEditIds":if index == 1 {vec![edit_id]} else {vec![]},
-            "completionEvidenceRequirementIds":[],
-        })).collect();
-    envelope["profile"] == "local_patch"
-        && envelope["risk"] == "R1"
-        && envelope["requiredAltitude"] == 1
+    let Some(mode) = frame["mode"].as_str() else {
+        return false;
+    };
+    let risk_signals = frame["riskSignals"]
+        .as_array()
+        .and_then(|items| {
+            items
+                .iter()
+                .map(|item| item.as_str().map(ToOwned::to_owned))
+                .collect::<Option<Vec<_>>>()
+        })
+        .unwrap_or_default();
+    let Some((profile, risk, required_altitude, _)) =
+        super::super::control_profile::select_profile(mode, &risk_signals, None, None, false)
+    else {
+        return false;
+    };
+    let Some(steps) = super::super::control_profile::template_refinement_steps(
+        profile,
+        std::slice::from_ref(expectation),
+        std::slice::from_ref(edit),
+    ) else {
+        return false;
+    };
+    envelope["profile"] == profile
+        && envelope["risk"] == risk
+        && envelope["requiredAltitude"] == required_altitude
         && envelope.get("advisoryTargetRef").is_none()
-        && frame["mode"] == "bugfix"
         && baseline["cleanliness"] == "FRESH"
         && baseline.get("attestationSetHash") == Some(&Value::Null)
         && empty(
@@ -77,10 +92,13 @@ fn known_plan(bundle: &Value) -> bool {
         && ordered_strings(&envelope["expectedBehaviorDelta"])
         && binding["planningCommit"] == *commit
         && binding["graphSeal"] == *graph_seal
-        && binding["scope"]["path"] == *path
-        && expectation["kind"] == "goal"
+        && binding["scope"]["path"] == binding["repositoryPath"]
+        && matches!(
+            expectation["kind"].as_str(),
+            Some("goal" | "behavior" | "capability" | "contract" | "invariant" | "target_element")
+        )
         && expectation["required"] == true
-        && expectation["level"] == 2
+        && matches!(expectation["level"].as_u64(), Some(2..=6))
         && change_set["semanticExpectations"]
             .as_array()
             .is_some_and(|items| items.len() == 1)

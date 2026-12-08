@@ -2,14 +2,12 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { dirname, relative, resolve } from "node:path";
 import {
   AGENT_LIFECYCLE_POLICY_V1,
   AGENT_LIFECYCLE_REPORT_DOMAIN_V1,
@@ -27,16 +25,6 @@ const pluginDists = [
 ];
 const githubActionVerifyReportValidator = resolve(root, "packages/github-action/dist/verify-report.mjs");
 const check = process.argv.includes("--check");
-const typescriptEntrypoint = Bun.resolveSync("typescript", root);
-const typescriptLibSource = dirname(typescriptEntrypoint);
-const typescriptLibs = readdirSync(typescriptLibSource)
-  .filter((name) => name.startsWith("lib") && name.endsWith(".d.ts"))
-  .sort();
-
-const absoluteTypeScriptPrelude = `var __dirname=${JSON.stringify(typescriptLibSource)},__filename=${JSON.stringify(typescriptEntrypoint)};`;
-const portableTypeScriptPrelude =
-  'var __dirname=import.meta.dir+"/typescript-lib",__filename=__dirname+"/typescript.js";';
-const escapedRoot = JSON.stringify(root).slice(1, -1);
 
 export const PLUGIN_RUNTIME_ARTIFACT_PATHS = [
   "semctx-mcp.js",
@@ -44,51 +32,6 @@ export const PLUGIN_RUNTIME_ARTIFACT_PATHS = [
 ] as const;
 
 export const PLUGIN_BUILD_BUN_VERSION = "1.4.3";
-/** Bun's `naming.chunk` target — the only artifact allowed to carry the TypeScript path prelude. */
-const pluginRuntimeSharedChunk = "semctx-shared.js";
-const pluginRuntimeCoreArtifactPaths = [
-  "semctx-mcp.js",
-  pluginRuntimeSharedChunk,
-  "semctx.js",
-] as const;
-const pluginRuntimeArtifactPaths = [
-  "semctx-mcp.js",
-  "semctx-index-worker.js",
-  "semctx-rust-worker.js",
-  pluginRuntimeSharedChunk,
-  "semctx.js",
-  "rust-parser/web-tree-sitter.wasm",
-  "rust-parser/tree-sitter-rust.wasm",
-  "rust-parser/LICENSE-web-tree-sitter",
-  "rust-parser/LICENSE-tree-sitter-rust",
-] as const;
-
-export interface BundleSpec {
-  /** Output basename under each plugin dist/ */
-  name: string;
-  entrypoint: string;
-  label: string;
-  typeScriptPrelude?: "absent";
-}
-
-export const CLI_BUNDLE_SPEC: BundleSpec = {
-  name: "semctx.js",
-  entrypoint: "apps/cli/src/index.ts",
-  label: "plugin CLI",
-};
-
-export const INDEX_WORKER_BUNDLE_SPEC: BundleSpec = {
-  name: "semctx-index-worker.js",
-  entrypoint: "packages/ts-analyzer/src/index-worker.ts",
-  label: "index worker",
-};
-
-export const RUST_WORKER_BUNDLE_SPEC: BundleSpec = {
-  name: "semctx-rust-worker.js",
-  entrypoint: "packages/rust-analyzer/src/worker.ts",
-  label: "Rust worker",
-  typeScriptPrelude: "absent",
-};
 
 /** Host-specific shell ladder for the shared control skill (issue #40 option A). */
 export type SkillHost = "claude-code" | "semctx-control";
@@ -616,37 +559,6 @@ export async function syncGitHubActionVerifyReportValidator(checkOnly: boolean =
   await Bun.write(githubActionVerifyReportValidator, expected);
 }
 
-export async function buildPortableBundle(spec: BundleSpec): Promise<Uint8Array> {
-  const result = await Bun.build({
-    entrypoints: [spec.entrypoint],
-    root,
-    target: "bun",
-    minify: true,
-    packages: "bundle",
-  });
-
-  if (!result.success || result.outputs.length !== 1) {
-    for (const log of result.logs) process.stderr.write(`${log.message}\n`);
-    throw new Error(`failed to build the ${spec.label}`);
-  }
-
-  const generated = await result.outputs[0]!.text();
-  const preludeCount = generated.split(absoluteTypeScriptPrelude).length - 1;
-  const expectedPreludeCount = spec.typeScriptPrelude === "absent" ? 0 : 1;
-  if (preludeCount !== expectedPreludeCount) {
-    throw new Error(
-      `expected ${expectedPreludeCount} bundled TypeScript path preludes in ${spec.label}, found ${preludeCount}`,
-    );
-  }
-  const portable = generated
-    .replace(absoluteTypeScriptPrelude, portableTypeScriptPrelude)
-    .replace(/[ \t]+(?=\r?\n)/g, "");
-  if (portable.includes(escapedRoot)) {
-    throw new Error(`generated ${spec.label} still contains the build checkout path`);
-  }
-  return new TextEncoder().encode(portable);
-}
-
 /**
  * `BuildMessage` declares no `toString()`, so interpolating a Bun log would
  * stringify it as `[object Object]`. Render both shapes field by field instead,
@@ -661,171 +573,6 @@ function formatBuildLog(log: BuildMessage | ResolveMessage): string {
       ? ` [${log.code}] ${log.importKind} "${log.specifier}" from "${log.referrer}"`
       : "";
   return `${log.level}: ${log.message}${where}${resolution}`;
-}
-
-export interface TypeScriptPreludePair {
-  /** Checkout-bound prelude Bun emits into whichever output owns the TypeScript payload. */
-  bundled: string;
-  /** `import.meta.dir`-relative replacement shipped in the plugin artifacts. */
-  portable: string;
-}
-
-const typeScriptPreludes: TypeScriptPreludePair = {
-  bundled: absoluteTypeScriptPrelude,
-  portable: portableTypeScriptPrelude,
-};
-
-/**
- * Fail closed on *where* the TypeScript path prelude lives, not only on how many exist. A single
- * prelude that Bun hoisted into an entry bundle keeps the total at one while breaking the split:
- * each entry would carry its own TypeScript payload again, which is the duplication the shared
- * chunk exists to remove. Counting alone accepts that regression silently.
- */
-function assertSharedTypeScriptPrelude(
-  sources: ReadonlyMap<string, string>,
-  prelude: string,
-  stage: "bundled" | "portable",
-): void {
-  let total = 0;
-  let shared = 0;
-  const located: string[] = [];
-  for (const path of [...sources.keys()].sort()) {
-    const count = sources.get(path)!.split(prelude).length - 1;
-    total += count;
-    if (path === pluginRuntimeSharedChunk) shared = count;
-    located.push(`${path}=${count}`);
-  }
-  if (total === 1 && shared === 1) return;
-
-  throw new Error(
-    `expected exactly one ${stage} TypeScript path prelude, in ${pluginRuntimeSharedChunk}; `
-      + `found ${located.join(", ")}`,
-  );
-}
-
-/**
- * Validate and portabilise the split runtime outputs. Extracted from the `Bun.build` call because
- * `Bun.build` cannot run inside `bun test` (see `plugins/plugin-build.test.ts`): keeping the
- * topology rules in a pure function is what makes the generator's refusal provable rather than
- * merely observed on today's Bun output.
- */
-export function portablePluginRuntimeArtifacts(
-  generated: ReadonlyMap<string, string>,
-  prelude: TypeScriptPreludePair = typeScriptPreludes,
-): Map<string, Uint8Array> {
-  const actualPaths = [...generated.keys()].sort();
-  const expectedPaths = [...pluginRuntimeCoreArtifactPaths].sort();
-  if (actualPaths.join("\n") !== expectedPaths.join("\n")) {
-    throw new Error(
-      `unexpected split plugin artifact set; expected ${expectedPaths.join(", ")}, found ${actualPaths.join(", ")}`,
-    );
-  }
-
-  assertSharedTypeScriptPrelude(generated, prelude.bundled, "bundled");
-
-  const portableSources = new Map<string, string>();
-  const built = new Map<string, Uint8Array>();
-  for (const relativePath of actualPaths) {
-    const portable = generated
-      .get(relativePath)!
-      .replace(prelude.bundled, prelude.portable)
-      .replace(/[ \t]+(?=\r?\n)/g, "");
-    if (portable.includes(escapedRoot)) {
-      throw new Error(`generated plugin artifact still contains the build checkout path: ${relativePath}`);
-    }
-    portableSources.set(relativePath, portable);
-    built.set(relativePath, new TextEncoder().encode(portable));
-  }
-
-  assertSharedTypeScriptPrelude(portableSources, prelude.portable, "portable");
-
-  return built;
-}
-
-export async function buildPortablePluginArtifacts(): Promise<Map<string, Uint8Array>> {
-  assertPluginBuildBunVersion();
-
-  const temporaryRoot = mkdtempSync(resolve(tmpdir(), "semctx-plugin-build-"));
-  const outdir = resolve(temporaryRoot, "dist");
-  const mcpEntrypoint = resolve(root, "semctx-mcp.ts");
-  const cliEntrypoint = resolve(root, "semctx.ts");
-
-  try {
-    const result = await Bun.build({
-      entrypoints: [mcpEntrypoint, cliEntrypoint],
-      files: {
-        [mcpEntrypoint]: 'import { main } from "./packages/mcp-server/src/index.ts";\nmain();\n',
-        [cliEntrypoint]: 'import "./apps/cli/src/index.ts";\n',
-      },
-      root,
-      outdir,
-      target: "bun",
-      minify: true,
-      packages: "bundle",
-      splitting: true,
-      naming: {
-        entry: "[name].[ext]",
-        chunk: "semctx-shared.[ext]",
-        asset: "[name]-[hash].[ext]",
-      },
-    });
-
-    if (!result.success) {
-      for (const log of result.logs) process.stderr.write(`${formatBuildLog(log)}\n`);
-      throw new Error("failed to build the split plugin runtimes");
-    }
-
-    const generated = new Map<string, string>();
-    for (const output of result.outputs) {
-      const relativePath = relative(outdir, output.path).replaceAll("\\", "/");
-      if (
-        relativePath.length === 0
-        || isAbsolute(relativePath)
-        || relativePath === ".."
-        || relativePath.startsWith("../")
-      ) {
-        throw new Error(`generated plugin artifact escaped its output directory: ${output.path}`);
-      }
-      if (generated.has(relativePath)) {
-        throw new Error(`generated duplicate plugin artifact: ${relativePath}`);
-      }
-      generated.set(relativePath, await output.text());
-    }
-
-    const built = portablePluginRuntimeArtifacts(generated);
-    built.set(
-      INDEX_WORKER_BUNDLE_SPEC.name,
-      await buildPortableBundle(INDEX_WORKER_BUNDLE_SPEC),
-    );
-    built.set(RUST_WORKER_BUNDLE_SPEC.name, await buildPortableBundle(RUST_WORKER_BUNDLE_SPEC));
-    for (const [path, bytes] of rustParserAssets()) built.set(path, bytes);
-    if ([...built.keys()].sort().join("\n") !== [...pluginRuntimeArtifactPaths].sort().join("\n")) {
-      throw new Error("unexpected complete plugin runtime artifact set");
-    }
-    return built;
-  } finally {
-    rmSync(temporaryRoot, { recursive: true, force: true });
-  }
-}
-
-export function rustParserAssets(): Map<string, Uint8Array> {
-  const grammar = resolve(root, "packages/rust-analyzer/vendor");
-  const runtime = dirname(Bun.resolveSync("web-tree-sitter/web-tree-sitter.wasm", resolve(root, "packages/rust-analyzer")));
-  return new Map([
-    ["rust-parser/web-tree-sitter.wasm", readFileSync(resolve(runtime, "web-tree-sitter.wasm"))],
-    ["rust-parser/tree-sitter-rust.wasm", readFileSync(resolve(grammar, "tree-sitter-rust.wasm"))],
-    ["rust-parser/LICENSE-web-tree-sitter", readFileSync(resolve(runtime, "LICENSE"))],
-    ["rust-parser/LICENSE-tree-sitter-rust", readFileSync(resolve(grammar, "LICENSE"))],
-  ]);
-}
-
-export function writePortableTypeScriptLibs(dist: string): void {
-  const typescriptLibOutput = resolve(dist, "typescript-lib");
-  rmSync(typescriptLibOutput, { recursive: true, force: true });
-  mkdirSync(typescriptLibOutput, { recursive: true });
-  for (const lib of typescriptLibs) {
-    copyFileSync(resolve(typescriptLibSource, lib), resolve(typescriptLibOutput, lib));
-  }
 }
 
 function filesEqual(left: string, right: string): boolean {

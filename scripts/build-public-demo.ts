@@ -189,6 +189,15 @@ function pathTail(value: string): string {
   return value.replaceAll("\\", "/").split("/").at(-1)!;
 }
 
+function relativeToEntryDir(entryPath: string, targetPath: string): string {
+  const normalizedEntry = entryPath.replaceAll("\\", "/");
+  const slash = normalizedEntry.lastIndexOf("/");
+  if (slash < 0) return pathTail(targetPath);
+  const prefix = normalizedEntry.slice(0, slash + 1);
+  const normalizedTarget = targetPath.replaceAll("\\", "/");
+  return normalizedTarget.startsWith(prefix) ? normalizedTarget.slice(prefix.length) : pathTail(targetPath);
+}
+
 interface ValidatedFileIdentity {
   path: string;
   present: boolean;
@@ -233,7 +242,7 @@ function validateCliIdentity(value: unknown, status: DemoStatus): { runtimeDiges
       throw new Error("demo CLI entry is not bound to its runtime file set");
     }
     if (worker?.present) {
-      const workerFile = runtimeFiles.find(item => item.path === pathTail(worker.path));
+      const workerFile = runtimeFiles.find(item => item.path === relativeToEntryDir(cliPath, worker.path));
       if (workerFile === undefined || workerFile.sizeBytes !== worker.sizeBytes || workerFile.sha256 !== worker.sha256) {
         throw new Error("demo index worker is not bound to its runtime file set");
       }
@@ -251,7 +260,7 @@ function validateDemoCommands(value: unknown, status: DemoStatus, cliPath: strin
     throw new Error("completed demo requires all four command observations");
   }
   if (value.length > DEMO_COMMAND_LABELS.length) throw new Error("demo.commands contains an unexpected command");
-  let bunExecutable: string | undefined;
+    let launcherExecutable: string | undefined;
   let fixtureRoot: string | undefined;
   value.forEach((raw, index) => {
     const name = `demo.commands[${index}]`;
@@ -262,8 +271,8 @@ function validateDemoCommands(value: unknown, status: DemoStatus, cliPath: strin
       throw new Error(`${name}.argv must contain non-empty strings`);
     }
     const argv = item["argv"] as string[];
-    bunExecutable ??= argv[0];
-    if (argv[0] !== bunExecutable || argv[1] !== cliPath) throw new Error("demo commands must use the same Bun executable and packaged CLI entry");
+    launcherExecutable ??= argv[0];
+    if (argv[0] !== launcherExecutable || argv[1] !== cliPath) throw new Error("demo commands must use the same launcher executable and packaged CLI entry");
     if (label === "version") {
       if (JSON.stringify(argv.slice(2)) !== JSON.stringify(["--version"])) throw new Error("demo version argv is invalid");
     } else {

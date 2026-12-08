@@ -33,8 +33,6 @@ function wiringProblems(text: string): string[] {
   const gates = jobs.gates ?? {};
   const native = jobs["rust-gates"] ?? {};
   const required = jobs["semctx-required"] ?? {};
-  const preview = jobs["native-preview-smoke"] ?? {};
-  const previewSelected = "github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')";
   const normalized = (run: string | undefined): string[] => (run ?? "").split("\n")
     .map(line => line.trim()).filter(line => line !== "" && !line.startsWith("#"));
   const enforceStep = (job: Job, name: string, expected: string[], firstLineOnly = false): void => {
@@ -74,24 +72,16 @@ function wiringProblems(text: string): string[] {
   if (!commands(gates).includes("ci-run --root")) problems.push("Rust executor is missing");
   if (gates.needs !== "plan" || native.needs !== "plan") problems.push("producers must consume the plan");
   const dependencies = Array.isArray(required.needs) ? [...required.needs].sort() : [];
-  if (JSON.stringify(dependencies) !== JSON.stringify(["gates", "native-preview-smoke", "plan", "rust-gates"])) problems.push("required producers are incomplete");
+  if (JSON.stringify(dependencies) !== JSON.stringify(["gates", "plan", "rust-gates"])) problems.push("required producers are incomplete");
   if (required.if !== "always()") problems.push("aggregate must run after failures");
   for (const field of ["PLAN_RESULT", "GATES_RESULT", "RUST_RESULT"]) {
     if (!commands(required).includes(`test "$${field}" = "success"`)) problems.push(`missing strict ${field}`);
   }
-  if (preview.if !== previewSelected || preview.needs !== "plan") problems.push("preview selection has changed");
-  if (JSON.stringify([...(preview.strategy?.matrix?.os ?? [])].sort()) !== JSON.stringify(["macos-15", "ubuntu-latest", "windows-latest"])) problems.push("preview OS coverage is incomplete");
   enforceStep(required, "Require all producers to succeed", [
     'test "$PLAN_RESULT" = "success"',
     'test "$GATES_RESULT" = "success"',
     'test "$RUST_RESULT" = "success"',
-    'test "$PREVIEW_RESULT" = "$EXPECTED_PREVIEW_RESULT"',
   ]);
-  const admission = required.steps?.find(step => step.name === "Require all producers to succeed");
-  if (admission?.env?.PREVIEW_RESULT !== "${{ needs.native-preview-smoke.result }}"
-    || admission?.env?.EXPECTED_PREVIEW_RESULT !== `\${{ ${previewSelected} && 'success' || 'skipped' }}`) {
-    problems.push("preview admission must require success when selected and exactly skipped otherwise");
-  }
   if (!commands(required).includes("aggregate --root")) problems.push("receipt aggregation is missing");
   if (!commands(required).includes("semctx-qualification verify --reports")) problems.push("qualification admission is missing");
   if (JSON.stringify([...(native.strategy?.matrix?.os ?? [])].sort()) !== JSON.stringify(["macos-15", "ubuntu-latest", "windows-latest"])) problems.push("native OS coverage is incomplete");
@@ -120,7 +110,7 @@ function wiringProblems(text: string): string[] {
   if (nativeCommands.includes("--no-run")) problems.push("compilation is not test execution");
   if (!nativeCommands.includes("--cli") || !nativeCommands.includes("--mcp") || !nativeCommands.includes("--runtime native") || !nativeCommands.includes("--plan") || !nativeCommands.includes("--os")) problems.push("artifact qualification inputs are incomplete");
   if (!commands(required).includes("--runtime native") || !commands(required).includes("--native-artifacts")) problems.push("native artifact verification inputs are incomplete");
-  for (const [name, job] of Object.entries({ gates, native, preview, required })) {
+  for (const [name, job] of Object.entries({ gates, native, required })) {
     if (job["continue-on-error"] || job.steps?.some(step => step["continue-on-error"])) problems.push(`${name} may ignore failure`);
   }
   const gateUpload = gates.steps?.find(step => step.uses?.startsWith("actions/upload-artifact@") && String(step.with?.name).startsWith("rust-gate-receipt-"));
@@ -175,12 +165,13 @@ describe("Rust gate invocation and admission", () => {
 
   test("rejects omissions and compile-only substitutions in the real workflow", () => {
     const replacements: [string, string][] = [
-      ["needs: [plan, gates, rust-gates, native-preview-smoke]", "needs: [plan, gates, native-preview-smoke]"],
-      ["needs: [plan, gates, rust-gates, native-preview-smoke]", "needs: [plan, gates, rust-gates]"],
+      ["needs: [plan, gates, rust-gates]", "needs: [plan, gates]"],
+      ["needs: [plan, gates, rust-gates]", "needs: [plan, rust-gates]"],
       ["aggregate --root", "aggregate-disabled --root"],
       ["semctx-qualification verify --reports", "semctx-qualification report-only --reports"],
       ["--runtime native --native-artifacts", "--runtime native"],
       ['test "$RUST_RESULT" = "success"', "true"],
+      ["- name: Require all producers to succeed\n", "- name: Require all producers to succeed\n        if: false\n"],
       ["name: semctx-required\n    if: always()", "name: semctx-required\n    if: success()"],
       ["cargo test --manifest-path tools/gates/Cargo.toml --locked", "cargo test --manifest-path tools/gates/Cargo.toml --locked --no-run"],
       ["[ubuntu-latest, windows-latest, macos-15]", "[ubuntu-latest, windows-latest]"],
@@ -190,21 +181,6 @@ describe("Rust gate invocation and admission", () => {
     for (const [before, after] of replacements) {
       expect(source.includes(before), `mutant requires an actual enforcement target: ${before}`).toBe(true);
       expect(wiringProblems(source.replace(before, after)).length, before).toBeGreaterThan(0);
-    }
-  });
-
-  test("rejects mutants that weaken labeled preview selection or admit the wrong result", () => {
-    const replacements = [
-      ["    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'native-preview-smoke')", "    if: github.event_name == 'pull_request'"],
-      ["&& 'success' || 'skipped'", "&& 'skipped' || 'success'"],
-      ["&& 'success' || 'skipped'", "&& 'success' || 'success'"],
-      ["- name: Require all producers to succeed\n", "- name: Require all producers to succeed\n        if: false\n"],
-      ["needs.native-preview-smoke.result", "needs.rust-gates.result"],
-      ['test "$PREVIEW_RESULT" = "$EXPECTED_PREVIEW_RESULT"', 'test "$PREVIEW_RESULT" != "failure"'],
-    ] as const;
-    for (const [before, after] of replacements) {
-      expect(source.includes(before), before).toBe(true);
-      expect(wiringProblems(source.replace(before, after)), before).not.toEqual([]);
     }
   });
 

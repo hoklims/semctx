@@ -36,9 +36,24 @@ pub(super) fn outcome_with_binding(
                 | "changeId"
                 | "explicitDiscoveries"
                 | "rollbackDescription"
+                | "semanticExpectations"
                 | "repositoryEditExpectations"
+                | "testReferences"
+                | "acceptanceEvidenceIds"
+                | "proofObligationIds"
         )
     }) {
+        return None;
+    }
+    let empty_optional_list = |key: &str| {
+        command
+            .get(key)
+            .is_none_or(|value| value.as_array().is_some_and(Vec::is_empty))
+    };
+    if !empty_optional_list("testReferences")
+        || !empty_optional_list("acceptanceEvidenceIds")
+        || !empty_optional_list("proofObligationIds")
+    {
         return None;
     }
     let edits = command
@@ -49,28 +64,64 @@ pub(super) fn outcome_with_binding(
         None => &[],
         _ => return None,
     };
+    let raw_expectations = command.get("semanticExpectations").map(Value::as_array);
+    let raw_expectations = match raw_expectations {
+        Some(Some(items)) => items.as_slice(),
+        None => &[],
+        _ => return None,
+    };
     let mut bind = command.as_object()?.clone();
-    bind.shift_remove("rollbackDescription");
-    bind.shift_remove("repositoryEditExpectations");
+    for field in [
+        "rollbackDescription",
+        "semanticExpectations",
+        "repositoryEditExpectations",
+        "testReferences",
+        "acceptanceEvidenceIds",
+        "proofObligationIds",
+    ] {
+        bind.shift_remove(field);
+    }
     let prepared = match bind_scope(&Value::Object(bind))? {
         super::bind_scope::BindingOutcome::Report(report) => report,
         super::bind_scope::BindingOutcome::UnknownCoordinate => {
             return Some(PlanningOutcome::UnknownCoordinate);
         }
     };
-    let [edit] = edits else {
-        return edits
-            .is_empty()
-            .then_some(PlanningOutcome::MissingRequiredEdit);
-    };
     let envelope = &prepared["envelope"];
     let baseline = &prepared["baseline"];
+    let profile = envelope["profile"].as_str()?;
+    let concrete_required = super::super::super::control_profile::concrete_edit_required(profile)?;
+    let [edit] = edits else {
+        if edits.is_empty() && concrete_required {
+            return Some(PlanningOutcome::MissingRequiredEdit);
+        }
+        return None;
+    };
     let binding = &envelope["resolvedBindings"][0];
+    let mut expectations = if raw_expectations.is_empty() && profile != "local_patch" {
+        vec![super::super::super::control_profile::default_expectation(
+            envelope, profile,
+        )?]
+    } else {
+        raw_expectations.to_vec()
+    };
+    expectations.sort_by(|left, right| {
+        super::super::super::control_profile::compare_utf16(
+            left["expectationId"].as_str().unwrap_or_default(),
+            right["expectationId"].as_str().unwrap_or_default(),
+        )
+    });
+    for expectation in &expectations {
+        if expectation["schemaVersion"].as_f64() != Some(1.0)
+            || expectation["acceptanceEvidenceIds"] != json!([])
+        {
+            return None;
+        }
+    }
     if edit.as_object()?.len() != 8
         || edit["schemaVersion"].as_f64() != Some(1.0)
         || edit["kind"] != "modify"
         || !edit["required"].is_boolean()
-        || edit["expectedLiftedExpectationIds"] != json!([])
         || edit["acceptanceEvidenceIds"] != json!([])
     {
         return None;
@@ -84,16 +135,29 @@ pub(super) fn outcome_with_binding(
             edit_id.to_owned(),
         ));
     }
-    if edit["required"] == false {
+    if edit["required"] == false && concrete_required {
         return Some(PlanningOutcome::MissingRequiredEdit);
     }
-    let steps = local_patch_steps(edit_id);
+    let lifted = edit["expectedLiftedExpectationIds"]
+        .as_array()?
+        .iter()
+        .map(|item| item.as_str().map(ToOwned::to_owned))
+        .collect::<Option<Vec<_>>>()?;
+    let mut normalized_edit = edit.clone();
+    normalized_edit["expectedLiftedExpectationIds"] =
+        json!(super::super::super::control_profile::sorted_unique(lifted));
+    let edits_vec = vec![normalized_edit];
+    let steps = super::super::super::control_profile::template_refinement_steps(
+        profile,
+        &expectations,
+        &edits_vec,
+    )?;
     let mut change_set = json!({
         "schemaVersion":1,"kind":"semantic_change_set","executionAuthority":"none",
         "envelopeId":envelope["envelopeId"],"envelopeHash":envelope["envelopeHash"],
-        "planningCommit":envelope["planningCommit"],"profile":"local_patch",
+        "planningCommit":envelope["planningCommit"],"profile":profile,
         "declaredReconciliationScope":envelope["declaredReconciliationScope"],
-        "refinementSteps":steps,"semanticExpectations":[],"repositoryEditExpectations":[edit],
+        "refinementSteps":steps,"semanticExpectations":expectations,"repositoryEditExpectations":edits_vec,
         "rollbackDescription":rollback,"testReferences":[],"acceptanceEvidenceIds":[],"proofObligationIds":[],
     });
     let change_set_id = short_id("change-set", &change_set)?;
@@ -113,19 +177,6 @@ pub(super) fn outcome_with_binding(
     });
     bundle["bundleHash"] = json!(domain_hash("SEMCTX_PLANNING_BUNDLE_V1\0", &bundle)?);
     Some(PlanningOutcome::Bundle(bundle))
-}
-
-pub(crate) fn local_patch_steps(edit_id: &str) -> Vec<Value> {
-    ["localize", "bind_repository", "verify"]
-        .into_iter()
-        .enumerate()
-        .map(|(index, phase)| {
-            json!({"schemaVersion":1,"stepId":format!("refinement:local_patch:0{}:{phase}",index+1),
-                "order":index,"fromExpectationIds":[],"toExpectationIds":[],
-                "repositoryEditIds":if phase == "bind_repository" {vec![edit_id]} else {vec![]},
-                "completionEvidenceRequirementIds":[]})
-        })
-        .collect()
 }
 
 fn domain_hash(domain: &str, value: &Value) -> Option<String> {

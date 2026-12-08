@@ -6,6 +6,17 @@ use std::ffi::OsString;
 use std::path::Path;
 
 pub(crate) fn run(args: &[OsString]) -> Option<i32> {
+    #[cfg(all(
+        feature = "handoff-explain-preview",
+        any(unix, all(windows, feature = "windows-handoff-explain-preview"))
+    ))]
+    if let Some(code) = run_handoff_explain(args) {
+        return Some(code);
+    }
+    #[cfg(all(feature = "handoff-explain-preview", feature = "resume-v2-preview"))]
+    if let Some(code) = run_resume_handoff(args) {
+        return Some(code);
+    }
     let utf8 = args
         .iter()
         .map(|arg| arg.to_str())
@@ -68,6 +79,111 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     };
     println!("{output}");
     Some(0)
+}
+
+#[cfg(all(feature = "handoff-explain-preview", feature = "resume-v2-preview"))]
+fn run_resume_handoff(args: &[OsString]) -> Option<i32> {
+    let utf8 = args
+        .iter()
+        .map(|arg| arg.to_str())
+        .collect::<Option<Vec<_>>>()?;
+    let args = parse_args(&utf8);
+    let ["control", "resume-handoff", rest @ ..] = args.positionals() else {
+        return None;
+    };
+    if !args.duplicate_flags().is_empty()
+        || args
+            .flags()
+            .iter()
+            .any(|(name, _)| !matches!(*name, "root" | "json"))
+    {
+        return None;
+    }
+    let [hash] = rest else {
+        return Some(refuse(
+            "usage: semctx control resume-handoff <capsule-hash>",
+            None,
+        ));
+    };
+    let request = json!({
+        "schemaVersion": 2,
+        "capsuleHash": hash,
+    });
+    let wrapped = json!({
+        "repositoryRoot": "root",
+        "request": request,
+    });
+    if !crate::semantic_slice::resume_v2::valid_arguments(&wrapped) {
+        return Some(refuse(
+            "capsuleHash must be a sha256 digest",
+            Some(&json!({"capsuleHash": hash})),
+        ));
+    }
+    let root = match args.flag_string("root") {
+        Some(root) if !root.is_empty() && !root.starts_with('-') => Path::new(root),
+        None => Path::new("."),
+        _ => return None,
+    };
+    if !readiness::ordinary_path(root) {
+        return None;
+    }
+    let report = crate::semantic_slice::resume_v2::report(root, &request)?;
+    println!("{}", canonical_json(&report).ok()?);
+    Some(if report["status"] == "REFUSED" { 3 } else { 0 })
+}
+
+#[cfg(all(
+    feature = "handoff-explain-preview",
+    any(unix, all(windows, feature = "windows-handoff-explain-preview"))
+))]
+fn run_handoff_explain(args: &[OsString]) -> Option<i32> {
+    let utf8 = args
+        .iter()
+        .map(|arg| arg.to_str())
+        .collect::<Option<Vec<_>>>()?;
+    let args = parse_args(&utf8);
+    let ["control", "handoff", "explain"] = args.positionals() else {
+        return None;
+    };
+    if !args.duplicate_flags().is_empty()
+        || args
+            .flags()
+            .iter()
+            .any(|(name, _)| !matches!(*name, "hash" | "root" | "json"))
+    {
+        return None;
+    }
+    let Some(hash) = args.flag_string("hash").filter(|hash| !hash.is_empty()) else {
+        return Some(refuse(
+            "usage: semctx control handoff explain --hash <sha256>",
+            None,
+        ));
+    };
+    let request = json!({
+        "schemaVersion": 1,
+        "capsuleHash": hash,
+    });
+    let wrapped = json!({
+        "repositoryRoot": "root",
+        "request": request,
+    });
+    if !crate::semantic_slice::handoff_explain::valid_arguments(&wrapped) {
+        return Some(refuse(
+            "capsuleHash must be a sha256 digest",
+            Some(&json!({"capsuleHash": hash})),
+        ));
+    }
+    let root = match args.flag_string("root") {
+        Some(root) if !root.is_empty() && !root.starts_with('-') => Path::new(root),
+        None => Path::new("."),
+        _ => return None,
+    };
+    if !readiness::ordinary_path(root) {
+        return None;
+    }
+    let report = crate::semantic_slice::handoff_explain::report(root, &request)?;
+    println!("{}", canonical_json(&report).ok()?);
+    Some(if report["status"] == "REFUSED" { 2 } else { 0 })
 }
 
 pub(crate) fn bounded(

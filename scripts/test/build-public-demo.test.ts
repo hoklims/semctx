@@ -259,8 +259,8 @@ describe("public evidence projection", () => {
     expect(() => buildPublicEvidence({ phase: "candidate", demo: missingCommands })).toThrow("commands must be an array");
 
     const malformedCommand = demoManifest();
-    ((malformedCommand["commands"] as Record<string, unknown>[])[2]!)["argv"] = ["other-bun", "other-cli", "index"];
-    expect(() => buildPublicEvidence({ phase: "candidate", demo: malformedCommand })).toThrow("same Bun executable and packaged CLI entry");
+    ((malformedCommand["commands"] as Record<string, unknown>[])[2]!)["argv"] = ["other-node", "other-cli", "index"];
+    expect(() => buildPublicEvidence({ phase: "candidate", demo: malformedCommand })).toThrow("same launcher executable and packaged CLI entry");
 
     const failedCommand = demoManifest();
     ((failedCommand["commands"] as Record<string, unknown>[])[3]!)["code"] = 3;

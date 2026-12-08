@@ -47,7 +47,7 @@ function unassignedFindingSection(outcome: DemoOutcome): string {
 function recipeSection(): string {
   return `## Prerequisites
 
-- \`bun\` on \`PATH\` (the packaged CLI runs as \`bun <dist/index.js> <args>\`).
+- \`node\` on \`PATH\` when running \`dist/index.js\` (\`node <dist/index.js> <args>\`), plus \`bun\` to run this repository script.
 - \`git\` on \`PATH\` (the fixture repository is real, disposable, and built with real Git commands).
 
 ## Recipes

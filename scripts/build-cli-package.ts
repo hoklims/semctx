@@ -24,16 +24,22 @@ const LAUNCHER = [
   "",
 ].join("\n");
 
-const root = resolve(import.meta.dir, "..");
-const dist = resolve(root, "apps/cli/dist");
+export async function buildCliPackage(repoRoot: string, outDir: string): Promise<string> {
+  const dist = resolve(outDir);
+  rmSync(dist, { recursive: true, force: true });
+  mkdirSync(dist, { recursive: true });
+  await buildNativeProduct(repoRoot, dist);
+  const entrypoint = resolve(dist, "index.js");
+  writeFileSync(entrypoint, LAUNCHER);
+  if (process.platform !== "win32") {
+    chmodSync(entrypoint, 0o755);
+  }
+  return entrypoint;
+}
 
-rmSync(dist, { recursive: true, force: true });
-mkdirSync(dist, { recursive: true });
-await buildNativeProduct(root, dist);
-const entrypoint = resolve(dist, "index.js");
-writeFileSync(entrypoint, LAUNCHER);
-if (process.platform !== "win32") {
-  chmodSync(entrypoint, 0o755);
+if (import.meta.main) {
+  const root = resolve(import.meta.dir, "..");
+  await buildCliPackage(root, resolve(root, "apps/cli/dist"));
 }
 
 if (process.env["npm_lifecycle_event"] !== "prepack") {

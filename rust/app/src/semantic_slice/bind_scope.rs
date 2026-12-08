@@ -43,7 +43,7 @@ pub(super) fn report_with_inputs(
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
         })
-        || coordinate.strip_prefix("repo:mig:") != Some(path)
+        || !coordinate.starts_with("repo:")
     {
         return None;
     }
@@ -52,18 +52,33 @@ pub(super) fn report_with_inputs(
         .as_str()
         .filter(|value| crate::index_read::canonical_recorded_time(value))?;
     let change = &observed["change"];
-    if change["id"] != change_id
-        || frame["mode"] != "bugfix"
-        || ["capabilities", "riskSurfaces", "nonGoals"]
+    let mode = frame["mode"].as_str()?;
+    let read_signals = |key: &str| -> Option<Vec<String>> {
+        let items = frame[key]
+            .as_array()?
             .iter()
-            .any(|key| frame[*key] != json!([]))
-    {
+            .map(|item| item.as_str().map(ToOwned::to_owned))
+            .collect::<Option<Vec<_>>>()?;
+        Some(super::super::super::control_profile::sorted_unique(items))
+    };
+    let capability_signals = read_signals("capabilities")?;
+    let risk_signals = read_signals("riskSurfaces")?;
+    let non_goals = read_signals("nonGoals")?;
+    if change["id"] != change_id {
         return None;
     }
+    let (profile, risk, required_altitude, compatibility_notes) =
+        super::super::super::control_profile::select_profile(
+            mode,
+            &risk_signals,
+            None,
+            None,
+            false,
+        )?;
     let Some(node) = observed["graph"]["nodes"]
         .as_array()?
         .iter()
-        .find(|node| node["id"] == coordinate)
+        .find(|node| node["id"] == coordinate && node["plane"] == "repo")
     else {
         return Some(BindingOutcome::UnknownCoordinate);
     };
@@ -81,9 +96,16 @@ pub(super) fn report_with_inputs(
     let head = &baseline["planningCommit"];
     let graph_seal = &observed["coordinateGraphSeal"];
     let index_seal = &observed["indexSeal"];
-    let snapshot = json!({"schemaVersion":1,"taskFrameId":task_id,
+    let snapshot = json!({
+        "schemaVersion":1,
+        "taskFrameId":task_id,
         "rawTaskDigest":hash(frame["rawTask"].as_str()?.as_bytes()),
-        "mode":"bugfix","createdAt":created_at,"capabilitySignals":[],"riskSignals":[],"descriptiveNonGoals":[]});
+        "mode":mode,
+        "createdAt":created_at,
+        "capabilitySignals":capability_signals,
+        "riskSignals":risk_signals,
+        "descriptiveNonGoals":non_goals,
+    });
     let snapshot_hash = domain_hash("SEMCTX_TASK_FRAME_SNAPSHOT_V1\0", &snapshot)?;
     let binding_id = short_id(
         "binding",
@@ -98,17 +120,21 @@ pub(super) fn report_with_inputs(
             "taskFrameId":task_id,"changeId":change_id,"planningCommit":head,"graphSeal":graph_seal,"indexSeal":index_seal,
         }),
     )?;
+    let expected_delta = match change["statement"].as_str() {
+        Some(text) if !text.is_empty() => vec![json!(text)],
+        _ => Vec::new(),
+    };
     let mut envelope = json!({
         "schemaVersion":1,"kind":"task_envelope","executionAuthority":"none",
         "envelopeId":envelope_id,"planningCommit":head,"taskFrameSnapshot":snapshot,"taskFrameHash":snapshot_hash,
         "changeId":change_id,"changeContractHash":hash(format!("SEMCTX_CHANGE_CONTRACT_V1\0{}",canonical_json(change).ok()?).as_bytes()),
         "coordinateGraphSeal":graph_seal,"indexSeal":index_seal,"baselineFreshnessSeal":baseline["freshnessSealHash"],
-        "profile":"local_patch","risk":"R1","requiredAltitude":1,"candidateAnchors":[],
+        "profile":profile,"risk":risk,"requiredAltitude":required_altitude,"candidateAnchors":[],
         "resolvedBindings":[{"schemaVersion":1,"bindingId":binding_id,"coordinateId":coordinate,"repositoryPath":path,
             "provenance":"explicit_discovery","evidenceId":evidence,"planningCommit":head,"graphSeal":graph_seal,"scope":scope}],
-        "parentIntentIds":[],"preservedInvariantIds":[],"nonGoals":[],"expectedBehaviorDelta":[change["statement"]],
+        "parentIntentIds":[],"preservedInvariantIds":[],"nonGoals":non_goals,"expectedBehaviorDelta":expected_delta,
         "declaredReconciliationScope":{"kind":"file","bindingId":binding_id,"path":path},
-        "proofObligationIds":[],"compatibilityNotes":["profile_floor:altitude:local_patch","profile_floor:mode:local_patch","profile_floor:risk:local_patch"],
+        "proofObligationIds":[],"compatibilityNotes":compatibility_notes,
     });
     let envelope_hash = domain_hash("SEMCTX_TASK_ENVELOPE_V1\0", &envelope)?;
     envelope["envelopeHash"] = json!(envelope_hash);

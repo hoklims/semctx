@@ -41,7 +41,7 @@ pub(crate) fn open_agent(
         text,
         contract,
     } = agent::prepare(arguments).ok_or(PreflightError::Unsupported)?;
-    publish_first_if(root, &filename, &text, Some(root), publish)?;
+    publish_first_mode(root, &filename, &text, Some(root), true, publish)?;
     Ok(contract)
 }
 
@@ -72,14 +72,17 @@ fn publish_first(
     source: &str,
     explicit_root: Option<&Path>,
 ) -> Result<(), PreflightError> {
-    publish_first_if(root, name, source, explicit_root, |publish| publish())
+    publish_first_mode(root, name, source, explicit_root, false, |publish| {
+        publish()
+    })
 }
 
-fn publish_first_if(
+fn publish_first_mode(
     root: &Path,
     name: &str,
     source: &str,
     explicit_root: Option<&Path>,
+    require_committed_empty: bool,
     before_first: impl FnOnce(&mut dyn FnMut() -> io::Result<()>) -> io::Result<()>,
 ) -> Result<(), PreflightError> {
     use semctx_index_write::FirstIndexWorkspace;
@@ -142,28 +145,34 @@ fn publish_first_if(
         {
             return Err(unsupported_at("config-or-gitignore-policy", ()));
         }
-        semctx_index_publication::observe_empty_model(root)
-            .map_err(|error| unsupported_at("empty-model", error))
+        if require_committed_empty {
+            semctx_index_publication::observe_empty_model(root)
+                .map_err(|error| unsupported_at("empty-model", error))
+        } else {
+            check_windows_semantic_entries(&root.join(".semctx/semantic"))
+        }
     };
     let git = |args: &[&str]| {
         semctx_git_observation::git_object_output(root, args, 4096)
             .map_err(|error| unsupported_at(args[0], error))
     };
-    let tracked = git(&[
-        "ls-files",
-        "--error-unmatch",
-        "--",
-        ".gitignore",
-        ".semctx/config.json",
-    ])?;
-    if !tracked.status.success() || !tracked.stderr.is_empty() {
-        return Err(unsupported_at(
+    if require_committed_empty {
+        let tracked = git(&[
             "ls-files",
-            (
-                tracked.status.code(),
-                String::from_utf8_lossy(&tracked.stderr),
-            ),
-        ));
+            "--error-unmatch",
+            "--",
+            ".gitignore",
+            ".semctx/config.json",
+        ])?;
+        if !tracked.status.success() || !tracked.stderr.is_empty() {
+            return Err(unsupported_at(
+                "ls-files",
+                (
+                    tracked.status.code(),
+                    String::from_utf8_lossy(&tracked.stderr),
+                ),
+            ));
+        }
     }
     let declaration = format!(".semctx/semantic/changes/{name}");
     for (relative, expected) in [
@@ -185,14 +194,16 @@ fn publish_first_if(
             ));
         }
     }
-    let first = semctx_verification_state_native::capture_clean_git_state(root)
-        .map_err(|error| unsupported_at("clean-git", error))?;
-    preflight()?;
-    if semctx_verification_state_native::capture_clean_git_state(root)
-        .map_err(|error| unsupported_at("clean-git", error))?
-        != first
-    {
-        return Err(unsupported_at("clean-git-changed", ()));
+    if require_committed_empty {
+        let first = semctx_verification_state_native::capture_clean_git_state(root)
+            .map_err(|error| unsupported_at("clean-git", error))?;
+        preflight()?;
+        if semctx_verification_state_native::capture_clean_git_state(root)
+            .map_err(|error| unsupported_at("clean-git", error))?
+            != first
+        {
+            return Err(unsupported_at("clean-git-changed", ()));
+        }
     }
     preflight()?;
 
@@ -272,6 +283,31 @@ fn publication_error(error: OutputError) -> PreflightError {
             path.display()
         ))),
     }
+}
+
+fn check_windows_semantic_entries(directory: &Path) -> Result<(), PreflightError> {
+    let entries = fs::read_dir(directory).map_err(|error| unsupported_at("semantic-dir", error))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| unsupported_at("semantic-entry", error))?;
+        let path = entry.path();
+        let metadata =
+            fs::symlink_metadata(&path).map_err(|error| unsupported_at("semantic-meta", error))?;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(PreflightError::Named {
+                message: "semantic model symlinks are unsupported".to_owned(),
+                details: json!({ "path": path }),
+            });
+        }
+        if metadata.is_dir() {
+            check_windows_semantic_entries(&path)?;
+        } else if !metadata.is_file() {
+            return Err(PreflightError::Named {
+                message: "semantic model entry must be a file".to_owned(),
+                details: json!({ "path": path, "expected": "file" }),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn check_entry(path: &Path, expected: &str, gitignore: bool) -> Result<(), PreflightError> {

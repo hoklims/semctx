@@ -67,9 +67,9 @@ pub fn verify_single_plain_migration_rows(
     if expected["claims"] != json!([])
         || expected_edges.len() != 1
         || expected_evidence.len() != 1
-        || !migration["metadata"]["tables"]
+        || migration["metadata"]["tables"]
             .as_str()
-            .is_some_and(|tables| !tables.is_empty())
+            .is_none_or(str::is_empty)
     {
         return Err("unsupported authored or empty SQL migration".into());
     }

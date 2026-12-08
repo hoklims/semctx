@@ -45,13 +45,10 @@ fn narrow(bundle: &Value) -> bool {
     let binding = &envelope["resolvedBindings"][0];
     let edit = &change_set["repositoryEditExpectations"][0];
     let commit = &bundle["planningCommit"];
-    let notes = json!([
-        "profile_floor:altitude:local_patch",
-        "profile_floor:mode:local_patch",
-        "profile_floor:risk:local_patch"
-    ]);
     let address = &binding["coordinateId"];
     let path = &scope["path"];
+    let profile = envelope["profile"].as_str();
+    let expectations = change_set["semanticExpectations"].as_array();
     count(bundle, 9)
         && count(baseline, 11)
         && version(baseline)
@@ -74,9 +71,10 @@ fn narrow(bundle: &Value) -> bool {
         && envelope["executionAuthority"] == "none"
         && envelope["planningCommit"] == *commit
         && envelope["baselineFreshnessSeal"] == baseline["freshnessSealHash"]
-        && envelope["risk"] == "R1"
-        && envelope["requiredAltitude"].as_f64() == Some(1.0)
-        && envelope["compatibilityNotes"] == notes
+        && matches!(envelope["risk"].as_str(), Some("R0" | "R1" | "R2" | "R3"))
+        && envelope["requiredAltitude"]
+            .as_f64()
+            .is_some_and(|altitude| (0.0..=6.0).contains(&altitude) && altitude.fract() == 0.0)
         && ["envelopeId", "changeId"]
             .iter()
             .all(|key| nonempty(&envelope[*key]))
@@ -98,21 +96,17 @@ fn narrow(bundle: &Value) -> bool {
                 "proofObligationIds",
             ],
         )
-        && envelope["expectedBehaviorDelta"]
-            .as_array()
-            .is_some_and(|items| items.len() == 1 && nonempty(&items[0]))
         && count(frame, 8)
         && version(frame)
-        && frame["mode"] == "bugfix"
+        && matches!(
+            frame["mode"].as_str(),
+            Some("bugfix" | "feature" | "refactor" | "performance" | "migration" | "security")
+        )
         && nonempty(&frame["taskFrameId"])
         && sha256(&frame["rawTaskDigest"])
         && frame["createdAt"]
             .as_str()
             .is_some_and(crate::index_read::canonical_recorded_time)
-        && empty_fields(
-            frame,
-            &["capabilitySignals", "descriptiveNonGoals", "riskSignals"],
-        )
         && count(scope, 3)
         && canonical_path(path)
         && nonempty(&scope["bindingId"])
@@ -131,7 +125,10 @@ fn narrow(bundle: &Value) -> bool {
         && change_set["kind"] == "semantic_change_set"
         && change_set["executionAuthority"] == "none"
         && change_set["planningCommit"] == *commit
-        && change_set["profile"] == "local_patch"
+        && matches!(
+            profile,
+            Some("local_patch" | "refactor" | "feature" | "redesign")
+        )
         && change_set["envelopeId"] == envelope["envelopeId"]
         && change_set["envelopeHash"] == envelope["envelopeHash"]
         && change_set["declaredReconciliationScope"] == *scope
@@ -142,10 +139,14 @@ fn narrow(bundle: &Value) -> bool {
             &[
                 "acceptanceEvidenceIds",
                 "proofObligationIds",
-                "semanticExpectations",
                 "testReferences",
             ],
         )
+        && expectations.is_some_and(|items| {
+            items
+                .iter()
+                .all(|item| item["acceptanceEvidenceIds"] == json!([]))
+        })
         && count(edit, 8)
         && version(edit)
         && nonempty(&edit["editId"])
@@ -153,20 +154,22 @@ fn narrow(bundle: &Value) -> bool {
         && edit["required"] == true
         && edit["coordinateIds"] == json!([address])
         && edit["path"] == *path
-        && empty_fields(
+        && empty_fields(edit, &["acceptanceEvidenceIds"])
+        && steps_match(
+            profile.unwrap_or_default(),
+            expectations.map(Vec::as_slice).unwrap_or(&[]),
             edit,
-            &["acceptanceEvidenceIds", "expectedLiftedExpectationIds"],
+            &change_set["refinementSteps"],
         )
-        && steps_match(&change_set["refinementSteps"], &edit["editId"])
 }
 
-fn steps_match(value: &Value, edit_id: &Value) -> bool {
-    edit_id.as_str().is_some_and(|id| {
-        value.as_array()
-            == Some(
-                &crate::semantic_slice::verify::reconciliation::plan_change::local_patch_steps(id),
-            )
-    })
+fn steps_match(profile: &str, expectations: &[Value], edit: &Value, value: &Value) -> bool {
+    crate::semantic_slice::control_profile::template_refinement_steps(
+        profile,
+        expectations,
+        std::slice::from_ref(edit),
+    )
+    .is_some_and(|expected| value.as_array() == Some(&expected))
 }
 
 fn count(value: &Value, count: usize) -> bool {

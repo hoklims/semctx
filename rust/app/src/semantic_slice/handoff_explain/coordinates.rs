@@ -16,14 +16,14 @@ pub fn verify_single_sql_coordinate_bindings(record: &Value) -> Option<()> {
     };
     let coordinate = binding["coordinateId"].as_str()?;
     let path = binding["repositoryPath"].as_str()?;
-    if !path.ends_with(".sql")
+    if path.is_empty()
         || !path.split('/').all(|segment| {
             !matches!(segment, "" | "." | "..")
                 && segment
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
         })
-        || coordinate.strip_prefix("repo:mig:") != Some(path)
+        || !coordinate.starts_with("repo:")
         || !exact_keys(
             binding,
             &[

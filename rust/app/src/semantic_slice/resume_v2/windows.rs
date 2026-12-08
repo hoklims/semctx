@@ -34,7 +34,7 @@ pub(super) fn read_current(
         return None;
     }
     let report = database.read(root, || Ok(observe())).ok()??;
-    if report["status"] != "RESUMED"
+    if !matches!(report["status"].as_str(), Some("RESUMED" | "REFUSED"))
         || config.revalidate(root, workspace, "config.json").is_err()
         || capsule.revalidate(root, stored, &address).is_err()
         || read_bounded(root, workspace, "config.json", 1024 * 1024).ok()?? != config_bytes

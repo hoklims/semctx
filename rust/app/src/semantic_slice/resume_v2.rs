@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
-use semctx_canonical::{canonical_json, digest_canonical};
+use semctx_canonical::canonical_json;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -93,9 +93,8 @@ fn report_inner(root: &Path, request: &Value) -> Option<Value> {
     if actual != requested {
         return Some(refusal("REFUSED", "HANDOFF_HASH_MISMATCH"));
     }
-    if record["capsule"]["repositoryIdentity"]
-        != super::handoff_explain::ordinary_git_identity(root)?
-    {
+    let identity = super::handoff_explain::ordinary_git_identity(root)?;
+    if record["capsule"]["repositoryIdentity"] != identity {
         return Some(refusal("REFUSED", "HANDOFF_REPOSITORY_MISMATCH"));
     }
     let bundle = &record["request"]["planningBundle"];
@@ -106,50 +105,51 @@ fn report_inner(root: &Path, request: &Value) -> Option<Value> {
     }
     let expected_token = match state_token::observe(root) {
         Some(token) => token,
-        #[cfg(windows)]
-        None => return None,
-        #[cfg(unix)]
         None => {
-            let facts =
+            #[cfg(unix)]
+            if let Some(facts) =
                 super::verify::reconciliation::reconcile_dirty_inputs::reconstruct_resume_facts(
                     root,
-                )?;
-            let baseline = &bundle["baseline"];
-            let envelope = &bundle["taskEnvelope"];
-            let [expectation] = bundle["semanticChangeSet"]["semanticExpectations"]
-                .as_array()?
-                .as_slice()
-            else {
-                return None;
-            };
-            let [edit] = bundle["semanticChangeSet"]["repositoryEditExpectations"]
-                .as_array()?
-                .as_slice()
-            else {
-                return None;
-            };
-            let goal_id = format!("semantic:{}", expectation["subjectId"].as_str()?);
-            if facts["planningBaseline"] != *baseline
-                || facts["graphSeal"] != envelope["coordinateGraphSeal"]
-                || facts["indexSeal"] != envelope["indexSeal"]
-                || facts["changeId"] != envelope["changeId"]
-                || facts["changedPath"] != edit["path"]
-                || pointer["currentCoordinateId"] != goal_id
-                || !facts["graph"]["nodes"].as_array()?.iter().any(|node| {
-                    node["id"] == goal_id && node["appliesAtLevel"] == expectation["level"]
-                })
-                || facts["current"]["headCommit"] != stored["observedCommit"]
-                || facts["current"]["workingDiffHash"] == stored["observedWorkingDiffHash"]
-                || read().ok().as_ref() != Some(&record)
-                || super::verify::reconciliation::reconcile_dirty_inputs::reconstruct_resume_facts(
-                    root,
                 )
-                .as_ref()
-                    != Some(&facts)
             {
-                return None;
+                let baseline = &bundle["baseline"];
+                let envelope = &bundle["taskEnvelope"];
+                let [expectation] = bundle["semanticChangeSet"]["semanticExpectations"]
+                    .as_array()?
+                    .as_slice()
+                else {
+                    return None;
+                };
+                let [edit] = bundle["semanticChangeSet"]["repositoryEditExpectations"]
+                    .as_array()?
+                    .as_slice()
+                else {
+                    return None;
+                };
+                let goal_id = format!("semantic:{}", expectation["subjectId"].as_str()?);
+                if facts["planningBaseline"] != *baseline
+                    || facts["graphSeal"] != envelope["coordinateGraphSeal"]
+                    || facts["indexSeal"] != envelope["indexSeal"]
+                    || facts["changeId"] != envelope["changeId"]
+                    || facts["changedPath"] != edit["path"]
+                    || pointer["currentCoordinateId"] != goal_id
+                    || !facts["graph"]["nodes"].as_array()?.iter().any(|node| {
+                        node["id"] == goal_id && node["appliesAtLevel"] == expectation["level"]
+                    })
+                    || facts["current"]["headCommit"] != stored["observedCommit"]
+                    || facts["current"]["workingDiffHash"] == stored["observedWorkingDiffHash"]
+                    || read().ok().as_ref() != Some(&record)
+                    || super::verify::reconciliation::reconcile_dirty_inputs::reconstruct_resume_facts(
+                        root,
+                    )
+                    .as_ref()
+                        != Some(&facts)
+                {
+                    return None;
+                }
+                return Some(refusal("REFUSED", "HANDOFF_DIFF_STALE"));
             }
-            return Some(refusal("REFUSED", "HANDOFF_DIFF_STALE"));
+            return dirty_or_stale_refusal(root, &identity, &record, stored, &read);
         }
     };
     let (rebuilt, _) = rebuild_not_started(root, bundle, pointer["currentCoordinateId"].as_str()?)?;
@@ -170,6 +170,40 @@ fn report_inner(root: &Path, request: &Value) -> Option<Value> {
     }))
 }
 
+#[cfg(all(feature = "handoff-explain-preview", feature = "resume-v2-preview"))]
+fn dirty_or_stale_refusal<F>(
+    root: &Path,
+    identity: &str,
+    record: &Value,
+    stored: &Value,
+    read: &F,
+) -> Option<Value>
+where
+    F: Fn() -> Result<Value, super::handoff_explain::reader::ReadRefusal>,
+{
+    use semctx_index_snapshot::{ReadinessError, checkpointed_database_path};
+
+    if matches!(
+        checkpointed_database_path(root),
+        Err(ReadinessError::ActiveSidecars | ReadinessError::ConfigInvalid)
+    ) {
+        return None;
+    }
+    let before = super::handoff_explain::capture_current_git_identity(root, identity)?;
+    let _status = super::handoff_explain::capture_status(root)?;
+    let after = super::handoff_explain::capture_current_git_identity(root, identity)?;
+    if before != after || read().ok().as_ref() != Some(record) {
+        return Some(refusal("REFUSED", "CAPTURE_STATE_CHANGED"));
+    }
+    if before.head_commit != stored["observedCommit"] {
+        return Some(refusal("REFUSED", "HANDOFF_HEAD_STALE"));
+    }
+    if before.working_diff_hash != stored["observedWorkingDiffHash"] {
+        return Some(refusal("REFUSED", "HANDOFF_DIFF_STALE"));
+    }
+    Some(refusal("REFUSED", "HANDOFF_SEAL_STALE"))
+}
+
 fn rebuild_not_started(
     root: &Path,
     bundle: &Value,
@@ -181,7 +215,7 @@ fn rebuild_not_started(
     let [expectation] = change_set["semanticExpectations"].as_array()?.as_slice() else {
         return None;
     };
-    let [edit] = change_set["repositoryEditExpectations"]
+    let [_edit] = change_set["repositoryEditExpectations"]
         .as_array()?
         .as_slice()
     else {
@@ -193,34 +227,14 @@ fn rebuild_not_started(
     }
     let nodes = capture["graph"]["nodes"].as_array()?;
     let goal = nodes.iter().find(|node| node["id"] == goal_id)?;
-    let edit_id = edit["editId"].as_str()?;
-    let expectation_id = expectation["expectationId"].as_str()?;
-    let mut subjects = [edit_id, expectation_id];
-    subjects.sort_by(|left, right| left.encode_utf16().cmp(right.encode_utf16()));
     let commit = bundle["planningCommit"].as_str()?;
     let baseline = &bundle["baseline"];
     let envelope = &bundle["taskEnvelope"];
-    let mut report = json!({
-        "schemaVersion":1,"kind":"reconcile_diff","changeSetId":change_set["changeSetId"],
-        "changeSetHash":change_set["changeSetHash"],"envelopeId":envelope["envelopeId"],
-        "envelopeHash":envelope["envelopeHash"],"planningCommit":commit,"observedCommit":commit,
-        "baselineSealHash":baseline["freshnessSealHash"],"observedWorkingDiffHash":analysis["observedDiffHash"],
-        "terminalStatus":"VIOLATED","primaryReason":"MISSING_PLANNED_EDIT","reasonCodes":["MISSING_PLANNED_EDIT"],
-        "requiredPlannedEditIds":[edit_id],"matchedPlannedEdits":[],"missingPlannedEditIds":[edit_id],
-        "observedHunkIds":[],"unplannedCoordinateIds":[],"scopeEscapes":[],"invariantDriftIds":[],
-        "undeclaredLiftedExpectationIds":[],"requiredTargetElementIds":[],"targetRealizationFindings":[],
-        "requiredEvidenceRequirementIds":[],"evidenceEvaluations":[],"certifiedRoundTrips":[],
-        "requiredRoundTripExpectationIds":[expectation_id],
-        "observationAnalysis":{"analysisHash":analysis["observationAnalysis"]["analysisHash"],"completeness":"complete"},
-        "advisoryDiagnostics":[{"code":"ROUND_TRIP_ADVISORY_ONLY",
-            "message":"Round-trip does not connect the exact semantic expectation to its matched edit.",
-            "subjectIds":subjects}],
-        "secondaryInsufficiencies":["ROUND_TRIP_UNPROVEN"],
-    });
-    report["reportHash"] = json!(
-        digest_canonical(&json!({"domain":"SEMCTX_RECONCILE_DIFF_REPORT_V1\0","value":report}))
-            .ok()?
-    );
+    let report = super::control_profile::clean_missing_edit_reconcile(
+        bundle,
+        &analysis["observationAnalysis"],
+        analysis["observedDiffHash"].as_str()?,
+    )?;
     let mut progress = json!({
         "state":"not_started","currentCoordinateId":goal_id,"currentAbstractionLevel":goal["appliesAtLevel"],
         "completedRefinementStep":null,"matchedRepositoryEditIds":[],"certifiedExpectationIds":[],"satisfiedEvidenceRequirementIds":[],
@@ -238,7 +252,7 @@ fn rebuild_not_started(
                 .as_str()
                 .is_some_and(|id| !descriptive.contains(&id))
         })?;
-    let identity = format!("repo:{}", root.file_name()?.to_str()?);
+    let identity = super::handoff_explain::ordinary_git_identity(root)?;
     let mut rebuilt = json!({
         "schemaVersion":2,"kind":"control_handoff_capsule","executionAuthority":"none",
         "enforcementMode":"shadow","blockingEnabled":false,"sourceContentCollected":false,

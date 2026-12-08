@@ -12,13 +12,12 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     if change != "change" || open != "open" {
         return None;
     }
-    #[cfg(windows)]
     let (explicit_root, remaining) = extract_root(rest)?;
-    #[cfg(windows)]
     let rest = remaining.as_slice();
     let (statement, rest) = match rest {
         [flag, statement, rest @ ..] if flag == "--statement" => (Some(statement), rest),
-        _ if cfg!(windows) => (None, rest),
+        [] => (None, rest),
+        [flag, ..] if cfg!(windows) && flag != "--statement" => (None, rest),
         _ => return None,
     };
     let (lifecycle, json_output) = match rest {
@@ -55,13 +54,12 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     if !ordinary_statement(statement) {
         return None;
     }
-    #[cfg(windows)]
+    let cwd = std::env::current_dir().ok()?;
     let root = match explicit_root {
-        Some(root) => root.to_path_buf(),
-        None => std::env::current_dir().ok()?,
+        Some(root) if root.is_absolute() => root.to_path_buf(),
+        Some(root) => cwd.join(root),
+        None => cwd,
     };
-    #[cfg(not(windows))]
-    let root = std::env::current_dir().ok()?;
     let id = format!("change.{slug}");
     let filename = format!("{id}.sem");
     let relative = format!(".semctx/semantic/changes/{filename}");
@@ -135,6 +133,36 @@ fn extract_root(args: &[OsString]) -> Option<(Option<&std::path::Path>, Vec<OsSt
             if root.is_some()
                 || !path.is_absolute()
                 || !matches!(path.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)))
+            {
+                return None;
+            }
+            root = Some(path);
+        } else {
+            remaining.push(arg.clone());
+            if arg == "--statement" {
+                remaining.push(args.next()?.clone());
+            }
+        }
+    }
+    Some((root, remaining))
+}
+
+#[cfg(not(windows))]
+fn extract_root(args: &[OsString]) -> Option<(Option<&std::path::Path>, Vec<OsString>)> {
+    use std::path::Path;
+
+    let mut args = args.iter();
+    let mut root = None;
+    let mut remaining = Vec::new();
+    while let Some(arg) = args.next() {
+        if arg == "--root" {
+            let raw = args.next()?;
+            let text = raw.to_str()?;
+            let path = Path::new(raw);
+            if root.is_some()
+                || text.is_empty()
+                || text.starts_with('-')
+                || !crate::readiness::ordinary_path(path)
             {
                 return None;
             }

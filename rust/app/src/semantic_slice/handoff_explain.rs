@@ -127,11 +127,11 @@ pub(crate) fn report(root: &Path, request: &Value) -> Option<Value> {
 
 #[cfg(feature = "handoff-explain-preview")]
 #[derive(PartialEq, Eq)]
-struct CurrentGitIdentity {
-    head_commit: String,
-    working_diff_hash: String,
-    repository_state_hash: String,
-    index_state_hash: String,
+pub(super) struct CurrentGitIdentity {
+    pub(super) head_commit: String,
+    pub(super) working_diff_hash: String,
+    pub(super) repository_state_hash: String,
+    pub(super) index_state_hash: String,
 }
 
 #[cfg(feature = "handoff-explain-preview")]
@@ -227,7 +227,15 @@ pub(super) fn ordinary_git_identity(root: &Path) -> Option<String> {
     {
         return None;
     }
-    Some(format!("repo:{}", root.file_name()?.to_str()?))
+    let canon;
+    let name = match root.file_name().and_then(|name| name.to_str()) {
+        Some(name) => name,
+        None => {
+            canon = canonical_repository_path(root).ok()?;
+            canon.file_name()?.to_str()?
+        }
+    };
+    Some(format!("repo:{name}"))
 }
 
 #[cfg(feature = "handoff-explain-preview")]
@@ -282,7 +290,7 @@ fn has_blocking_db_state(root: &Path) -> bool {
 }
 
 #[cfg(feature = "handoff-explain-preview")]
-fn capture_status(root: &Path) -> Option<(String, Value)> {
+pub(super) fn capture_status(root: &Path) -> Option<(String, Value)> {
     match checkpointed_database_path(root) {
         Err(ReadinessError::ActiveSidecars | ReadinessError::ConfigInvalid) => return None,
         Err(ReadinessError::ConfigNotFound | ReadinessError::RepoNotIndexed) => {
@@ -321,7 +329,10 @@ fn capture_status(root: &Path) -> Option<(String, Value)> {
 }
 
 #[cfg(feature = "handoff-explain-preview")]
-fn capture_current_git_identity(root: &Path, identity: &str) -> Option<CurrentGitIdentity> {
+pub(super) fn capture_current_git_identity(
+    root: &Path,
+    identity: &str,
+) -> Option<CurrentGitIdentity> {
     require_no_replacement_refs(root).ok()?;
     let state = semctx_verification_state_native::capture_verification_git_state(root).ok()?;
     let head_commit = state["headCommit"].as_str()?.to_owned();

@@ -92,14 +92,35 @@ fn publish_setup_scaffold_inner(
 #[cfg(feature = "native-only")]
 fn publish_semantic_templates(workspace: &Path, templates: &[(String, String)]) -> io::Result<()> {
     let semantic = workspace.join("semantic");
-    fs::create_dir(&semantic)?;
+    ensure_windows_dir(&semantic)?;
     let _semantic_handle = open_directory(&semantic)?;
-    fs::create_dir(semantic.join("changes"))?;
-    fs::create_dir(workspace.join("working"))?;
+    ensure_windows_dir(&semantic.join("changes"))?;
+    ensure_windows_dir(&workspace.join("working"))?;
     for (name, contents) in templates {
-        publish_new(&semantic, name, contents.as_bytes())?;
+        if fs::symlink_metadata(semantic.join(name))
+            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        {
+            publish_new(&semantic, name, contents.as_bytes())?;
+        }
     }
     Ok(())
+}
+
+#[cfg(feature = "native-only")]
+fn ensure_windows_dir(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if entry_kind(&metadata) != Entry::Directory {
+                return Err(io::Error::other(format!(
+                    "{} must be a directory",
+                    path.display()
+                )));
+            }
+            Ok(())
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => fs::create_dir(path),
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(feature = "native-only")]
@@ -110,10 +131,40 @@ pub(crate) fn semantic_scaffold(
 ) -> Option<super::SemanticScaffoldOutcome> {
     use super::SemanticScaffoldOutcome::{Completed, Failed, LinkedWorkspace};
     let repository = Repository::open(root).ok()?;
-    match repository.entry(".semctx").ok()? {
+    let workspace_exists = match repository.entry(".semctx").ok()? {
         Some(Entry::Reparse) => return Some(LinkedWorkspace),
+        Some(Entry::Directory) => true,
         Some(_) => return None,
-        None => {}
+        None => false,
+    };
+    if workspace_exists {
+        let workspace = repository.path().join(".semctx");
+        for (path, expected) in [
+            (workspace.join("semantic"), Entry::Directory),
+            (workspace.join("working"), Entry::Directory),
+            (workspace.join("semantic").join("changes"), Entry::Directory),
+        ] {
+            match fs::symlink_metadata(&path) {
+                Ok(metadata) => match entry_kind(&metadata) {
+                    Entry::Reparse => return Some(LinkedWorkspace),
+                    actual if actual == expected => {}
+                    _ => return None,
+                },
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => return None,
+            }
+        }
+        for (name, _) in templates {
+            match fs::symlink_metadata(workspace.join("semantic").join(name)) {
+                Ok(metadata) => match entry_kind(&metadata) {
+                    Entry::Reparse => return Some(LinkedWorkspace),
+                    Entry::File => {}
+                    _ => return None,
+                },
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => return None,
+            }
+        }
     }
     let existing = match repository.entry(".gitignore").ok()? {
         None => None,
@@ -149,7 +200,7 @@ pub(crate) fn semantic_scaffold(
     }
     let result = (|| {
         let workspace = repository.path().join(".semctx");
-        fs::create_dir(&workspace)?;
+        ensure_windows_dir(&workspace)?;
         let _workspace_handle = open_directory(&workspace)?;
         publish_semantic_templates(&workspace, templates)?;
         if existing.is_none() {

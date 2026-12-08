@@ -35,7 +35,7 @@ pub(crate) fn open_agent(
         text,
         contract,
     } = agent::prepare(arguments).ok_or(PreflightError::Unsupported)?;
-    publish_first_if(root, &filename, &text, |scaffold| {
+    publish_first_mode(root, &filename, &text, true, |scaffold| {
         if !effective_policy(&scaffold.root) {
             return Err(io::Error::other(
                 "semantic ignore policy changed before first publication",
@@ -151,13 +151,14 @@ impl Scaffold {
 }
 
 fn publish_first(root: &Path, filename: &str, text: &str) -> Result<(), PreflightError> {
-    publish_first_if(root, filename, text, |_| Ok(()))
+    publish_first_mode(root, filename, text, false, |_| Ok(()))
 }
 
-fn publish_first_if(
+fn publish_first_mode(
     root: &Path,
     filename: &str,
     text: &str,
+    require_committed_empty: bool,
     before_first: impl FnOnce(&Scaffold) -> io::Result<()>,
 ) -> Result<(), PreflightError> {
     use PreflightError::{Publication, Unsupported};
@@ -168,20 +169,22 @@ fn publish_first_if(
     {
         return Err(Unsupported);
     }
-    let tracked = semctx_git_observation::git_object_output(
-        root,
-        &[
-            "ls-files",
-            "--error-unmatch",
-            "--",
-            ".gitignore",
-            ".semctx/config.json",
-        ],
-        4096,
-    )
-    .map_err(|_| Unsupported)?;
-    if !tracked.status.success() || !tracked.stderr.is_empty() {
-        return Err(Unsupported);
+    if require_committed_empty {
+        let tracked = semctx_git_observation::git_object_output(
+            root,
+            &[
+                "ls-files",
+                "--error-unmatch",
+                "--",
+                ".gitignore",
+                ".semctx/config.json",
+            ],
+            4096,
+        )
+        .map_err(|_| Unsupported)?;
+        if !tracked.status.success() || !tracked.stderr.is_empty() {
+            return Err(Unsupported);
+        }
     }
     let declaration = format!(".semctx/semantic/changes/{filename}");
     if ignored(root, &declaration) != Some(false)
@@ -189,19 +192,27 @@ fn publish_first_if(
     {
         return Err(Unsupported);
     }
-    let first =
-        semctx_verification_state_native::capture_clean_git_state(root).map_err(|_| Unsupported)?;
-    semctx_index_publication::observe_empty_model(root).map_err(|_| Unsupported)?;
-    if semctx_verification_state_native::capture_clean_git_state(root).map_err(|_| Unsupported)?
-        != first
-        || !effective_policy(&scaffold.root)
+    if require_committed_empty {
+        let first = semctx_verification_state_native::capture_clean_git_state(root)
+            .map_err(|_| Unsupported)?;
+        semctx_index_publication::observe_empty_model(root).map_err(|_| Unsupported)?;
+        if semctx_verification_state_native::capture_clean_git_state(root)
+            .map_err(|_| Unsupported)?
+            != first
+        {
+            return Err(Unsupported);
+        }
+        semctx_index_publication::observe_empty_model(root).map_err(|_| Unsupported)?;
+    } else {
+        check_semantic_entries(&scaffold.semantic, &root.join(".semctx/semantic"))?;
+    }
+    if !effective_policy(&scaffold.root)
         || !scaffold.current(root)
         || regular_text(&scaffold.workspace, "config.json", 1024 * 1024).as_deref()
             != Some(config.as_str())
     {
         return Err(Unsupported);
     }
-    semctx_index_publication::observe_empty_model(root).map_err(|_| Unsupported)?;
     publish_absent_if(&scaffold.changes, filename, text.as_bytes(), || {
         scaffold.require_before_first_link(root, &config)?;
         before_first(&scaffold)
@@ -213,6 +224,50 @@ fn publish_first_if(
         ));
     }
     publish_absent(&scaffold.working, "active-change.sem", text.as_bytes()).map_err(Publication)
+}
+
+fn check_semantic_entries(directory: &OwnedFd, path: &Path) -> Result<(), PreflightError> {
+    let mut entries = Vec::new();
+    let cloned = openat(directory, ".", DIRECTORY, Mode::empty())
+        .map_err(|_| PreflightError::Unsupported)?;
+    let reader = rustix::fs::Dir::read_from(&cloned).map_err(|_| PreflightError::Unsupported)?;
+    for entry in reader {
+        let entry = entry.map_err(|_| PreflightError::Unsupported)?;
+        let name = entry.file_name();
+        if matches!(name.to_bytes(), b"." | b"..") {
+            continue;
+        }
+        let name = name.to_str().map_err(|_| PreflightError::Unsupported)?;
+        entries.push(name.to_owned());
+    }
+    for name in entries {
+        match entry_type(directory, &name)? {
+            Some(FileType::Directory) => {
+                let child = openat(directory, &name, DIRECTORY, Mode::empty())
+                    .map_err(|_| PreflightError::Unsupported)?;
+                check_semantic_entries(&child, &path.join(&name))?;
+            }
+            Some(FileType::RegularFile) => {}
+            Some(kind) => {
+                let entry_path = path.join(&name);
+                let text = entry_path.to_str().ok_or(PreflightError::Unsupported)?;
+                let (message, details) = if kind == FileType::Symlink {
+                    (
+                        "semantic model symlinks are unsupported".to_owned(),
+                        json!({"path": text}),
+                    )
+                } else {
+                    (
+                        "semantic model entry must be a file".to_owned(),
+                        json!({"path": text, "expected": "file"}),
+                    )
+                };
+                return Err(PreflightError::Named { message, details });
+            }
+            None => {}
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn publish_first_handoff(

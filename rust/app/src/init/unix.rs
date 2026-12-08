@@ -83,7 +83,8 @@ fn publish_setup_scaffold_inner(
     }
     mkdirat(&workspace, "semantic", folder_mode)?;
     if text_order {
-        let semantic = open_semantic_changes(&workspace)?;
+        let semantic = openat(&workspace, "semantic", DIRECTORY, Mode::empty())?;
+        mkdirat(&semantic, "changes", folder_mode)?;
         mkdirat(&workspace, "working", folder_mode)?;
         write_semantic_templates(&semantic, scaffold.templates)?;
     } else {
@@ -110,22 +111,31 @@ fn publish_semantic_templates(
     workspace: &OwnedFd,
     templates: &[(String, String)],
 ) -> io::Result<()> {
-    write_semantic_templates(&open_semantic_changes(workspace)?, templates)
+    let semantic = open_or_create_dir(workspace, "semantic")?;
+    open_or_create_dir(&semantic, "changes")?;
+    open_or_create_dir(workspace, "working")?;
+    write_semantic_templates(&semantic, templates)
 }
 
 #[cfg(feature = "native-only")]
-fn open_semantic_changes(workspace: &OwnedFd) -> io::Result<OwnedFd> {
-    let semantic = openat(workspace, "semantic", DIRECTORY, Mode::empty())?;
-    mkdirat(&semantic, "changes", Mode::from_bits_truncate(0o777))?;
-    Ok(semantic)
+fn open_or_create_dir(parent: &OwnedFd, name: &str) -> io::Result<OwnedFd> {
+    let mode = Mode::from_bits_truncate(0o777);
+    match entry_type(parent, name)? {
+        None => mkdirat(parent, name, mode)?,
+        Some(FileType::Directory) => {}
+        Some(_) => return Err(io::Error::other(format!("{name} must be a directory"))),
+    }
+    openat(parent, name, DIRECTORY, Mode::empty()).map_err(Into::into)
 }
 
 #[cfg(feature = "native-only")]
 fn write_semantic_templates(semantic: &OwnedFd, templates: &[(String, String)]) -> io::Result<()> {
     for (name, contents) in templates {
-        write_file(semantic, name, false, |file| {
-            file.write_all(contents.as_bytes())
-        })?;
+        if entry_type(semantic, name)?.is_none() {
+            write_file(semantic, name, false, |file| {
+                file.write_all(contents.as_bytes())
+            })?;
+        }
     }
     Ok(())
 }
@@ -138,10 +148,36 @@ pub(crate) fn semantic_scaffold(
 ) -> Option<super::SemanticScaffoldOutcome> {
     use super::SemanticScaffoldOutcome::{Completed, Failed, LinkedWorkspace};
     let directory = open(root, DIRECTORY, Mode::empty()).ok()?;
-    match entry_type(&directory, ".semctx").ok()? {
+    let existing_workspace = match entry_type(&directory, ".semctx").ok()? {
         Some(FileType::Symlink) => return Some(LinkedWorkspace),
+        Some(FileType::Directory) => {
+            Some(openat(&directory, ".semctx", DIRECTORY, Mode::empty()).ok()?)
+        }
         Some(_) => return None,
-        None => {}
+        None => None,
+    };
+    if let Some(workspace) = &existing_workspace {
+        for name in ["semantic", "working"] {
+            match entry_type(workspace, name).ok()? {
+                Some(FileType::Symlink) => return Some(LinkedWorkspace),
+                Some(FileType::Directory) | None => {}
+                Some(_) => return None,
+            }
+        }
+        if let Ok(semantic) = openat(workspace, "semantic", DIRECTORY, Mode::empty()) {
+            match entry_type(&semantic, "changes").ok()? {
+                Some(FileType::Symlink) => return Some(LinkedWorkspace),
+                Some(FileType::Directory) | None => {}
+                Some(_) => return None,
+            }
+            for (name, _) in templates {
+                match entry_type(&semantic, name).ok()? {
+                    Some(FileType::Symlink) => return Some(LinkedWorkspace),
+                    Some(FileType::RegularFile) | None => {}
+                    Some(_) => return None,
+                }
+            }
+        }
     }
     let existing = match observe_gitignore(&directory).ok()? {
         Gitignore::Missing => None,
@@ -162,10 +198,13 @@ pub(crate) fn semantic_scaffold(
     }
     let result = (|| {
         let mode = Mode::from_bits_truncate(0o777);
-        mkdirat(&directory, ".semctx", mode)?;
-        let workspace = openat(&directory, ".semctx", DIRECTORY, Mode::empty())?;
-        mkdirat(&workspace, "semantic", mode)?;
-        mkdirat(&workspace, "working", mode)?;
+        let workspace = match existing_workspace {
+            Some(workspace) => workspace,
+            None => {
+                mkdirat(&directory, ".semctx", mode)?;
+                openat(&directory, ".semctx", DIRECTORY, Mode::empty())?
+            }
+        };
         publish_semantic_templates(&workspace, templates)?;
         if !same_gitignore(&directory, existing.as_deref())? {
             return Err(io::Error::other(".gitignore changed during semantic init"));

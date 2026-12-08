@@ -19,6 +19,7 @@ pub(crate) mod change_update;
     any(unix, all(windows, feature = "windows-change-verify-preview"))
 ))]
 pub(crate) mod change_verify_cli;
+pub(crate) mod control_profile;
 #[cfg(all(any(unix, windows), feature = "native-only"))]
 pub(crate) mod format_cli;
 

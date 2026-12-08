@@ -132,6 +132,11 @@ fn failure(code: &str, message: &str) -> i32 {
     1
 }
 
+#[cfg(all(feature = "native-only", any(unix, windows)))]
+pub(crate) fn load_config_json(root: &Path) -> Option<Value> {
+    load_config(root).ok()
+}
+
 fn load_config(root: &Path) -> Result<Value, Failure> {
     let source =
         crate::cli_readiness_refusal::read_config(&root.join(".semctx")).map_err(|error| {
