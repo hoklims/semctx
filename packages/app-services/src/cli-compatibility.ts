@@ -60,7 +60,7 @@ export function projectCliCompatibility(
   requiredVersion: string,
   observation: CliCompatibilityObservation,
 ): CliCompatibilityReport {
-  const upgradeCommand = `bun install -g semctx@${requiredVersion}`;
+  const upgradeCommand = `npm install -g semctx@${requiredVersion}`;
   if (observation.kind !== "execution") {
     const path = observation.kind === "probe_failed" ? observation.path : null;
     const reason = observation.kind === "not_found" ? "CLI_NOT_FOUND" : "CLI_PROBE_FAILED";

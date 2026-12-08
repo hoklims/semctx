@@ -88,7 +88,7 @@ fn projects_cli_probe_observations_from_bounded_stdin_without_bun() {
             "requiredVersion": "0.4.5",
             "compatible": true,
             "reason": "CLI_VERSION_COMPATIBLE",
-            "upgradeCommand": "bun install -g semctx@0.4.5"
+            "upgradeCommand": "npm install -g semctx@0.4.5"
         })
     );
 

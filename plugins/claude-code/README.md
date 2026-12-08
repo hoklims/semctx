@@ -21,7 +21,7 @@ runtime behaviour. The analysis is local and deterministic; semctx itself needs 
   so plugin updates keep agent MCP and CLI entrypoints aligned with the installed native binaries. Agent sessions get its absolute path for free:
   Claude Code substitutes the `${CLAUDE_PLUGIN_ROOT}` placeholder into the skills at load time, and
   the guard hook prints a resolved path. The variable is exported to hooks and MCP servers, **not**
-  to the agent's shell. A global `semctx` (`bun install -g semctx@latest`) remains optional for CI and
+  to the agent's shell. A global \`semctx\` (\`npm install -g semctx@latest\`) remains optional for CI and
   non-plugin shells.
 - **Shared skill**: `skills/semctx-control` — host-neutral workflow body is byte-identical to Codex;
   the shell CLI ladder is generated per host at `plugin:build` (Claude keeps the plugin-CLI
@@ -136,9 +136,7 @@ materializes the recorded state.
 
 ## Requirements
 
-- **Bun** on PATH (the bundled MCP server and CLI run under Bun; no global `semctx` / `semctx-mcp`
-  link is required for agent use).
-- **Node** on PATH (the guard hook runs under Node, so it works even where Bun is absent).
+- **Node** >=22.12.0 on PATH (native MCP server, bundled CLI launchers, and hooks all run cleanly with Node; no global `semctx` link or Bun runtime is required for agent use).
 - The project should be initialised and indexed once (prefer the **plugin MCP tool** — no global
   package install):
 
@@ -157,7 +155,7 @@ semctx setup                                # optional global install
 Preferred install/update from a target repository:
 
 ```powershell
-bunx semctx@latest install --host claude
+npx semctx@latest install --host claude
 ```
 
 Use `--skip-setup` for a machine-only refresh or `--dry-run` to preview. Manual install from this

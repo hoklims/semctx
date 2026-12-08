@@ -456,7 +456,7 @@ pub(crate) fn project_cli_compatibility(request: &Value) -> Option<Value> {
         "requiredVersion": required,
         "compatible": compatible,
         "reason": reason,
-        "upgradeCommand": format!("bun install -g semctx@{required}")
+        "upgradeCommand": format!("npm install -g semctx@{required}")
     }))
 }
 
@@ -605,7 +605,7 @@ mod tests {
                     "requiredVersion": "0.4.5",
                     "compatible": compatible,
                     "reason": reason,
-                    "upgradeCommand": "bun install -g semctx@0.4.5",
+                    "upgradeCommand": "npm install -g semctx@0.4.5",
                 }))
             );
         }

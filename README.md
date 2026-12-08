@@ -17,12 +17,12 @@ exits with code 3, so a Git hook, a CI job or a coding agent can stop the change
 
 Analysis runs on your machine. It reads your files and your local Git history, and calls no LLM and
 no network service. To try it on your own code, start from a clean working tree in a repository
-with at least one commit ([Bun](https://bun.sh) 1.4.3 or newer):
+with at least one commit ([Node](https://nodejs.org) 22.12.0 or newer):
 
 ```sh
-bunx semctx@latest setup          # once: config and local index
+npx semctx@latest setup           # once: config and local index
 # ...edit some code...
-bunx semctx@latest verify diff    # verdict for your uncommitted edits
+npx semctx@latest verify diff     # verdict for your uncommitted edits
 ```
 
 The [quick start](#quick-start) shows the branch check that CI runs.
@@ -105,13 +105,13 @@ are the defaults (`--fail-on block`).
 
 ## Quick start
 
-You need [Bun](https://bun.sh) 1.4.3 or newer and a Git repository with at least one commit. This
+You need [Node](https://nodejs.org) 22.12.0 or newer and a Git repository with at least one commit. This
 flow checks a committed branch against `main`, which is also what the GitHub Action does.
 
 1. Set up once, from a clean working tree (commit or stash first):
 
    ```sh
-   bunx semctx@latest setup
+   npx semctx@latest setup
    ```
 
 2. Make your change on a branch and commit it:
@@ -125,8 +125,8 @@ flow checks a committed branch against `main`, which is also what the GitHub Act
 3. Index that commit, then check the branch against `main`:
 
    ```sh
-   bunx semctx@latest index
-   bunx semctx@latest verify diff --base main
+   npx semctx@latest index
+   npx semctx@latest verify diff --base main
    ```
 
 `setup` writes `.semctx/config.json` and six `.sem` templates in `.semctx/semantic/` (comments only
@@ -167,8 +167,8 @@ WARN setup succeeded, but incomplete analysis cannot justify negative conclusion
 > tree can hide a finding.
 
 `--base` needs a ref that exists locally, because semctx never fetches. Use your default branch name
-if it is not `main`. To drop the `bunx semctx@latest` prefix, install the CLI once with
-`bun add -g semctx@latest`. The rest of this README writes plain `semctx`.
+if it is not `main`. To drop the `npx semctx@latest` prefix, install the CLI once with
+`npm install -g semctx@latest`. The rest of this README writes plain `semctx`.
 
 ## The three verdicts
 
@@ -302,8 +302,8 @@ and never adds any. A marker must fit on one line.
 | --- | --- | --- | --- |
 | CLI | `semctx verify diff` | The verdict as text, GitHub annotations (`--format github`) or a versioned JSON report (`--format json`) | [CLI reference](docs/reference/cli.md) |
 | GitHub Actions | `uses: hoklims/semctx/packages/github-action@v0.4.5` | An annotation at each symbol a finding names, a job summary and a `verdict` output; BLOCK fails the job | [GitHub Actions](docs/integrations/github-actions.md) |
-| Claude Code | `bunx semctx@latest install` | The semctx MCP tools and skills, plus an optional guarded mode that holds `git commit` until the diff is verified | [Claude Code](docs/integrations/claude-code.md) |
-| Codex | `bunx semctx@latest install --host codex` | The same MCP tools and skills | [Codex](docs/integrations/codex-control-plane.md) |
+| Claude Code | `npx semctx@latest install` | The semctx MCP tools and skills, plus an optional guarded mode that holds `git commit` until the diff is verified | [Claude Code](docs/integrations/claude-code.md) |
+| Codex | `npx semctx@latest install --host codex` | The same MCP tools and skills | [Codex](docs/integrations/codex-control-plane.md) |
 | Any MCP client | tool `semctx_verify_change` | The same diff check over MCP, next to the server's other typed tools | [MCP setup](docs/integrations/claude-code.md#mcp-without-the-plugin) |
 
 ### GitHub Actions
@@ -355,7 +355,7 @@ The demo's WARN, printed with `semctx verify diff --format github`:
 
 ### Claude Code and Codex
 
-Run `bunx semctx@latest install` from the repository you want to check. It installs or updates the
+Run `npx semctx@latest install` from the repository you want to check. It installs or updates the
 semctx plugin for each detected host (Claude Code or Codex must already be installed), then runs
 `setup`. `--dry-run` previews the plan, `--host codex|claude|all` picks the hosts, and
 `--skip-setup` installs for the machine only. Re-running it is harmless on a clean, committed tree;
@@ -372,7 +372,7 @@ verdict for exactly that content. With nothing recorded, the hook answers
 `semctx guarded mode: no verification on record.` Set `SEMCTX_GUARD=off` to turn the mode off.
 
 Codex has no guarded mode. When the Codex agent runs semctx from the shell, it calls a global
-`semctx`, so install one with `bun add -g semctx@latest`.
+`semctx`, so install one with `npm install -g semctx@latest`.
 
 Plugins update from the `stable` branch, which moves only when a release is published to npm.
 `semctx plugin-status` shows the version you have.
@@ -381,7 +381,7 @@ Plugins update from the `stable` branch, which moves only when a release is publ
 <summary>Tested host versions</summary>
 
 <!-- semctx:compatibility:start -->
-Semctx **0.4.5** requires **Bun >=1.4.3**.
+Semctx **0.4.5** requires **Node >=22.12.0**.
 The supported, tested host baseline is **Codex 0.147.0** and
 **Claude Code 2.1.229**. Other host versions are **unknown** until tested;
 these pins do not claim the earliest historically compatible versions.

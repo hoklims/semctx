@@ -21,8 +21,8 @@ import cliPackage from "../apps/cli/package.json";
 import rootPackage from "../package.json";
 import { parseVerifyArgs } from "./verify-pr";
 import {
-  evaluateBunRuntime,
   evaluateJsDependencies,
+  evaluateNodeRuntime,
   evaluatePythonInterpreter,
   evaluatePythonTool,
   parseRequirementsQualityPins,
@@ -108,7 +108,16 @@ function probePythonTool(id: string, requiredVersion: string): PrerequisiteResul
 }
 
 function gatherPrerequisites(): PrerequisiteResult[] {
-  const bun = evaluateBunRuntime({ version: Bun.version, requiredRange: cliPackage.engines.bun });
+  const nodePath = Bun.which("node");
+  const nodeProbe = nodePath === null
+    ? null
+    : Bun.spawnSync([nodePath, "--version"], { stdout: "pipe", stderr: "pipe", ...processLimits(10_000) });
+  const node = evaluateNodeRuntime({
+    which: nodePath,
+    queryOk: nodeProbe?.exitCode === 0,
+    rawVersion: nodeProbe === null ? null : `${nodeProbe.stdout.toString()}${nodeProbe.stderr.toString()}`,
+    requiredRange: cliPackage.engines.node,
+  });
 
   const nodeModulesPresent = existsSync(join(REPOSITORY_ROOT, "node_modules"));
   const checkedPackages = Object.keys(rootPackage.devDependencies);
@@ -144,7 +153,7 @@ function gatherPrerequisites(): PrerequisiteResult[] {
   );
   const pythonTools = Object.keys(pins).map((id) => probePythonTool(id, pins[id] ?? "unknown"));
 
-  return [bun, jsDependencies, ...rustTools, pythonInterpreter, ...pythonTools];
+  return [node, jsDependencies, ...rustTools, pythonInterpreter, ...pythonTools];
 }
 
 // --- Command implementations -------------------------------------------------------------------

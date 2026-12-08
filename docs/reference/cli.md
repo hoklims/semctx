@@ -1,7 +1,6 @@
 # CLI reference
 
-`semctx <command> [options]`. In this repository the CLI is `bun apps/cli/src/index.ts`; once
-published it is `bunx semctx`. Global options: `--root <path>` (repository root,
+`semctx <command> [options]`. Once published, run it as `npx semctx` (or install globally via `npm install -g semctx`); in this contributor checkout the source helper is `bun apps/cli/src/index.ts`. Global options: `--root <path>` (repository root,
 default cwd), `--json` (machine output where supported).
 
 An unhandled error is printed to stderr as `ERROR <Name>: <message>` (a typed one as

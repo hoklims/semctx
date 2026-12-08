@@ -17,11 +17,10 @@ user request
 
 ## Install or update
 
-Requirements: Claude Code with plugin support, Bun 1.4.3 or newer, and Node for the optional guard
-hook. The marketplace plugin contains its own MCP runtime; no clone-time link is required.
+Requirements: Claude Code with plugin support and Node 22.12.0 or newer (MCP launcher, CLI launcher, and hooks all run with Node). The marketplace plugin ships pure-Node launchers for the native runtime; no clone-time link is required.
 
 ```powershell
-bunx semctx@latest install --host claude
+npx semctx@latest install --host claude
 ```
 
 Run it from a target repository to install/update the plugin and prepare that repository together,
@@ -39,20 +38,17 @@ claude plugin marketplace add ./
 claude plugin install semctx@semctx-stable --scope user
 ```
 
-Claude Code launches the committed `dist/semctx-mcp.js` entry from its plugin cache through Bun,
-with Bun's working directory pinned to the plugin (`--cwd ${CLAUDE_PLUGIN_ROOT}`) so the project's
-`bunfig.toml` and `.env` never reach the server process; the MCP and CLI entries share the fixed
-root `dist/semctx-shared.js` runtime chunk. The plugin never
-reaches back into the source checkout and does not depend on a globally linked
-`semctx-mcp`. Every tool call carries the absolute `${CLAUDE_PROJECT_DIR}` as `repositoryRoot`;
-missing or relative roots are rejected.
+Claude Code launches the committed `dist/semctx-mcp.js` entry from its plugin cache through Node
+to start the native MCP binary. The plugin never reaches back into the source checkout and does not
+depend on a globally linked `semctx-mcp`. Every tool call carries the absolute
+`${CLAUDE_PROJECT_DIR}` as `repositoryRoot`; missing or relative roots are rejected.
 
-The same plugin snapshot ships `dist/semctx.js` (the full CLI). Agent sessions should prefer that
-binary for shell fallbacks and guarded-mode verify so CLI and MCP stay on the same release:
+The same plugin snapshot ships `dist/semctx.js` (launching the native CLI). Agent sessions should prefer that
+launcher for shell fallbacks and guarded-mode verify so CLI and MCP stay on the same release:
 
 ```text
-bun "<plugin-root>/dist/semctx.js" setup
-bun "<plugin-root>/dist/semctx.js" verify diff --record
+node "<plugin-root>/dist/semctx.js" setup
+node "<plugin-root>/dist/semctx.js" verify diff --record
 ```
 
 The agent never has to find `<plugin-root>` itself. Claude Code substitutes the
@@ -61,7 +57,7 @@ hook prints an already-resolved absolute path when it blocks. The variable is ex
 MCP processes only — it is **not** present in the agent's shell, so an unexpanded
 `CLAUDE_PLUGIN_ROOT` reference in a command silently resolves to nothing.
 
-A global `semctx` (`bun install -g semctx@latest`) remains the channel for CI and non-plugin shells:
+A global `semctx` (`npm install -g semctx@latest`) remains the channel for CI and non-plugin shells:
 
 ```text
 semctx setup
@@ -110,7 +106,7 @@ claude mcp remove semctx -s user
 For a machine-only update:
 
 ```powershell
-bunx semctx@latest install --host claude --skip-setup
+npx semctx@latest install --host claude --skip-setup
 ```
 
 ## Shared skills

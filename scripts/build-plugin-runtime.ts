@@ -371,7 +371,7 @@ export function hostCliLadder(host: SkillHost): string {
    in the shell — where it is set at all, it is exported to hooks and MCP servers, not to your
    terminal. Do not try to guess the plugin directory, and do not assume the shell's cwd is the
    plugin package root: it is the user's repository.
-2. **Global \`semctx\` on PATH** (\`bun install -g semctx@latest\` / \`bunx semctx@latest\`) — keep it on the **same
+2. **Global \`semctx\` on PATH** (\`npm install -g semctx@latest\` / \`npx semctx@latest\`) — keep it on the **same
    version** as the plugin (\`semctx --version\` should match the marketplace plugin version).
 3. **Oh My Pi only**: OMP consumes this same plugin directory (ADR 0020) but never substitutes
    \`\${CLAUDE_PLUGIN_ROOT}\` inside skill body text, so rung 1 above resolves to a dead path there.
@@ -413,7 +413,7 @@ node skill://semctx-control/scripts/omp-cli.mjs verify diff --base origin/main
   }
 
   return `Prefer MCP tools when they are connected. For shell fallbacks, use a global \`semctx\` on
-PATH (\`bun install -g semctx@latest\` / \`bunx semctx@latest\`) — keep it on the **same version** as the plugin
+PATH (\`npm install -g semctx@latest\` / \`npx semctx@latest\`) — keep it on the **same version** as the plugin
 (\`semctx --version\` should match the marketplace plugin version).
 
 This host does **not** substitute a plugin-root path into skill content, and the agent's shell cwd

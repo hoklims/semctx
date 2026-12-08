@@ -5,8 +5,8 @@ source or telemetry.
 
 ## The command is missing or reports the wrong version
 
-Run `bunx semctx@0.4.0 --version`. Semctx 0.4.0 requires Bun >=1.4.0. If a global `semctx` command
-shows another version, use the explicit `bunx` command or update the global installation before
+Run `npx semctx@0.4.5 --version`. Semctx requires Node >=22.12.0. If a global `semctx` command
+shows another version, use the explicit `npx` command or update the global installation before
 comparing behavior.
 
 ## A plugin was installed but the current agent session does not see it

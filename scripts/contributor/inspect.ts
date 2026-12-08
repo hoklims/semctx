@@ -47,18 +47,21 @@ export function compareSemver(a: string, b: string): number {
   return 0;
 }
 
-// --- Bun (product requirement) ------------------------------------------------------------------
+// --- Node (product requirement) ------------------------------------------------------------------
 
-export interface BunObservation {
-  /** `Bun.version` of the interpreter that is executing this very script. */
-  readonly version: string;
-  /** `apps/cli/package.json`'s `engines.bun`, the product's own declared minimum. */
+export interface NodeObservation {
+  readonly which: string | null;
+  readonly queryOk: boolean;
+  readonly rawVersion: string | null;
+  /** `apps/cli/package.json`'s `engines.node`, the product's own declared minimum. */
   readonly requiredRange: string;
 }
 
-export function evaluateBunRuntime(observation: BunObservation): PrerequisiteResult {
-  const id = "bun";
-  const label = "Bun runtime (product requirement)";
+const NODE_RECOVERY = "install Node >=22.12.0 (https://nodejs.org, or your version manager), then re-run this script.";
+
+export function evaluateNodeRuntime(observation: NodeObservation): PrerequisiteResult {
+  const id = "node";
+  const label = "Node runtime (product requirement)";
   const range = parseBunEngineRange(observation.requiredRange);
   if (range === undefined) {
     return {
@@ -66,20 +69,33 @@ export function evaluateBunRuntime(observation: BunObservation): PrerequisiteRes
       label,
       status: "unknown",
       required: observation.requiredRange,
-      observed: observation.version,
-      detail: "apps/cli/package.json engines.bun is not a recognised '>=x.y.z' pin; cannot compare.",
+      observed: observation.rawVersion,
+      detail: "apps/cli/package.json engines.node is not a recognised '>=x.y.z' pin; cannot compare.",
       recovery: null,
     };
   }
-  const observedVersion = /^\d+\.\d+\.\d+/.exec(observation.version)?.[0];
+  if (observation.which === null) {
+    return {
+      id,
+      label,
+      status: "absent",
+      required: observation.requiredRange,
+      observed: null,
+      detail: "Node was not found on PATH.",
+      recovery: NODE_RECOVERY,
+    };
+  }
+  const observedVersion = observation.queryOk && observation.rawVersion !== null
+    ? /^v?(\d+\.\d+\.\d+)/.exec(observation.rawVersion.trim())?.[1]
+    : undefined;
   if (observedVersion === undefined) {
     return {
       id,
       label,
       status: "unknown",
       required: observation.requiredRange,
-      observed: observation.version,
-      detail: "the running Bun did not report a parseable semantic version.",
+      observed: observation.rawVersion,
+      detail: "node did not report a parseable semantic version.",
       recovery: null,
     };
   }
@@ -89,11 +105,11 @@ export function evaluateBunRuntime(observation: BunObservation): PrerequisiteRes
     label,
     status: ok ? "ok" : "incompatible",
     required: observation.requiredRange,
-    observed: observation.version,
+    observed: observedVersion,
     detail: ok
-      ? "the running Bun meets semctx's minimum."
-      : `semctx requires Bun ${observation.requiredRange}; the running Bun is older.`,
-    recovery: ok ? null : "install a newer Bun (https://bun.sh, or your version manager), then re-run this script.",
+      ? "the installed Node meets semctx's minimum."
+      : `semctx requires Node ${observation.requiredRange}; the installed Node is older.`,
+    recovery: ok ? null : NODE_RECOVERY,
   };
 }
 

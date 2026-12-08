@@ -348,7 +348,7 @@ function checkCurrentReleaseTruth(root: string, options: DocumentationCheckOptio
     `semctx@${version} install`,
     `github-action@v${version}`,
     `releases/tag/v${version}`,
-    "Bun 1.4.3 or newer",
+    "Node 22.12.0 or newer",
     "prefers-reduced-motion: reduce",
     "@media (max-width: 640px)",
     "blob/main/docs/README.md",
@@ -423,8 +423,12 @@ function checkCurrentReleaseTruth(root: string, options: DocumentationCheckOptio
   } else {
     const brief = readFileSync(releaseBriefPath, "utf8");
     const visibleBrief = visibleMarkdown(brief);
+    const lowerBrief = visibleBrief.toLowerCase();
+    if (!lowerBrief.includes(`npx semctx@${version} install`.toLowerCase())
+      && !lowerBrief.includes(`bunx semctx@${version} install`.toLowerCase())) {
+      add(problems, posix(relative(root, releaseBriefPath)), brief, 0, `release narrative is missing: npx semctx@${version} install`);
+    }
     for (const expected of [
-      `bunx semctx@${version} install`,
       "https://hoklims.github.io/semctx/demo/",
       `https://www.npmjs.com/package/semctx/v/${version}`,
       compatibility.evidence,

@@ -9,7 +9,7 @@ import {
 } from "../src/cli-compatibility";
 
 const REQUIRED_VERSION = "0.1.17";
-const UPGRADE_COMMAND = `bun install -g semctx@${REQUIRED_VERSION}`;
+const UPGRADE_COMMAND = `npm install -g semctx@${REQUIRED_VERSION}`;
 const itOnWindows = process.platform === "win32" ? it : it.skip;
 
 describe("CLI compatibility probe", () => {

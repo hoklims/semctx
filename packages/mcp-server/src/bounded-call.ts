@@ -20,8 +20,6 @@ import {
 import { isSemctxError, SemctxError, type SemctxErrorCode } from "@semantic-context/core";
 import type { ControlStatusPreflightReport } from "@semantic-context/control-model";
 import { ToolPublicError } from "./public-tool-error";
-import { nativeReadOnly } from "./native-read-only";
-import { NATIVE_READ_ONLY_FLAG, nativeReadOnlyRequested } from "./native-mcp-bundle";
 
 export const BOUNDED_CALL_FLAG = "--semctx-bounded-call";
 
@@ -39,10 +37,10 @@ function serverEntry(): string {
   return existsSync(packaged) ? packaged : resolve(import.meta.dir, "index.ts");
 }
 
-function compute(request: BoundedRequest, optedIn: boolean): unknown {
+function compute(request: BoundedRequest): unknown {
   return request.operation === "control_status"
-    ? nativeReadOnly(request.operation, request.root, {}, optedIn) ?? controlStatusExplained(request.root)
-    : nativeReadOnly(request.operation, request.root, request.request, optedIn) ?? indexHealthView(request.root, request.request);
+    ? controlStatusExplained(request.root)
+    : indexHealthView(request.root, request.request);
 }
 
 /** Child side: answer exactly one request on stdout, then exit. Returns false when argv is not a bounded call. */
@@ -50,7 +48,7 @@ export function runBoundedCallFromArgv(argv: readonly string[]): boolean {
   if (argv[2] !== BOUNDED_CALL_FLAG || argv[3] === undefined) return false;
   let answer: ChildAnswer;
   try {
-    answer = { ok: true, value: compute(JSON.parse(argv[3]) as BoundedRequest, argv.length === 5 && argv[4] === NATIVE_READ_ONLY_FLAG) };
+    answer = { ok: true, value: compute(JSON.parse(argv[3]) as BoundedRequest) };
   } catch (error) {
     answer = {
       ok: false,
@@ -68,10 +66,7 @@ async function callWithinBudget(request: BoundedRequest, budgetMs: number): Prom
   // The child runs from the runtime's own directory, never from the repository: a repository
   // bunfig.toml or .env must not configure the process that reads it.
   const outcome = await runProcessWithinBudget(
-    [
-      process.execPath, entry, BOUNDED_CALL_FLAG, JSON.stringify(request),
-      ...(nativeReadOnlyRequested(process.argv) ? [NATIVE_READ_ONLY_FLAG] : []),
-    ],
+    [process.execPath, entry, BOUNDED_CALL_FLAG, JSON.stringify(request)],
     { cwd: dirname(entry), budgetMs },
   );
   if (outcome.kind === "timeout") return outcome;

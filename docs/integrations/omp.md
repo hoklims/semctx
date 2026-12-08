@@ -8,12 +8,11 @@ Oh My Pi installs the Claude plugin directory (`plugins/claude-code`) through
 `.omp-plugin/marketplace.json`. The catalog entry uses the existing `git-subdir` source and pins
 `source.ref` to the exact release tag (`v<version>`). The marketplace name (`semctx-stable`) is a
 label, not the Git authority. OMP reads the Agent-Plugins 1.0.0 `plugin.json` and `mcp.json` at that
-subdirectory root. MCP launches `bun --cwd ${PLUGIN_ROOT} ${PLUGIN_ROOT}/dist/semctx-mcp.js`,
+subdirectory root. MCP launches `node ${PLUGIN_ROOT}/dist/semctx-mcp.js`,
 without a `cwd` field or `SEMCTX_ROOT`; the first absolute `repositoryRoot` request binds the
-server as on Codex. Bun's `--cwd` keeps the project's `bunfig.toml` and `.env` out of the server
-process.
+server as on Codex.
 
-Requirements: Oh My Pi `18.1.11` (the currently observed Agent-Plugins baseline) and Bun `>=1.4.3`
+Requirements: Oh My Pi `18.1.11` (the currently observed Agent-Plugins baseline) and Node `>=22.12.0`
 on PATH. Other OMP versions remain unverified.
 
 Run these commands from the intended project directory. Create its `.omp` directory first:
@@ -21,20 +20,20 @@ OMP 18.1.11 searches for an ancestor `.omp` before falling back to the Git root,
 alone may select an ancestor profile when the project has no `.omp` directory.
 
 ```bash
-bun -e "require('node:fs').mkdirSync('.omp', { recursive: true })"
+node -e "require('node:fs').mkdirSync('.omp', { recursive: true })"
 omp plugin marketplace add hoklims/semctx
 omp plugin install semctx@semctx-stable --scope project
 ```
 
-Then `/reload-plugins` or restart the session. Every MCP tool call must pass an absolute `repositoryRoot`, except `semctx_control_verify_authorization`, whose entire input is `{ request }` and which rejects `repositoryRoot`. Prefer MCP tools. For shell fallbacks use a global CLI on the same version as the plugin (`semctx --version` / `bunx semctx@latest`). Do not run `bun ./dist/semctx.js` from the user repository cwd.
+Then `/reload-plugins` or restart the session. Every MCP tool call must pass an absolute `repositoryRoot`, except `semctx_control_verify_authorization`, whose entire input is `{ request }` and which rejects `repositoryRoot`. Prefer MCP tools. For shell fallbacks use a global CLI on the same version as the plugin (`semctx --version` / `npx semctx@latest`). Do not run `node ./dist/semctx.js` from the user repository cwd.
 
 OMP resolves `${PLUGIN_ROOT}` in MCP fields and `skill://` links in Bash commands, but does not
 substitute `${CLAUDE_PLUGIN_ROOT}` inside skill markdown. The shared skill therefore gives OMP its
 own embedded CLI rung:
 
 ```text
-bun skill://semctx-control/scripts/omp-cli.mjs status --json
-bun skill://semctx-control/scripts/omp-cli.mjs verify diff --base origin/main
+node skill://semctx-control/scripts/omp-cli.mjs status --json
+node skill://semctx-control/scripts/omp-cli.mjs verify diff --base origin/main
 ```
 
 The shim imports the bundled CLI relative to its installed location, so no global Semctx CLI is

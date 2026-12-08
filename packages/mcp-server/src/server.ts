@@ -1,5 +1,4 @@
 import { setImmediate } from "node:timers/promises";
-import { nativeReadOnly } from "./native-read-only";
 import { McpServer } from "@modelcontextprotocol/server";
 import packageJson from "../package.json";
 import type { ZodType, ZodTypeDef } from "zod";
@@ -72,7 +71,7 @@ import { mcpSchema } from "./schema-boundary";
 import { createRepositoryRootResolver } from "./repository-root";
 import { ToolRegistrar, type ToolRegistrarOptions } from "./tool-contract";
 import { registerControlExplorerApp } from "./control-explorer-app";
-import { cliCompatibilityReadOnly } from "./cli-compatibility-tools";
+import { cliCompatibilityTool } from "./cli-compatibility-tools";
 import { SETUP_POLYGLOT_INPUT_DESCRIPTION, setupTool } from "./setup-tools";
 
 const MCP_ATTESTATION_REQUEST_V1 = mcpSchema(AttestationRequestV1Schema);
@@ -243,7 +242,7 @@ export function createSemctxServer(
     },
     ({ repositoryRoot }) => {
       const resolvedRoot = rootResolver.resolve(repositoryRoot);
-      return ok(nativeReadOnly("semantic_check", resolvedRoot) ?? semanticCheckTool(resolvedRoot));
+      return ok(semanticCheckTool(resolvedRoot));
     },
   );
 
@@ -444,7 +443,8 @@ export function createSemctxServer(
       inputSchema: { repositoryRoot: REPOSITORY_ROOT },
     },
     ({ repositoryRoot }) => {
-      return ok(cliCompatibilityReadOnly(rootResolver.resolve(repositoryRoot)));
+      rootResolver.resolve(repositoryRoot);
+      return ok(cliCompatibilityTool());
     },
   );
 

@@ -18,10 +18,10 @@ export const COMPATIBILITY_DOCS = ["README.md", "apps/cli/README.md", "docs/gett
 
 export function compatibilityBlock(
   version = cliPackage.version,
-  bunRange = cliPackage.engines.bun,
+  nodeRange = cliPackage.engines.node,
 ): string {
   return `${start}
-Semctx **${version}** requires **Bun ${bunRange}**.
+Semctx **${version}** requires **Node ${nodeRange}**.
 The supported, tested host baseline is **Codex ${manifest.hosts.codex.version}** and
 **Claude Code ${manifest.hosts.claude.version}**. Other host versions are **${manifest.otherHostVersions}** until tested;
 these pins do not claim the earliest historically compatible versions.
@@ -37,11 +37,28 @@ interface Workflow {
   }>;
 }
 
+function parseSemver(version: string): [number, number, number] | undefined {
+  const clean = version.trim().replace(/^>=\s*/, "");
+  const match = /^(\d+)(?:\.(\d+))?(?:\.(\d+))?$/.exec(clean);
+  if (!match) return undefined;
+  return [Number(match[1]), Number(match[2] ?? 0), Number(match[3] ?? 0)];
+}
+
+function meetsMinimum(candidate: string, minimum: string): boolean {
+  const actual = parseSemver(candidate);
+  const floor = parseSemver(minimum);
+  if (!actual || !floor) return false;
+  for (let index = 0; index < 3; index++) {
+    if (actual[index]! !== floor[index]!) return actual[index]! > floor[index]!;
+  }
+  return true;
+}
+
 /** Read-only consistency check; no inferred compatibility outside the declared baseline. */
 export function checkCompatibility(root: string): string[] {
   const errors: string[] = [];
   const pkg = JSON.parse(readFileSync(resolve(root, "apps/cli/package.json"), "utf8")) as {
-    version: string; engines: { bun: string };
+    version: string; engines: { node: string };
   };
   const lock = Bun.JSONC.parse(readFileSync(resolve(root, "bun.lock"), "utf8")) as {
     workspaces: Record<string, { version?: string }>;
@@ -56,7 +73,7 @@ export function checkCompatibility(root: string): string[] {
       }
     }
   }
-  const expected = compatibilityBlock(pkg.version, pkg.engines.bun);
+  const expected = compatibilityBlock(pkg.version, pkg.engines.node);
   for (const file of COMPATIBILITY_DOCS) {
     const text = readFileSync(resolve(root, file), "utf8").replaceAll("\r\n", "\n");
     const first = text.indexOf(start);
@@ -66,23 +83,25 @@ export function checkCompatibility(root: string): string[] {
       || text.indexOf(end, last + end.length) !== -1) {
       errors.push(`${file}: compatibility block differs; run bun run compatibility:write`);
     }
-    for (const match of text.matchAll(/(?:Bun\]?\)?(?:\([^\n)]*\))?\s*(?:≥|>=)\s*)(\d+\.\d+(?:\.\d+)?)/g)) {
-      if (`>=${match[1]}` !== pkg.engines.bun) errors.push(`${file}: contradictory Bun requirement ${match[1]}`);
+    for (const match of text.matchAll(/(?:Node\]?\)?(?:\([^\n)]*\))?\s*(?:≥|>=)\s*)(\d+\.\d+(?:\.\d+)?)/g)) {
+      if (`>=${match[1]}` !== pkg.engines.node) errors.push(`${file}: contradictory Node requirement ${match[1]}`);
     }
   }
   for (const file of [".github/workflows/ci.yml", ".github/workflows/release.yml"]) {
     const workflow = Bun.YAML.parse(readFileSync(resolve(root, file), "utf8")) as Workflow;
-    let bunSteps = 0;
+    let nodeSteps = 0;
     for (const job of Object.values(workflow.jobs)) {
       for (const step of job.steps ?? []) {
-        if (step.uses?.startsWith("oven-sh/setup-bun@")) {
-          bunSteps++;
-          const pin = step.with?.["bun-version"];
-          if (typeof pin !== "string" || `>=${pin}` !== pkg.engines.bun) errors.push(`${file}: Bun pin differs from package minimum`);
+        if (step.uses?.startsWith("actions/setup-node@")) {
+          nodeSteps++;
+          const pin = step.with?.["node-version"];
+          if (typeof pin !== "string" || !meetsMinimum(pin, pkg.engines.node)) {
+            errors.push(`${file}: Node pin differs from package minimum`);
+          }
         }
       }
     }
-    if (bunSteps === 0) errors.push(`${file}: Bun provisioning missing`);
+    if (nodeSteps === 0) errors.push(`${file}: Node provisioning missing`);
     if (file.endsWith("release.yml")) {
       const script = workflow.jobs.deliver?.steps.find((step) => step.name === "Provision both host CLIs")?.run ?? "";
       const command = script.match(/^\s*npm install --global ((?:"[^"\n]+"\s*)+)$/m)?.[1] ?? "";

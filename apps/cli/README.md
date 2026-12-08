@@ -1,7 +1,7 @@
 # semctx
 
 <!-- semctx:compatibility:start -->
-Semctx **0.4.5** requires **Bun >=1.4.3**.
+Semctx **0.4.5** requires **Node >=22.12.0**.
 The supported, tested host baseline is **Codex 0.147.0** and
 **Claude Code 2.1.229**. Other host versions are **unknown** until tested;
 these pins do not claim the earliest historically compatible versions.
@@ -20,13 +20,12 @@ task?"* — it answers *"given this change, what did it put at risk, and is it p
 
 ## Install
 
-Requires [Bun](https://bun.sh) ≥ 1.4.3. The CLI ships as a single self-contained bundle that runs on
-Bun (no `node_modules` to install).
+Requires [Node](https://nodejs.org) ≥ 22.12.0. The CLI ships platform native binaries without external JS bundle dependencies.
 
 ```bash
-bunx semctx@latest install  # detected agent plugins + this Git repository
-bunx semctx@latest setup    # CLI-only repository bootstrap
-bun add -g semctx@latest    # optional global shell/CI install
+npx semctx@latest install   # detected agent plugins + this Git repository
+npx semctx@latest setup     # CLI-only repository bootstrap
+npm install -g semctx@latest # optional global shell/CI install
 ```
 
 `install` is idempotent and supports `--dry-run`, `--host codex|claude|all`, `--skip-setup`, and

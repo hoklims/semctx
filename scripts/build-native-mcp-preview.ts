@@ -1,11 +1,7 @@
+import { createHash } from "node:crypto";
 import { copyWindowsV8ProductAssets, readWindowsV8Input, requireWindowsV8PrivateOutput, splitWindowsV8Args, windowsV8ProductFeature } from "./native-windows-v8-product";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import {
-  NATIVE_MCP_MANIFEST_NAME,
-  NATIVE_MCP_WORKER_NAME,
-  nativeMcpBundleManifest,
-} from "../packages/mcp-server/src/native-mcp-bundle";
 import { cargoExecutable, preparePinnedPythonAssets } from "./native-python-assets";
 import { authorizationPreviewFeatures, copyGnuV8Assets, fileDigest, gnuV8ProductFeatures, gnu217ProductPreviewFlag, gnu217ProductSource, prepareProductPreview, productReceiptName, productSource, readGnuV8Input, requireGnu217Artifact, requireProductPreviewHost, splitGnuV8Args } from "./native-product-preview";
 import { buildPortablePluginArtifacts, writePortableTypeScriptLibs } from "./build-plugin-runtime";
@@ -168,11 +164,22 @@ try {
       writeFileSync(member, bytes);
     }
     writePortableTypeScriptLibs(dist);
-    copyFileSync(executable, join(dist, NATIVE_MCP_WORKER_NAME));
+    copyFileSync(executable, join(dist, "semctx-mcp-worker"));
     if (hybridCli) {
       copyFileSync(process.execPath, join(dist, `bun${suffix}`));
     }
-    writeFileSync(join(dist, NATIVE_MCP_MANIFEST_NAME), JSON.stringify(nativeMcpBundleManifest(dist)) + "\n");
+    const digest = (file: string) => {
+      if (!lstatSync(file).isFile()) throw new Error("expected a regular bundle member");
+      return createHash("sha256").update(readFileSync(file)).digest("hex");
+    };
+    writeFileSync(join(dist, "semctx-native-mcp.json"), JSON.stringify({
+      schemaVersion: 1,
+      platform: process.platform,
+      arch: process.arch,
+      entrySha256: digest(join(dist, "semctx-mcp.js")),
+      sharedSha256: digest(join(dist, "semctx-shared.js")),
+      workerSha256: digest(join(dist, "semctx-mcp-worker")),
+    }) + "\n");
   }
   if (existsSync(output)) throw new Error("output already exists");
   renameSync(dist, output);
