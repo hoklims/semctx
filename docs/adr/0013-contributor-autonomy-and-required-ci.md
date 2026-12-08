@@ -87,8 +87,12 @@ accepted bounded migration plan. Issue
 - Workflow actions are pinned to full commit SHAs and retain same-line release comments.
 - Dependabot maintains Bun, Python quality tools, and GitHub Actions without automerge.
 - Dependabot alerts and security updates are enabled.
-- CodeQL default setup analyzes the supported repository languages independently of the required
-  contributor gate.
+- CodeQL advanced setup analyzes Actions, JavaScript/TypeScript, Python, and Rust with build mode
+  `none` and default queries, independently of the required contributor gate. Its configuration
+  excludes only frozen research copies under `docs/research/**/vendor/**` and
+  `docs/research/**/authority/**`; maintained product code, tests, and scripts stay in scope.
+  An administrator must disable default setup when merging the advanced workflow so its uploads
+  can be accepted.
 - `zizmor` statically audits repository workflows as part of quality validation.
 
 The npm release uses three GitHub-hosted jobs with disjoint permissions. A read-only job verifies
@@ -137,5 +141,5 @@ Acceptance requires:
 - structural tests for workflow triggers, permissions, action pins, matrix, and aggregate result;
 - `bun run verify:pr` green on Windows locally and on both GitHub-hosted CI lanes;
 - a successful `semctx-required` run before the ruleset makes that exact context mandatory;
-- live confirmation that Dependabot security controls, CodeQL default setup, and the `main`
-  ruleset are active.
+- live confirmation that Dependabot security controls and the `main` ruleset are active, and that
+  the CodeQL advanced workflow successfully uploads analyses for all four configured languages.
