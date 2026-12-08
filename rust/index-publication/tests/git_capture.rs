@@ -32,13 +32,11 @@ fn repository() -> tempfile::TempDir {
         &["config", "user.email", "fixture@example.test"],
     );
     git(root.path(), &["config", "core.autocrlf", "false"]);
+    let excludes = root.path().join(".git/empty-excludes");
+    fs::write(&excludes, "").unwrap();
     git(
         root.path(),
-        &[
-            "config",
-            "core.excludesFile",
-            if cfg!(windows) { "NUL" } else { "/dev/null" },
-        ],
+        &["config", "core.excludesFile", excludes.to_str().unwrap()],
     );
     fs::write(root.path().join("source.ts"), "export const value = 1;\n").unwrap();
     git(root.path(), &["add", "source.ts"]);
