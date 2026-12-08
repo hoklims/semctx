@@ -1,0 +1,4 @@
+name: Semctx maintained sources
+paths-ignore:
+  - 'docs/research/**/vendor/**'
+  - 'docs/research/**/authority/**'
