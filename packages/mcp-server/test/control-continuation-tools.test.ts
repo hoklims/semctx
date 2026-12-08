@@ -46,7 +46,7 @@ describe("semctx_control_handoff_explain MCP tool", () => {
         await client.connect(clientTransport);
       } else {
         await client.connect(new StdioClientTransport({
-          command: "bun",
+          command: "node",
           args: [resolve(import.meta.dir, "../../../plugins/semctx-control/dist/semctx-mcp.js")],
           cwd: tmpdir(),
           stderr: "pipe",

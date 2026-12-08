@@ -1,122 +1,136 @@
 use semctx_canonical::canonical_json;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-pub fn explain_clean_record(
-    record_bytes: &[u8],
+const SERIALIZED_BUDGET_BYTES: usize = 64 * 1024;
+const TRUNCATABLE_SECTIONS: &[&str] = &[
+    "objective",
+    "declaredDecisions",
+    "declaredNonGoals",
+    "expectedChanges",
+    "observedChanges",
+];
+const ALL_SECTIONS: &[&str] = &[
+    "objective",
+    "declaredDecisions",
+    "declaredNonGoals",
+    "expectedChanges",
+    "observedChanges",
+    "risks",
+    "missingEvidence",
+    "nextChecks",
+];
+const VIOLATION_CODES: &[&str] = &[
+    "SCOPE_ESCAPE",
+    "INVARIANT_DRIFT",
+    "UNDECLARED_LIFTED_IMPACT",
+    "MISSING_PLANNED_EDIT",
+    "UNPLANNED_COORDINATE",
+    "TARGET_NOT_REALIZED",
+];
+const INSUFFICIENCY_CODES: &[&str] = &[
+    "BASELINE_NOT_CLEAN",
+    "OBSERVATION_ANALYSIS_UNAVAILABLE",
+    "REFINEMENT_DISCONNECTED",
+    "BUDGET_EXHAUSTED",
+    "ROUND_TRIP_UNPROVEN",
+    "CONCRETE_EDIT_EXPECTATION_MISSING",
+    "OBSERVATION_ANALYSIS_INCOMPLETE",
+    "REQUIRED_EVIDENCE_UNSATISFIED",
+];
+
+pub fn explain_record(
+    record: &Value,
     requested_hash: &str,
     current: &Value,
     now: &str,
-) -> Option<Value> {
-    super::receipt::verify_handoff_v2_hashes(record_bytes, requested_hash).ok()?;
-    let record: Value = serde_json::from_slice(record_bytes).ok()?;
-    super::planning_bundle::verify_persisted_planning_bindings(&record).ok()?;
-    super::coordinates::verify_single_sql_coordinate_bindings(&record)?;
+) -> Option<Option<Value>> {
     let bundle = &record["request"]["planningBundle"];
     let capsule = &record["capsule"];
-    if !bounded_capsule_shape(&record) {
-        return None;
+    let mut sections = build_sections(bundle, capsule, requested_hash)?;
+    let dependencies = build_dependencies(capsule, current)?;
+    let mut omitted = Map::new();
+    for key in ALL_SECTIONS {
+        omitted.insert((*key).to_owned(), json!(0));
     }
+    let build_report =
+        |sections: &Map<String, Value>, omitted: &Map<String, Value>| -> Option<Value> {
+            let partial = omitted
+                .values()
+                .any(|count| count.as_u64().is_some_and(|value| value > 0));
+            let mut report = json!({
+                "schemaVersion": 1,
+                "kind": "control_continuation_report",
+                "executionAuthority": "none",
+                "enforcementMode": "shadow",
+                "blockingEnabled": false,
+                "sourceContentCollected": false,
+                "gateAdmission": "NOT_EVALUATED",
+                "requestedCapsuleHash": requested_hash,
+                "historicalSource": {
+                    "repositoryIdentity": capsule["repositoryIdentity"],
+                    "observedCommit": capsule["observedCommit"],
+                    "observedWorkingDiffHash": capsule["observedWorkingDiffHash"],
+                    "planningCommit": capsule["planningCommit"],
+                    "planningBundleHash": capsule["planningBundleHash"],
+                    "envelopeHash": capsule["envelopeHash"],
+                    "changeSetHash": capsule["changeSetHash"],
+                    "baselineFreshnessSealHash": capsule["seals"]["baselineFreshnessSeal"],
+                },
+                "currentCapture": current,
+                "sections": Value::Object(sections.clone()),
+                "dependencies": dependencies,
+                "completeness": if partial { "partial" } else { "complete" },
+                "omittedSectionCounts": Value::Object(omitted.clone()),
+            });
+            let encoded = canonical_json(&report).ok()?;
+            let mut digest = Sha256::new();
+            digest.update(b"SEMCTX_CONTROL_CONTINUATION_REPORT_V1\0");
+            digest.update(encoded.as_bytes());
+            report["reportHash"] = json!(format!("sha256:{:x}", digest.finalize()));
+            report["captureTime"] = json!(now);
+            Some(report)
+        };
+
+    let mut report = build_report(&sections, &omitted)?;
+    while canonical_json(&report).ok()?.len() > SERIALIZED_BUDGET_BYTES {
+        let mut order = TRUNCATABLE_SECTIONS.to_vec();
+        order.sort_by_key(|key| std::cmp::Reverse(sections[*key].as_array().map_or(0, Vec::len)));
+        let largest = *order.first()?;
+        let items = sections.get_mut(largest)?.as_array_mut()?;
+        if items.is_empty() {
+            return Some(None);
+        }
+        items.pop();
+        let next_count = omitted[largest].as_u64().unwrap_or(0) + 1;
+        omitted.insert(largest.to_owned(), json!(next_count));
+        report = build_report(&sections, &omitted)?;
+    }
+
+    Some(Some(json!({
+        "schemaVersion": 1,
+        "kind": "control_continuation_result",
+        "operation": "explain",
+        "status": "EXPLAINED",
+        "reasonCode": null,
+        "report": report,
+    })))
+}
+
+fn build_dependencies(capsule: &Value, current: &Value) -> Option<Vec<Value>> {
     let identity = current["repositoryIdentity"].as_str()?;
-    if !matches!(
-        current["indexFreshnessVerdict"].as_str(),
-        Some("FRESH" | "STALE" | "UNSEALED")
-    ) || capsule["repositoryIdentity"] != identity
-        || capsule["executionAuthority"] != "none"
-        || capsule["enforcementMode"] != "shadow"
-        || capsule["blockingEnabled"] != false
-        || capsule["sourceContentCollected"] != false
-    {
-        return None;
-    }
-    let sections = sections(bundle, capsule, requested_hash)?;
-    let dependencies = dependencies(capsule, current)?;
-    let mut report = json!({
-        "schemaVersion":1,"kind":"control_continuation_report","executionAuthority":"none",
-        "enforcementMode":"shadow","blockingEnabled":false,"sourceContentCollected":false,
-        "gateAdmission":"NOT_EVALUATED","requestedCapsuleHash":requested_hash,
-        "historicalSource":{
-            "repositoryIdentity":capsule["repositoryIdentity"],"observedCommit":capsule["observedCommit"],
-            "observedWorkingDiffHash":capsule["observedWorkingDiffHash"],"planningCommit":capsule["planningCommit"],
-            "planningBundleHash":capsule["planningBundleHash"],"envelopeHash":capsule["envelopeHash"],
-            "changeSetHash":capsule["changeSetHash"],"baselineFreshnessSealHash":capsule["seals"]["baselineFreshnessSeal"],
-        },
-        "currentCapture":current,"sections":sections,"dependencies":dependencies,
-        "completeness":"complete",
-        "omittedSectionCounts":{"objective":0,"declaredDecisions":0,"declaredNonGoals":0,"expectedChanges":0,
-            "observedChanges":0,"risks":0,"missingEvidence":0,"nextChecks":0},
-    });
-    let encoded = canonical_json(&report).ok()?;
-    let mut digest = Sha256::new();
-    digest.update(b"SEMCTX_CONTROL_CONTINUATION_REPORT_V1\0");
-    digest.update(encoded.as_bytes());
-    report["reportHash"] = json!(format!("sha256:{:x}", digest.finalize()));
-    report["captureTime"] = json!(now);
-    if canonical_json(&report).ok()?.len() > 64 * 1024 {
-        return None;
-    }
-    Some(json!({
-        "schemaVersion":1,"kind":"control_continuation_result","operation":"explain",
-        "status":"EXPLAINED","reasonCode":null,"report":report,
-    }))
-}
-
-fn bounded_capsule_shape(record: &Value) -> bool {
-    let request = &record["request"];
-    let capsule = &record["capsule"];
-    let progress = &capsule["progress"];
-    let seals = &capsule["seals"];
-    let transition = &capsule["nextValidTransition"];
-    count(record, 4)
-        && count(request, 3)
-        && request["schemaVersion"] == 2
-        && count(capsule, 26)
-        && capsule["kind"] == "control_handoff_capsule"
-        && count(progress, 8)
-        && [
-            "certifiedExpectationIds",
-            "matchedRepositoryEditIds",
-            "satisfiedEvidenceRequirementIds",
-        ]
-        .iter()
-        .all(|key| progress[*key] == json!([]))
-        && count(seals, 6)
-        && [
-            "baselineFreshnessSeal",
-            "coordinateGraphSeal",
-            "indexSeal",
-            "observationAnalysisHash",
-            "reconciliationAnalysisHash",
-            "reconciliationReportHash",
-        ]
-        .iter()
-        .all(|key| sha256(&seals[*key]))
-        && nonempty(&capsule["observedCommit"]).is_some()
-        && sha256(&capsule["observedWorkingDiffHash"])
-        && capsule["proofsObtained"] == json!([])
-        && capsule["unmappedObservedHunkIds"] == json!([])
-        && count(transition, 3)
-}
-
-fn count(value: &Value, size: usize) -> bool {
-    value.as_object().is_some_and(|fields| fields.len() == size)
-}
-
-fn sha256(value: &Value) -> bool {
-    value
-        .as_str()
-        .and_then(|value| value.strip_prefix("sha256:"))
-        .is_some_and(|value| {
-            value.len() == 64
-                && value
-                    .bytes()
-                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-        })
-}
-
-pub fn dependencies(capsule: &Value, current: &Value) -> Option<Vec<Value>> {
-    let identity = current["repositoryIdentity"].as_str()?;
-    let stable = current["indexFreshnessVerdict"] != "UNSEALED";
+    let git_capture_stable =
+        current["headCommit"].is_string() && current["workingDiffHash"].is_string();
+    let semantic_readable = git_capture_stable
+        && matches!(
+            current["indexFreshnessVerdict"].as_str(),
+            Some("FRESH" | "DIRTY_KNOWN")
+        );
+    let unstable_git_reason = if git_capture_stable {
+        "DEPENDENCY_UNREADABLE"
+    } else {
+        "CURRENT_STATE_CHANGED"
+    };
     let unavailable = |obligation, kind, baseline: &Value, reason| {
         let mut failure = unknown(
             obligation,
@@ -128,7 +142,7 @@ pub fn dependencies(capsule: &Value, current: &Value) -> Option<Vec<Value>> {
         failure["baselineRef"] = baseline.clone();
         failure
     };
-    let source_commit = if stable {
+    let source_commit = if git_capture_stable {
         matched(
             "source_commit_binding",
             "source_commit",
@@ -140,10 +154,10 @@ pub fn dependencies(capsule: &Value, current: &Value) -> Option<Vec<Value>> {
             "source_commit_binding",
             "source_commit",
             &capsule["observedCommit"],
-            "CURRENT_STATE_CHANGED",
+            unstable_git_reason,
         )
     };
-    let diff = if stable {
+    let diff = if git_capture_stable {
         matched(
             "working_diff_binding",
             "diff",
@@ -155,19 +169,27 @@ pub fn dependencies(capsule: &Value, current: &Value) -> Option<Vec<Value>> {
             "working_diff_binding",
             "diff",
             &capsule["observedWorkingDiffHash"],
-            "CURRENT_STATE_CHANGED",
+            unstable_git_reason,
         )
     };
     let baseline_seal = &capsule["seals"]["baselineFreshnessSeal"];
-    let semantic_inputs = if current["indexFreshnessVerdict"] == "FRESH" {
-        matched(
-            "semantic_index_input_binding",
-            "semantic_index_inputs",
-            baseline_seal.as_str()?,
-            current["currentFreshnessSealHash"].as_str()?,
-        )
+    let semantic_inputs = if semantic_readable {
+        match current["currentFreshnessSealHash"].as_str() {
+            Some(seal_hash) => matched(
+                "semantic_index_input_binding",
+                "semantic_index_inputs",
+                baseline_seal.as_str()?,
+                seal_hash,
+            ),
+            None => unavailable(
+                "semantic_index_input_binding",
+                "semantic_index_inputs",
+                baseline_seal,
+                "DEPENDENCY_UNREADABLE",
+            ),
+        }
     } else {
-        let reason = if stable {
+        let reason = if git_capture_stable {
             "DEPENDENCY_UNVERIFIED"
         } else {
             "CURRENT_STATE_CHANGED"
@@ -219,87 +241,206 @@ pub fn dependencies(capsule: &Value, current: &Value) -> Option<Vec<Value>> {
     Some(values)
 }
 
-fn sections(bundle: &Value, capsule: &Value, artifact: &str) -> Option<Value> {
+fn build_sections(bundle: &Value, capsule: &Value, artifact: &str) -> Option<Map<String, Value>> {
     let envelope = &bundle["taskEnvelope"];
     let change_set = &bundle["semanticChangeSet"];
-    let [expectation] = change_set["semanticExpectations"].as_array()?.as_slice() else {
-        return None;
-    };
-    let [edit] = change_set["repositoryEditExpectations"]
-        .as_array()?
-        .as_slice()
-    else {
-        return None;
-    };
-    let transition = &capsule["nextValidTransition"];
-    if !count(expectation, 8)
-        || expectation["schemaVersion"] != 1
-        || !nonempty(&expectation["subjectId"]).is_some_and(|subject| {
-            capsule["progress"]["currentCoordinateId"]
-                .as_str()
-                .and_then(|coordinate| coordinate.strip_prefix("semantic:"))
-                == Some(subject)
-        })
-        || expectation["acceptanceEvidenceIds"] != json!([])
-        || expectation["kind"] != "goal"
-        || expectation["required"] != true
-        || expectation["level"] != 2
-        || edit["kind"] != "modify"
-        || capsule["reconciliationReasonCodes"] != json!(["MISSING_PLANNED_EDIT"])
-        || capsule["reconciliationTerminalStatus"] != "VIOLATED"
-        || transition["kind"] != "refinement_step"
-        || capsule["descriptiveRefinementStepIds"]
-            != json!(super::receipt::descriptive_step_ids(change_set)?)
-        || ["nonGoals", "proofObligationIds"]
-            .iter()
-            .any(|key| envelope[*key] != json!([]))
-        || envelope["taskFrameSnapshot"]["descriptiveNonGoals"] != json!([])
-    {
-        return None;
-    }
-    let declared = |text, field: String| statement(text, "declared", artifact, field);
-    let observed = |text, field: String| statement(text, "historically_observed", artifact, field);
-    let expectation_id = nonempty(&expectation["expectationId"])?;
-    let edit_id = nonempty(&edit["editId"])?;
-    let order = transition["order"].as_u64()?;
-    let step = nonempty(&transition["stepId"])?;
-    let first = change_set["refinementSteps"].as_array()?.first()?;
-    if first["order"].as_u64() != Some(order) || first["stepId"] != step {
-        return None;
-    }
-    let mut changes = strings(&envelope["expectedBehaviorDelta"], |text, index| {
-        declared(text, format!("taskEnvelope.expectedBehaviorDelta[{index}]"))
-    })?;
-    let edit_summary = format!("modify {}", nonempty(&edit["path"])?);
-    changes.push(declared(
-        &edit_summary,
-        format!("semanticChangeSet.repositoryEditExpectations[{edit_id}]"),
-    ));
-    let next = format!("complete refinement step {step} (order {order})");
-    Some(json!({
-        "objective":[declared(nonempty(&expectation["statement"])?,format!("semanticChangeSet.semanticExpectations[{expectation_id}].statement"))],
-        "declaredDecisions":strings(&envelope["compatibilityNotes"], |text,index| declared(text,format!("taskEnvelope.compatibilityNotes[{index}]")))?,
-        "declaredNonGoals":[],"expectedChanges":changes,
-        "observedChanges":[observed("reconciliation reason: MISSING_PLANNED_EDIT","capsule.reconciliationReasonCodes[0]".to_owned())],
-        "risks":[observed("violation risk: MISSING_PLANNED_EDIT","capsule.reconciliationReasonCodes[0]".to_owned())],
-        "missingEvidence":[],"nextChecks":[observed(&next,"capsule.nextValidTransition.stepId".to_owned())],
-    }))
-}
+    let mut expectations = change_set["semanticExpectations"].as_array()?.clone();
+    expectations.sort_by(|left, right| {
+        left["expectationId"]
+            .as_str()
+            .unwrap_or("")
+            .encode_utf16()
+            .cmp(right["expectationId"].as_str().unwrap_or("").encode_utf16())
+    });
 
-fn nonempty(value: &Value) -> Option<&str> {
-    value.as_str().filter(|value| !value.is_empty())
-}
+    let declared = |text: &str, field: String| statement(text, "declared", artifact, field);
+    let observed =
+        |text: &str, field: String| statement(text, "historically_observed", artifact, field);
 
-fn strings<'a>(
-    value: &'a Value,
-    statement: impl Fn(&'a str, usize) -> Value,
-) -> Option<Vec<Value>> {
-    value
+    let mut objective = Vec::new();
+    let mut declared_decisions = Vec::new();
+    let mut risks = Vec::new();
+    for expectation in &expectations {
+        let id = expectation["expectationId"].as_str()?;
+        let text = expectation["statement"].as_str()?;
+        let field = format!("semanticChangeSet.semanticExpectations[{id}].statement");
+        match expectation["kind"].as_str()? {
+            "goal" => objective.push(declared(text, field)),
+            "capability" | "contract" if expectation["required"] == true => {
+                declared_decisions.push(declared(text, field));
+            }
+            "invariant" => risks.push(declared(text, field)),
+            _ => {}
+        }
+    }
+    for (index, note) in envelope["compatibilityNotes"]
         .as_array()?
         .iter()
         .enumerate()
-        .map(|(index, item)| Some(statement(nonempty(item)?, index)))
-        .collect()
+    {
+        declared_decisions.push(declared(
+            note.as_str()?,
+            format!("taskEnvelope.compatibilityNotes[{index}]"),
+        ));
+    }
+
+    let mut declared_non_goals = Vec::new();
+    for (index, non_goal) in envelope["nonGoals"].as_array()?.iter().enumerate() {
+        declared_non_goals.push(declared(
+            non_goal.as_str()?,
+            format!("taskEnvelope.nonGoals[{index}]"),
+        ));
+    }
+    if let Some(descriptive) = envelope["taskFrameSnapshot"]["descriptiveNonGoals"].as_array() {
+        for (index, non_goal) in descriptive.iter().enumerate() {
+            declared_non_goals.push(declared(
+                non_goal.as_str()?,
+                format!("taskEnvelope.taskFrameSnapshot.descriptiveNonGoals[{index}]"),
+            ));
+        }
+    }
+
+    let mut expected_changes = Vec::new();
+    for (index, delta) in envelope["expectedBehaviorDelta"]
+        .as_array()?
+        .iter()
+        .enumerate()
+    {
+        expected_changes.push(declared(
+            delta.as_str()?,
+            format!("taskEnvelope.expectedBehaviorDelta[{index}]"),
+        ));
+    }
+    let mut edits = change_set["repositoryEditExpectations"].as_array()?.clone();
+    edits.sort_by(|left, right| {
+        left["editId"]
+            .as_str()
+            .unwrap_or("")
+            .encode_utf16()
+            .cmp(right["editId"].as_str().unwrap_or("").encode_utf16())
+    });
+    for edit in &edits {
+        let id = edit["editId"].as_str()?;
+        let kind = edit["kind"].as_str()?;
+        let path_summary = match kind {
+            "add" => edit["newPath"].as_str()?.to_owned(),
+            "modify" => edit["path"].as_str()?.to_owned(),
+            "delete" => edit["oldPath"].as_str()?.to_owned(),
+            "rename" => format!(
+                "{} -> {}",
+                edit["oldPath"].as_str()?,
+                edit["newPath"].as_str()?
+            ),
+            _ => return None,
+        };
+        expected_changes.push(declared(
+            &format!("{kind} {path_summary}"),
+            format!("semanticChangeSet.repositoryEditExpectations[{id}]"),
+        ));
+    }
+
+    let mut observed_changes = Vec::new();
+    let mut missing_evidence = Vec::new();
+    let transition = &capsule["nextValidTransition"];
+    if transition["kind"] == "obtain_proof_then_reconcile" {
+        for (index, requirement_id) in transition["requirementIds"].as_array()?.iter().enumerate() {
+            missing_evidence.push(observed(
+                &format!(
+                    "unresolved evidence requirement: {}",
+                    requirement_id.as_str()?
+                ),
+                format!("capsule.nextValidTransition.requirementIds[{index}]"),
+            ));
+        }
+    }
+
+    for (index, code_value) in capsule["reconciliationReasonCodes"]
+        .as_array()?
+        .iter()
+        .enumerate()
+    {
+        let code = code_value.as_str()?;
+        observed_changes.push(observed(
+            &format!("reconciliation reason: {code}"),
+            format!("capsule.reconciliationReasonCodes[{index}]"),
+        ));
+        if VIOLATION_CODES.contains(&code) {
+            risks.push(observed(
+                &format!("violation risk: {code}"),
+                format!("capsule.reconciliationReasonCodes[{index}]"),
+            ));
+        }
+        if INSUFFICIENCY_CODES.contains(&code) {
+            missing_evidence.push(observed(
+                &format!("insufficiency: {code}"),
+                format!("capsule.reconciliationReasonCodes[{index}]"),
+            ));
+        }
+    }
+    for (index, coordinate) in capsule["touchedCoordinateIds"]
+        .as_array()?
+        .iter()
+        .enumerate()
+    {
+        observed_changes.push(observed(
+            &format!("touched coordinate: {}", coordinate.as_str()?),
+            format!("capsule.touchedCoordinateIds[{index}]"),
+        ));
+    }
+
+    let next_check = next_check_statement(transition, artifact)?;
+    let mut map = Map::new();
+    map.insert("objective".to_owned(), json!(objective));
+    map.insert("declaredDecisions".to_owned(), json!(declared_decisions));
+    map.insert("declaredNonGoals".to_owned(), json!(declared_non_goals));
+    map.insert("expectedChanges".to_owned(), json!(expected_changes));
+    map.insert("observedChanges".to_owned(), json!(observed_changes));
+    map.insert("risks".to_owned(), json!(risks));
+    map.insert("missingEvidence".to_owned(), json!(missing_evidence));
+    map.insert("nextChecks".to_owned(), json!([next_check]));
+    Some(map)
+}
+
+fn next_check_statement(transition: &Value, artifact: &str) -> Option<Value> {
+    let observed = |text: &str, field: &str| {
+        statement(text, "historically_observed", artifact, field.to_owned())
+    };
+    Some(match transition["kind"].as_str()? {
+        "refinement_step" => {
+            let step = transition["stepId"].as_str()?;
+            let order = transition["order"].as_u64()?;
+            observed(
+                &format!("complete refinement step {step} (order {order})"),
+                "capsule.nextValidTransition.stepId",
+            )
+        }
+        "repair_then_reconcile" => {
+            let codes = transition["reasonCodes"]
+                .as_array()?
+                .iter()
+                .map(Value::as_str)
+                .collect::<Option<Vec<_>>>()?
+                .join(", ");
+            observed(
+                &format!("repair and reconcile: {codes}"),
+                "capsule.nextValidTransition.reasonCodes",
+            )
+        }
+        "obtain_proof_then_reconcile" => {
+            let reqs = transition["requirementIds"]
+                .as_array()?
+                .iter()
+                .map(Value::as_str)
+                .collect::<Option<Vec<_>>>()?
+                .join(", ");
+            observed(
+                &format!("obtain proof for: {reqs}"),
+                "capsule.nextValidTransition.requirementIds",
+            )
+        }
+        "verify_change" => observed("run verify_change", "capsule.nextValidTransition.kind"),
+        _ => return None,
+    })
 }
 
 fn statement(text: &str, provenance: &str, hash: &str, field: String) -> Value {

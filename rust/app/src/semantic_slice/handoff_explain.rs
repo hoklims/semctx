@@ -1,4 +1,8 @@
 #[cfg(feature = "handoff-explain-preview")]
+use std::collections::HashMap;
+#[cfg(feature = "handoff-explain-preview")]
+use std::fs;
+#[cfg(feature = "handoff-explain-preview")]
 use std::path::Path;
 #[cfg(feature = "handoff-explain-preview")]
 use std::sync::OnceLock;
@@ -6,12 +10,23 @@ use std::sync::OnceLock;
 #[cfg(feature = "handoff-explain-preview")]
 use semctx_canonical::{canonical_json, digest_canonical};
 #[cfg(feature = "handoff-explain-preview")]
+use semctx_git_observation::{git_object_output, git_output, require_no_replacement_refs};
+#[cfg(feature = "handoff-explain-preview")]
+use semctx_index_publication::canonical_repository_path;
+#[cfg(feature = "handoff-explain-preview")]
+use semctx_index_snapshot::{ReadinessError, checkpointed_database_path};
+#[cfg(feature = "handoff-explain-preview")]
 use serde_json::{Value, json};
+#[cfg(feature = "handoff-explain-preview")]
+use sha2::{Digest, Sha256};
 
+#[cfg(feature = "resume-v2-preview")]
 pub(super) mod contract;
+#[cfg(feature = "resume-v2-preview")]
 mod coordinates;
 #[cfg(feature = "handoff-explain-preview")]
 use super::verify::reconciliation::reconcile_dirty_inputs;
+#[cfg(feature = "resume-v2-preview")]
 pub(super) mod planning_bundle;
 #[cfg(feature = "handoff-explain-preview")]
 mod project;
@@ -70,31 +85,31 @@ pub(crate) fn report(root: &Path, request: &Value) -> Option<Value> {
     if receipt::verify_handoff_v2_hashes(bytes.as_bytes(), hash).is_err() {
         return Some(refusal("ARTIFACT_INVALID"));
     }
-    let bundle = &record["request"]["planningBundle"];
-    let capsule = &record["capsule"];
-    if !supported(bundle, capsule) {
-        return None;
-    }
-    if planning_bundle::verify_persisted_planning_bindings(&record).is_err() {
-        return Some(refusal("ARTIFACT_INVALID"));
-    }
-    if !contract::valid(&record, hash) {
-        return None;
-    }
-    let identity = ordinary_git_identity(root)?;
-    if capsule["repositoryIdentity"] != identity {
+    let identity = repository_identity(root)?;
+    if record["capsule"]["repositoryIdentity"] != identity {
         return Some(refusal("WRONG_REPOSITORY"));
     }
-    let before = semctx_verification_state_native::capture_recordable_git_observation(root).ok()?;
-    let observed = clean(root).or_else(|| reconcile_dirty_inputs::reconstruct(root));
-    let after = semctx_verification_state_native::capture_recordable_git_observation(root).ok()?;
-    let current = if before == after {
-        observed?
-    } else {
-        json!({
-            "repositoryIdentity":identity,"headCommit":null,"workingDiffHash":null,
-            "indexFreshnessVerdict":"UNSEALED","currentFreshnessSealHash":null,
-        })
+    if has_blocking_db_state(root) {
+        return None;
+    }
+    let before = capture_current_git_identity(root, &identity);
+    let (verdict, seal_hash) = capture_status(root)?;
+    let after = capture_current_git_identity(root, &identity);
+    let current = match (before, after) {
+        (Some(before), Some(after)) if before == after => json!({
+            "repositoryIdentity": identity,
+            "headCommit": before.head_commit,
+            "workingDiffHash": before.working_diff_hash,
+            "indexFreshnessVerdict": verdict,
+            "currentFreshnessSealHash": seal_hash,
+        }),
+        _ => json!({
+            "repositoryIdentity": identity,
+            "headCommit": null,
+            "workingDiffHash": null,
+            "indexFreshnessVerdict": "UNSEALED",
+            "currentFreshnessSealHash": null,
+        }),
     };
     if read().ok().as_ref() != Some(&record) {
         return None;
@@ -104,32 +119,96 @@ pub(crate) fn report(root: &Path, request: &Value) -> Option<Value> {
             "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
         ))
         .ok()?;
-    project::explain_clean_record(bytes.as_bytes(), hash, &current, &now)
+    Some(
+        project::explain_record(&record, hash, &current, &now)?
+            .unwrap_or_else(|| refusal("BUDGET_EXCEEDED")),
+    )
 }
 
 #[cfg(feature = "handoff-explain-preview")]
-fn supported(bundle: &Value, capsule: &Value) -> bool {
-    let envelope = &bundle["taskEnvelope"];
-    let change_set = &bundle["semanticChangeSet"];
-    let expectations = change_set["semanticExpectations"].as_array();
-    let edits = change_set["repositoryEditExpectations"].as_array();
-    envelope["profile"] == "local_patch"
-        && envelope["risk"] == "R1"
-        && envelope["declaredReconciliationScope"]["kind"] == "file"
-        && envelope["resolvedBindings"]
-            .as_array()
-            .is_some_and(|items| items.len() == 1)
-        && envelope.get("authoredTargetBinding").is_none()
-        && envelope.get("advisoryTargetRef").is_none()
-        && bundle.get("acceptedTargetBinding").is_none()
-        && expectations.is_some_and(|items| items.len() == 1 && items[0]["kind"] == "goal")
-        && edits.is_some_and(|items| items.len() == 1 && items[0]["kind"] == "modify")
-        && capsule["progress"]["state"] == "not_started"
-        && capsule["nextValidTransition"]["kind"] == "refinement_step"
-        && capsule["reconciliationReasonCodes"] == json!(["MISSING_PLANNED_EDIT"])
+#[derive(PartialEq, Eq)]
+struct CurrentGitIdentity {
+    head_commit: String,
+    working_diff_hash: String,
+    repository_state_hash: String,
+    index_state_hash: String,
 }
 
 #[cfg(feature = "handoff-explain-preview")]
+#[derive(Clone, PartialEq, Eq)]
+enum SourceChange {
+    Add {
+        new_path: String,
+        new_digest: String,
+    },
+    Modify {
+        path: String,
+        old_digest: String,
+        new_digest: String,
+    },
+    Delete {
+        old_path: String,
+        old_digest: String,
+    },
+    Rename {
+        old_path: String,
+        new_path: String,
+        old_digest: String,
+        new_digest: String,
+    },
+}
+
+#[cfg(feature = "handoff-explain-preview")]
+impl SourceChange {
+    fn observation_path(&self) -> &str {
+        match self {
+            Self::Add { new_path, .. } => new_path,
+            Self::Modify { path, .. } => path,
+            Self::Delete { old_path, .. } | Self::Rename { old_path, .. } => old_path,
+        }
+    }
+
+    fn kind(&self) -> &str {
+        match self {
+            Self::Add { .. } => "add",
+            Self::Modify { .. } => "modify",
+            Self::Delete { .. } => "delete",
+            Self::Rename { .. } => "rename",
+        }
+    }
+
+    fn into_json(self) -> Value {
+        match self {
+            Self::Add {
+                new_path,
+                new_digest,
+            } => json!({ "kind": "add", "newPath": new_path, "newSourceDigest": new_digest }),
+            Self::Modify {
+                path,
+                old_digest,
+                new_digest,
+            } => json!({
+                "kind": "modify", "path": path,
+                "oldSourceDigest": old_digest, "newSourceDigest": new_digest,
+            }),
+            Self::Delete {
+                old_path,
+                old_digest,
+            } => json!({ "kind": "delete", "oldPath": old_path, "oldSourceDigest": old_digest }),
+            Self::Rename {
+                old_path,
+                new_path,
+                old_digest,
+                new_digest,
+            } => json!({
+                "kind": "rename", "oldPath": old_path, "newPath": new_path,
+                "oldSourceDigest": old_digest, "newSourceDigest": new_digest,
+            }),
+        }
+    }
+}
+
+#[cfg(all(feature = "handoff-explain-preview", feature = "resume-v2-preview"))]
 pub(super) fn ordinary_git_identity(root: &Path) -> Option<String> {
     let git = root.join(".git");
     let metadata = git.symlink_metadata().ok()?;
@@ -152,22 +231,359 @@ pub(super) fn ordinary_git_identity(root: &Path) -> Option<String> {
 }
 
 #[cfg(feature = "handoff-explain-preview")]
-fn clean(root: &Path) -> Option<Value> {
-    let identity = ordinary_git_identity(root)?;
-    let observed = super::verify::reconciliation::capture(root)?;
-    if super::verify::reconciliation::capture(root).as_ref() != Some(&observed) {
+fn is_git_link(git: &Path) -> bool {
+    let Ok(metadata) = git.symlink_metadata() else {
+        return false;
+    };
+    if metadata.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(feature = "handoff-explain-preview")]
+fn repository_identity(root: &Path) -> Option<String> {
+    if is_git_link(&root.join(".git")) {
         return None;
     }
-    let baseline = &observed["baseline"];
-    let diff = digest_canonical(&json!({
-        "domain":"SEMCTX_CANDIDATE_DIFF_V1","changes":[],"observedHunkIds":[],
+    let canon = canonical_repository_path(root).ok()?;
+    if let Ok(output) = git_output(
+        &canon,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        64 * 1024,
+    ) && output.status.success()
+        && let Ok(raw) = std::str::from_utf8(&output.stdout)
+        && let Ok(common_dir) = canonical_repository_path(Path::new(raw.trim()))
+        && let Some(name) = common_dir
+            .parent()
+            .and_then(|parent| parent.file_name())
+            .and_then(|name| name.to_str())
+        && !name.is_empty()
+    {
+        return Some(format!("repo:{name}"));
+    }
+    Some(format!("repo:{}", canon.file_name()?.to_str()?))
+}
+
+#[cfg(feature = "handoff-explain-preview")]
+fn has_blocking_db_state(root: &Path) -> bool {
+    matches!(
+        checkpointed_database_path(root),
+        Err(ReadinessError::ActiveSidecars | ReadinessError::ConfigInvalid)
+    )
+}
+
+#[cfg(feature = "handoff-explain-preview")]
+fn capture_status(root: &Path) -> Option<(String, Value)> {
+    match checkpointed_database_path(root) {
+        Err(ReadinessError::ActiveSidecars | ReadinessError::ConfigInvalid) => return None,
+        Err(ReadinessError::ConfigNotFound | ReadinessError::RepoNotIndexed) => {
+            return Some(("UNSEALED".to_owned(), Value::Null));
+        }
+        Err(_) => return Some(("UNSEALED".to_owned(), Value::Null)),
+        Ok(_) => {}
+    }
+    if let Some(status) = crate::index_read::mcp_status(root)
+        && let Some(verdict) = status["verdict"].as_str()
+    {
+        return Some((
+            verdict.to_owned(),
+            status["freshnessSeal"]["sealHash"].clone(),
+        ));
+    }
+    if let Some(current) = reconcile_dirty_inputs::reconstruct(root)
+        && let Some(verdict) = current["indexFreshnessVerdict"].as_str()
+    {
+        return Some((
+            verdict.to_owned(),
+            current["currentFreshnessSealHash"].clone(),
+        ));
+    }
+    #[cfg(all(feature = "native-only", any(unix, windows)))]
+    if crate::index_repository::has_extractor() {
+        let status = crate::index_repository::mcp_status(root);
+        if let Some(verdict) = status["verdict"].as_str() {
+            return Some((
+                verdict.to_owned(),
+                status["freshnessSeal"]["sealHash"].clone(),
+            ));
+        }
+    }
+    Some(("UNSEALED".to_owned(), Value::Null))
+}
+
+#[cfg(feature = "handoff-explain-preview")]
+fn capture_current_git_identity(root: &Path, identity: &str) -> Option<CurrentGitIdentity> {
+    require_no_replacement_refs(root).ok()?;
+    let state = semctx_verification_state_native::capture_verification_git_state(root).ok()?;
+    let head_commit = state["headCommit"].as_str()?.to_owned();
+    let repository_state_hash = state["repositoryStateHash"].as_str()?.to_owned();
+    let index_state_hash = state["indexStateHash"].as_str()?.to_owned();
+    let working_diff_hash = observed_working_diff_hash(root, identity)?;
+    Some(CurrentGitIdentity {
+        head_commit,
+        working_diff_hash,
+        repository_state_hash,
+        index_state_hash,
+    })
+}
+
+#[cfg(feature = "handoff-explain-preview")]
+fn observed_working_diff_hash(root: &Path, identity: &str) -> Option<String> {
+    const LIMIT: usize = 256 * 1024 * 1024;
+    let run_bytes = |args: &[&str]| -> Option<Vec<u8>> {
+        let output = git_object_output(root, args, LIMIT).ok()?;
+        (output.status.success() && output.stderr.is_empty()).then_some(output.stdout)
+    };
+    let name_status = run_bytes(&[
+        "-c",
+        "diff.autoRefreshIndex=false",
+        "diff",
+        "--name-status",
+        "-z",
+        "--find-renames",
+        "HEAD",
+        "--",
+        ".",
+    ])?;
+    let untracked_raw = run_bytes(&[
+        "ls-files",
+        "--others",
+        "--exclude-standard",
+        "-z",
+        "--",
+        ".",
+    ])?;
+    if name_status.is_empty() && untracked_raw.is_empty() {
+        return digest_canonical(&json!({
+            "domain": "SEMCTX_CANDIDATE_DIFF_V1",
+            "changes": [],
+            "observedHunkIds": [],
+        }))
+        .ok();
+    }
+
+    let mut changes = Vec::new();
+    let parts = std::str::from_utf8(&name_status)
+        .ok()?
+        .split('\0')
+        .collect::<Vec<_>>();
+    let mut index = 0;
+    while index < parts.len() {
+        let status = parts[index];
+        index += 1;
+        if status.is_empty() {
+            continue;
+        }
+        if status.starts_with('R') {
+            let old_path = normalize_rel_path(parts.get(index).copied()?)?;
+            let new_path = normalize_rel_path(parts.get(index + 1).copied()?)?;
+            index += 2;
+            let old_digest = sha256_bytes(&run_bytes(&["show", &format!("HEAD:{old_path}")])?);
+            let new_digest = sha256_bytes(&fs::read(root.join(&new_path)).ok()?);
+            changes.push(SourceChange::Rename {
+                old_path,
+                new_path,
+                old_digest,
+                new_digest,
+            });
+            continue;
+        }
+        let path = normalize_rel_path(parts.get(index).copied()?)?;
+        index += 1;
+        match status {
+            "A" => {
+                let new_digest = sha256_bytes(&fs::read(root.join(&path)).ok()?);
+                changes.push(SourceChange::Add {
+                    new_path: path,
+                    new_digest,
+                });
+            }
+            "D" => {
+                let old_digest = sha256_bytes(&run_bytes(&["show", &format!("HEAD:{path}")])?);
+                changes.push(SourceChange::Delete {
+                    old_path: path,
+                    old_digest,
+                });
+            }
+            _ => {
+                let old_digest = sha256_bytes(&run_bytes(&["show", &format!("HEAD:{path}")])?);
+                let new_digest = sha256_bytes(&fs::read(root.join(&path)).ok()?);
+                changes.push(SourceChange::Modify {
+                    path,
+                    old_digest,
+                    new_digest,
+                });
+            }
+        }
+    }
+
+    let mut untracked_files = Vec::new();
+    for raw_path in std::str::from_utf8(&untracked_raw)
+        .ok()?
+        .split('\0')
+        .filter(|path| !path.is_empty())
+    {
+        let path = normalize_rel_path(raw_path)?;
+        let bytes = fs::read(root.join(&path)).ok()?;
+        let new_digest = sha256_bytes(&bytes);
+        changes.push(SourceChange::Add {
+            new_path: path.clone(),
+            new_digest,
+        });
+        untracked_files.push((path, bytes));
+    }
+
+    let changes = infer_unstaged_renames(changes);
+    let mut changes = changes;
+    changes.sort_by(|left, right| {
+        left.observation_path()
+            .encode_utf16()
+            .cmp(right.observation_path().encode_utf16())
+            .then_with(|| left.kind().encode_utf16().cmp(right.kind().encode_utf16()))
+    });
+
+    let tracked_patch = run_bytes(&[
+        "diff",
+        "--binary",
+        "--full-index",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "HEAD",
+        "--",
+        ".",
+    ])?;
+    let mut hunk_ids = semctx_observed_diff::observe_diff(identity, &tracked_patch)
+        .ok()?
+        .into_iter()
+        .map(|hunk| hunk.identity)
+        .collect::<Vec<_>>();
+    for (path, bytes) in untracked_files {
+        if bytes.contains(&0) {
+            continue;
+        }
+        let patch = synthetic_add_patch(&path, &bytes)?;
+        for hunk in semctx_observed_diff::observe_diff(identity, patch.as_bytes()).ok()? {
+            hunk_ids.push(hunk.identity);
+        }
+    }
+    hunk_ids.sort_by(|left, right| left.encode_utf16().cmp(right.encode_utf16()));
+    hunk_ids.dedup();
+
+    digest_canonical(&json!({
+        "domain": "SEMCTX_CANDIDATE_DIFF_V1",
+        "changes": changes.into_iter().map(SourceChange::into_json).collect::<Vec<_>>(),
+        "observedHunkIds": hunk_ids,
     }))
-    .ok()?;
-    Some(json!({
-        "repositoryIdentity":identity,
-        "headCommit":baseline["planningCommit"],"workingDiffHash":diff,
-        "indexFreshnessVerdict":"FRESH","currentFreshnessSealHash":baseline["freshnessSealHash"],
-    }))
+    .ok()
+}
+
+#[cfg(feature = "handoff-explain-preview")]
+fn normalize_rel_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().replace('\\', "/");
+    if trimmed.is_empty() || trimmed.starts_with('/') {
+        return None;
+    }
+    Some(trimmed.strip_prefix("./").unwrap_or(&trimmed).to_owned())
+}
+
+#[cfg(feature = "handoff-explain-preview")]
+fn infer_unstaged_renames(changes: Vec<SourceChange>) -> Vec<SourceChange> {
+    let mut deletes_by_digest: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut adds_by_digest: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (index, change) in changes.iter().enumerate() {
+        match change {
+            SourceChange::Delete { old_digest, .. } => {
+                deletes_by_digest.entry(old_digest).or_default().push(index);
+            }
+            SourceChange::Add { new_digest, .. } => {
+                adds_by_digest.entry(new_digest).or_default().push(index);
+            }
+            SourceChange::Modify { .. } | SourceChange::Rename { .. } => {}
+        }
+    }
+    let mut consumed = vec![false; changes.len()];
+    let mut renames = Vec::new();
+    for (digest, deletes) in deletes_by_digest {
+        let Some(adds) = adds_by_digest.get(digest) else {
+            continue;
+        };
+        if deletes.len() != 1 || adds.len() != 1 {
+            continue;
+        }
+        let delete_index = deletes[0];
+        let add_index = adds[0];
+        consumed[delete_index] = true;
+        consumed[add_index] = true;
+        if let (
+            SourceChange::Delete {
+                old_path,
+                old_digest,
+            },
+            SourceChange::Add {
+                new_path,
+                new_digest,
+            },
+        ) = (&changes[delete_index], &changes[add_index])
+        {
+            renames.push(SourceChange::Rename {
+                old_path: old_path.clone(),
+                new_path: new_path.clone(),
+                old_digest: old_digest.clone(),
+                new_digest: new_digest.clone(),
+            });
+        }
+    }
+    let mut result = changes
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, change)| (!consumed[index]).then_some(change))
+        .collect::<Vec<_>>();
+    result.extend(renames);
+    result
+}
+
+#[cfg(feature = "handoff-explain-preview")]
+fn synthetic_add_patch(path: &str, bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let had_final_newline = text.ends_with('\n');
+    let lines: Vec<&str> = if text.is_empty() {
+        Vec::new()
+    } else {
+        text.strip_suffix('\n')
+            .unwrap_or(text)
+            .split('\n')
+            .collect()
+    };
+    let mut body = String::new();
+    for line in &lines {
+        body.push('+');
+        body.push_str(line);
+        body.push('\n');
+    }
+    if !had_final_newline && !lines.is_empty() {
+        body.push_str("\\ No newline at end of file\n");
+    }
+    let digest = format!("{:x}", Sha256::digest(bytes));
+    Some(format!(
+        "diff --git a/{path} b/{path}\nnew file mode 100644\nindex {}..{digest}\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{} @@\n{body}",
+        "0".repeat(40),
+        lines.len(),
+    ))
+}
+
+#[cfg(feature = "handoff-explain-preview")]
+fn sha256_bytes(bytes: &[u8]) -> String {
+    format!("sha256:{:x}", Sha256::digest(bytes))
 }
 
 #[cfg(feature = "handoff-explain-preview")]

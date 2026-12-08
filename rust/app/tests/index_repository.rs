@@ -1112,7 +1112,16 @@ fn git(root: &Path, args: &[&str]) {
             "GIT_CONFIG_GLOBAL",
             if cfg!(windows) { "NUL" } else { "/dev/null" },
         )
-        .args(["-c", "core.autocrlf=false", "-c", "core.hooksPath="])
+        .args([
+            "-c",
+            "core.autocrlf=false",
+            "-c",
+            "core.hooksPath=",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+        ])
         .args(args)
         .output()
         .unwrap();

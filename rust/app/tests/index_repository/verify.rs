@@ -546,14 +546,14 @@ fn verify_diff_record_publishes_v3_baseline_and_refuses_untracked_inputs() {
     fs::write(root.join("src/untracked.ts"), "export const extra = 1;\n").unwrap();
     refuses(
         verify_cli(&binary, &root, &["--record", "--json"]),
-        "CONTROL_INPUTS_UNSAFE",
+        "INVALID_TASK_INPUT",
     );
     assert_eq!(fs::read(&baseline_path).unwrap(), prior_bytes);
 
     git(&root, &["add", "-N", "src/untracked.ts"]);
     refuses(
         verify_cli(&binary, &root, &["--record", "--json"]),
-        "CONTROL_INPUTS_UNSAFE",
+        "INVALID_TASK_INPUT",
     );
     assert_eq!(fs::read(&baseline_path).unwrap(), prior_bytes);
 
@@ -565,7 +565,7 @@ fn verify_diff_record_publishes_v3_baseline_and_refuses_untracked_inputs() {
     );
     refuses(
         verify_cli(&binary, &root, &["--record", "--json"]),
-        "CONTROL_INPUTS_UNSAFE",
+        "INVALID_TASK_INPUT",
     );
     assert_eq!(fs::read(&baseline_path).unwrap(), prior_bytes);
     git(

@@ -62,6 +62,7 @@ fn matches_hash(value: &Value, member: &str, domain: &[u8]) -> bool {
     expected == format!("sha256:{:x}", digest.finalize())
 }
 
+#[cfg(all(feature = "handoff-explain-preview", feature = "resume-v2-preview"))]
 pub fn descriptive_step_ids(change_set: &Value) -> Option<Vec<&str>> {
     let expectations = change_set["semanticExpectations"]
         .as_array()?

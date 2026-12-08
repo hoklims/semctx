@@ -87,7 +87,7 @@ pub(super) fn publish_baseline(
 
 fn map_recordable_error(error: std::io::Error) -> Failure {
     if is_recordable_git_refusal(&error) {
-        coded("CONTROL_INPUTS_UNSAFE", error)
+        coded("INVALID_TASK_INPUT", error)
     } else {
         coded("GIT_ERROR", error)
     }

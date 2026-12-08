@@ -1949,8 +1949,14 @@ describe("project-managed hooks (ADR 0029) — hook bypass and the hook-surface 
 
   it("replays: a restaging pre-commit hook is allowed at commit time and its drift is caught at push time", () => {
     const repo = mkdtempSync(join(tmpdir(), "semctx-guard-project-managed-"));
+    const pluginRoot = mkdtempSync(join(tmpdir(), "semctx-guard-project-plugin-"));
     const git = (args: string[]) => execFileSync("git", args, { cwd: repo, stdio: "ignore" });
     try {
+      mkdirSync(join(pluginRoot, "dist"), { recursive: true });
+      writeFileSync(
+        join(pluginRoot, "dist", "semctx.js"),
+        `if (process.argv.includes("--version")) process.stdout.write(${JSON.stringify(PLUGIN_VERSION)}); else process.exit(1);\n`,
+      );
       git(["init"]);
       writeFileSync(join(repo, ".gitignore"), ".semctx/\n");
       writeFileSync(join(repo, "a.ts"), "export const a = 1;\n");
@@ -1971,6 +1977,7 @@ describe("project-managed hooks (ADR 0029) — hook bypass and the hook-surface 
       const guard = resolve(import.meta.dir, "../hooks/semctx-guard.mjs");
       const run = (command: string) => spawnSync("node", [guard], {
         cwd: repo,
+        env: { ...process.env, CLAUDE_PLUGIN_ROOT: pluginRoot },
         input: JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd: repo }),
         encoding: "utf8",
       });
@@ -2022,6 +2029,7 @@ describe("project-managed hooks (ADR 0029) — hook bypass and the hook-surface 
       expect(run("git commit -m x").status).toBe(2);
     } finally {
       rmSync(repo, { recursive: true, force: true });
+      rmSync(pluginRoot, { recursive: true, force: true });
     }
   }, 30_000);
 });

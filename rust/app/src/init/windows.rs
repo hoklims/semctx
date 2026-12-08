@@ -55,7 +55,7 @@ fn publish_setup_scaffold_inner(
     if let Some(notify) = progress.as_deref_mut() {
         notify(SetupScaffoldPhase::Started);
     }
-    let workspace = repository.create_workspace(scaffold.policy)?;
+    let workspace = repository.create_workspace(scaffold.policy, false)?;
     if let Some(notify) = progress {
         notify(SetupScaffoldPhase::Configured);
         match fs::symlink_metadata(workspace.directory.join("semantic")) {

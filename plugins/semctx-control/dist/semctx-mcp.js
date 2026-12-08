@@ -1,14 +1,14 @@
 #!/usr/bin/env node
-"use strict";
-const { spawnSync } = require("node:child_process");
-const { existsSync, realpathSync } = require("node:fs");
-const { dirname, isAbsolute, join } = require("node:path");
+import { spawnSync } from "node:child_process";
+import { existsSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const TOOL = "semctx-mcp";
 const ext = process.platform === "win32" ? ".exe" : "";
 const exe = TOOL + ext;
 const cliExe = "semctx" + ext;
-const selfFile = realpathSync(__filename);
+const selfFile = realpathSync(fileURLToPath(import.meta.url));
 const distDir = dirname(selfFile);
 const pluginRoot = dirname(distDir);
 const cliArgs = process.argv.slice(2);
