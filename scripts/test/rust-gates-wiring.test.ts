@@ -65,9 +65,9 @@ function wiringProblems(text: string): string[] {
         .map(manifest => nativeCommand(operation, manifest))),
   ]);
   enforceStep(native, "Discover and execute native product workspaces", ['cargo run --manifest-path tools/gates/Cargo.toml --locked -- rust-test --root "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/native-product-tests.json"']);
-  enforceStep(native, "Qualify the actual CLI and MCP artifacts", ['"$QUALIFICATION_BIN" --cli "$GITHUB_WORKSPACE/apps/cli/dist/index.js" --mcp "$GITHUB_WORKSPACE/plugins/semctx-control/dist/semctx-mcp.js" --runtime "$(bun -p process.execPath)" --out "$RUNNER_TEMP/qualification" --plan "$RUNNER_TEMP/plan/gate-plan.json" --os "$SEMCTX_QUALIFICATION_OS"']);
+  enforceStep(native, "Qualify the actual CLI and MCP artifacts", ['"$QUALIFICATION_BIN" --cli "$RUNNER_TEMP/native-artifacts/$SEMCTX_QUALIFICATION_OS/bin/semctx$SEMCTX_NATIVE_EXE" --mcp "$RUNNER_TEMP/native-artifacts/$SEMCTX_QUALIFICATION_OS/bin/semctx-mcp$SEMCTX_NATIVE_EXE" --runtime native --out "$RUNNER_TEMP/qualification" --plan "$RUNNER_TEMP/plan/gate-plan.json" --os "$SEMCTX_QUALIFICATION_OS"']);
   enforceStep(required, "Verify all planned lane receipts", ['tools/gates/target/release/semctx-gates aggregate --root "$GITHUB_WORKSPACE" --plan "$RUNNER_TEMP/plan/gate-plan.json" --receipts "$RUNNER_TEMP/receipts"']);
-  enforceStep(required, "Verify all native qualification reports", ['tools/qualification/target/release/semctx-qualification verify --reports "$RUNNER_TEMP/qualifications" --plan "$RUNNER_TEMP/plan/gate-plan.json" --cli "$GITHUB_WORKSPACE/apps/cli/dist/index.js" --mcp "$GITHUB_WORKSPACE/plugins/semctx-control/dist/semctx-mcp.js"']);
+  enforceStep(required, "Verify all native qualification reports", ['tools/qualification/target/release/semctx-qualification verify --reports "$RUNNER_TEMP/qualifications" --plan "$RUNNER_TEMP/plan/gate-plan.json" --runtime native --native-artifacts "$RUNNER_TEMP/native-artifacts"']);
   if (gates.env?.GATE_BIN !== "tools/gates/target/release/semctx-gates${{ matrix.os == 'windows-latest' && '.exe' || '' }}") problems.push("gate executable identity changed or unsupported job env context");
   if (native.env?.QUALIFICATION_BIN !== "tools/qualification/target/release/semctx-qualification${{ matrix.os == 'windows-latest' && '.exe' || '' }}") problems.push("qualification executable identity changed or unsupported job env context");
   if (!commands(plan).includes("ci-plan --root")) problems.push("Rust planner is missing");
@@ -118,7 +118,8 @@ function wiringProblems(text: string): string[] {
     if (!nativeCommands.includes(`cargo test --manifest-path tools/${crate}/Cargo.toml --locked`)) problems.push(`native ${crate} tests are missing`);
   }
   if (nativeCommands.includes("--no-run")) problems.push("compilation is not test execution");
-  if (!nativeCommands.includes("--cli") || !nativeCommands.includes("--mcp") || !nativeCommands.includes("--plan") || !nativeCommands.includes("--os")) problems.push("artifact qualification inputs are incomplete");
+  if (!nativeCommands.includes("--cli") || !nativeCommands.includes("--mcp") || !nativeCommands.includes("--runtime native") || !nativeCommands.includes("--plan") || !nativeCommands.includes("--os")) problems.push("artifact qualification inputs are incomplete");
+  if (!commands(required).includes("--runtime native") || !commands(required).includes("--native-artifacts")) problems.push("native artifact verification inputs are incomplete");
   for (const [name, job] of Object.entries({ gates, native, preview, required })) {
     if (job["continue-on-error"] || job.steps?.some(step => step["continue-on-error"])) problems.push(`${name} may ignore failure`);
   }
@@ -178,6 +179,7 @@ describe("Rust gate invocation and admission", () => {
       ["needs: [plan, gates, rust-gates, native-preview-smoke]", "needs: [plan, gates, rust-gates]"],
       ["aggregate --root", "aggregate-disabled --root"],
       ["semctx-qualification verify --reports", "semctx-qualification report-only --reports"],
+      ["--runtime native --native-artifacts", "--runtime native"],
       ['test "$RUST_RESULT" = "success"', "true"],
       ["name: semctx-required\n    if: always()", "name: semctx-required\n    if: success()"],
       ["cargo test --manifest-path tools/gates/Cargo.toml --locked", "cargo test --manifest-path tools/gates/Cargo.toml --locked --no-run"],

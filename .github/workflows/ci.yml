@@ -207,6 +207,7 @@ jobs:
     env:
       QUALIFICATION_BIN: tools/qualification/target/release/semctx-qualification${{ matrix.os == 'windows-latest' && '.exe' || '' }}
       SEMCTX_PROCESS_HELPER: ${{ github.workspace }}/tools/gates/target/debug/semctx-gates${{ matrix.os == 'windows-latest' && '.exe' || '' }}
+      SEMCTX_NATIVE_EXE: ${{ matrix.os == 'windows-latest' && '.exe' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -292,19 +293,28 @@ jobs:
           name: rust-gate-plan
           path: ${{ runner.temp }}/plan
       - name: Build the candidate CLI and the native qualification runner
+        env:
+          SEMCTX_QUALIFICATION_OS: ${{ matrix.os }}
         run: |
-          bun run cli:build
+          bun scripts/build-native-product.ts "$RUNNER_TEMP/native-artifacts/$SEMCTX_QUALIFICATION_OS" --plan "$RUNNER_TEMP/plan/gate-plan.json"
           cargo build --manifest-path tools/qualification/Cargo.toml --locked --release
       - name: Qualify the actual CLI and MCP artifacts
         env:
           SEMCTX_QUALIFICATION_OS: ${{ matrix.os }}
-        run: '"$QUALIFICATION_BIN" --cli "$GITHUB_WORKSPACE/apps/cli/dist/index.js" --mcp "$GITHUB_WORKSPACE/plugins/semctx-control/dist/semctx-mcp.js" --runtime "$(bun -p process.execPath)" --out "$RUNNER_TEMP/qualification" --plan "$RUNNER_TEMP/plan/gate-plan.json" --os "$SEMCTX_QUALIFICATION_OS"'
+        run: '"$QUALIFICATION_BIN" --cli "$RUNNER_TEMP/native-artifacts/$SEMCTX_QUALIFICATION_OS/bin/semctx$SEMCTX_NATIVE_EXE" --mcp "$RUNNER_TEMP/native-artifacts/$SEMCTX_QUALIFICATION_OS/bin/semctx-mcp$SEMCTX_NATIVE_EXE" --runtime native --out "$RUNNER_TEMP/qualification" --plan "$RUNNER_TEMP/plan/gate-plan.json" --os "$SEMCTX_QUALIFICATION_OS"'
       - name: Retain the qualification evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rust-qualification-${{ matrix.os }}
           path: ${{ runner.temp }}/qualification/
+          if-no-files-found: error
+      - name: Retain the candidate native artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-native-artifacts-${{ matrix.os }}
+          path: ${{ runner.temp }}/native-artifacts/
           if-no-files-found: error
 
   native-preview-smoke:
@@ -4817,12 +4827,6 @@ jobs:
         run: |
           cargo build --manifest-path tools/gates/Cargo.toml --locked --release
           cargo build --manifest-path tools/qualification/Cargo.toml --locked --release
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.3
-      - run: bun install --frozen-lockfile
-      - name: Rebuild the expected candidate artifact identity
-        run: bun run cli:build
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: rust-gate-plan
@@ -4836,7 +4840,12 @@ jobs:
         with:
           pattern: rust-qualification-*
           path: ${{ runner.temp }}/qualifications
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: rust-native-artifacts-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/native-artifacts
       - name: Verify all planned lane receipts
         run: tools/gates/target/release/semctx-gates aggregate --root "$GITHUB_WORKSPACE" --plan "$RUNNER_TEMP/plan/gate-plan.json" --receipts "$RUNNER_TEMP/receipts"
       - name: Verify all native qualification reports
-        run: tools/qualification/target/release/semctx-qualification verify --reports "$RUNNER_TEMP/qualifications" --plan "$RUNNER_TEMP/plan/gate-plan.json" --cli "$GITHUB_WORKSPACE/apps/cli/dist/index.js" --mcp "$GITHUB_WORKSPACE/plugins/semctx-control/dist/semctx-mcp.js"
+        run: tools/qualification/target/release/semctx-qualification verify --reports "$RUNNER_TEMP/qualifications" --plan "$RUNNER_TEMP/plan/gate-plan.json" --runtime native --native-artifacts "$RUNNER_TEMP/native-artifacts"

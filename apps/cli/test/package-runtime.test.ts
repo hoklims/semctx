@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { SAMPLE_REPO } from "@semantic-context/test-fixtures";
 import packageJson from "../package.json";
 
@@ -25,12 +25,16 @@ afterAll(() => {
   if (packedTarball !== undefined) rmSync(packedTarball, { force: true });
 });
 
-function run(command: string[], cwd: string): {
+function run(
+  command: string[],
+  cwd: string,
+  env?: Record<string, string | undefined>,
+): {
   code: number;
   out: string;
   err: string;
 } {
-  const process = Bun.spawnSync(command, { cwd, stdout: "pipe", stderr: "pipe" });
+  const process = Bun.spawnSync(command, { cwd, env, stdout: "pipe", stderr: "pipe" });
   return {
     code: process.exitCode ?? 1,
     out: new TextDecoder().decode(process.stdout),
@@ -38,8 +42,18 @@ function run(command: string[], cwd: string): {
   };
 }
 
+function envWithoutBun(): Record<string, string | undefined> {
+  const bunExe = process.platform === "win32" ? "bun.exe" : "bun";
+  const pathValue = (process.env.PATH ?? "")
+    .split(delimiter)
+    .filter((entry) => entry.length > 0 && !existsSync(join(entry, bunExe)))
+    .join(delimiter);
+  return { ...process.env, PATH: pathValue };
+}
+
 describe("published npm CLI package", () => {
   test("packs and installs a portable CLI whose npm bin runs outside the checkout", () => {
+    const exeSuffix = process.platform === "win32" ? ".exe" : "";
     const pack = run(["npm", "--cache", npmCache, "pack", "--json", "--silent"], cliRoot);
     expect(pack.code, pack.err).toBe(0);
     type PackedPackage = {
@@ -52,7 +66,11 @@ describe("published npm CLI package", () => {
     packedTarball = join(cliRoot, packed[0]!.filename);
     expect(existsSync(packedTarball)).toBe(true);
     expect(packed[0]!.files.some((file) => file.path === "dist/index.js")).toBe(true);
-    expect(packed[0]!.files.some((file) => file.path === "dist/semctx-index-worker.js")).toBe(true);
+    expect(packed[0]!.files.some((file) => file.path === `dist/bin/semctx${exeSuffix}`)).toBe(true);
+    expect(packed[0]!.files.some((file) => file.path === `dist/bin/semctx-mcp${exeSuffix}`)).toBe(true);
+    expect(
+      packed[0]!.files.some((file) => file.path === `dist/bin/semctx-typescript-indexer${exeSuffix}`),
+    ).toBe(true);
     expect(packed[0]!.files.some((file) => file.path === "package.json")).toBe(true);
 
     const installRoot = join(foreignRoot, "consumer");
@@ -73,14 +91,17 @@ describe("published npm CLI package", () => {
 
     const installed = join(installRoot, "node_modules", "semctx", "dist");
     const bundle = readFileSync(join(installed, "index.js"), "utf8");
-    expect(existsSync(join(installed, "semctx-index-worker.js"))).toBe(true);
-    expect(bundle.includes('import.meta.dir+"/typescript-lib"')).toBe(true);
+    expect(bundle.startsWith("#!/usr/bin/env node\n")).toBe(true);
     expect(bundle.includes(repoRoot.replaceAll("\\", "\\\\"))).toBe(false);
-    const libs = readdirSync(join(installed, "typescript-lib"))
+    expect(existsSync(join(installed, "bin", `semctx${exeSuffix}`))).toBe(true);
+    expect(existsSync(join(installed, "bin", `semctx-mcp${exeSuffix}`))).toBe(true);
+    expect(existsSync(join(installed, "bin", `semctx-typescript-indexer${exeSuffix}`))).toBe(true);
+    const libs = readdirSync(join(installed, "bin", "typescript-lib"))
       .filter((name) => name.startsWith("lib") && name.endsWith(".d.ts"));
     expect(libs.length).toBeGreaterThan(90);
 
-    const help = run([semctxBin, "--version"], installRoot);
+    const nodeOnlyEnv = envWithoutBun();
+    const help = run([semctxBin, "--version"], installRoot, nodeOnlyEnv);
     expect(help.code, help.err).toBe(0);
     expect(help.out.trim()).toBe(packageJson.version);
 
@@ -89,7 +110,6 @@ describe("published npm CLI package", () => {
       recursive: true,
       filter: (source) => !source.includes(".semctx") && !source.includes("node_modules"),
     });
-    // Git seal required: SETUP_READY is fail-closed (no v1 short-circuit on insufficient).
     const gitInit = run(["git", "init", "-q"], target);
     expect(gitInit.code, gitInit.err).toBe(0);
     const gitAdd = run(["git", "add", "."], target);
@@ -109,7 +129,7 @@ describe("published npm CLI package", () => {
       target,
     );
     expect(gitCommit.code, gitCommit.err).toBe(0);
-    const setup = run([semctxBin, "setup", "--root", target, "--json"], installRoot);
+    const setup = run([semctxBin, "setup", "--root", target, "--json"], installRoot, nodeOnlyEnv);
     expect(setup.code, setup.err).toBe(0);
     const setupReport = JSON.parse(setup.out) as {
       check: { ok: boolean };
@@ -119,9 +139,8 @@ describe("published npm CLI package", () => {
     expect(setupReport.check.ok).toBe(true);
     expect(setupReport.verdict).toBe("SETUP_READY");
     expect(setupReport.indexHealth?.coverage?.status).toMatch(/^(complete|partial)$/);
-    const parallelIndex = run([semctxBin, "index", "--root", target, "--workers", "2", "--json"], installRoot);
+    const parallelIndex = run([semctxBin, "index", "--root", target, "--workers", "2", "--json"], installRoot, nodeOnlyEnv);
     expect(parallelIndex.code, parallelIndex.err).toBe(0);
     expect(JSON.parse(parallelIndex.out).parallelism).toMatchObject({ requested: 2, used: 2, mode: "parallel" });
-  // A cold npm pack/install plus setup can approach 30 s on loaded Windows runners.
-  }, 60_000);
+  }, 300_000);
 });

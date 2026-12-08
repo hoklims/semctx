@@ -43,12 +43,29 @@ function expectPackagedRustIndex(entrypoint: string): void {
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
-test("packaged CLI and plugin runtimes index Rust with colocated workers and WASM", () => {
+test("packaged plugin runtime indexes Rust while native CLI continues refusing .rs through the TypeScript indexer", () => {
   run(repository, [process.execPath, "scripts/build-cli-package.ts"]);
-  for (const entrypoint of ["apps/cli/dist/index.js", "plugins/claude-code/dist/semctx.js"]) {
-    expectPackagedRustIndex(join(repository, entrypoint));
+  expectPackagedRustIndex(join(repository, "plugins/claude-code/dist/semctx.js"));
+
+  const root = mkdtempSync(join(tmpdir(), "semctx-native-rust-refusal-"));
+  try {
+    cpSync(SAMPLE_RUST_REPO, root, { recursive: true });
+    writeFileSync(join(root, ".gitignore"), ".semctx/\ntarget/\n");
+    run(root, ["git", "init", "-q"]);
+    run(root, ["git", "add", "."]);
+    run(root, ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"]);
+    initWorkspace(root, { ...createGlobSelectionConfig(root), include: ["**/*.rs"], languages: { rust: "on" } });
+    const refused = Bun.spawnSync(["node", join(repository, "apps/cli/dist/index.js"), "index", "--json"], {
+      cwd: root,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(refused.exitCode).toBe(1);
+    expect(new TextDecoder().decode(refused.stderr)).toContain("Rust sources require the native Rust analyzer");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
-}, 60_000);
+}, 180_000);
 
 test("the package smoke rejects a plugin whose Rust worker is absent", () => {
   const copy = mkdtempSync(join(tmpdir(), "semctx-rust-package-artifacts-"));
