@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 
+mod general;
 mod patch;
+
+pub use general::{DiffVerification, NodeRangeSide, compute_diff};
 
 use semctx_co_change::CoChange;
 pub use semctx_observed_diff::DiffHunk;
@@ -235,7 +238,8 @@ fn touches(hunk: &DiffHunk, (start, end): (u32, u32), source: Source<'_>) -> boo
         | Source::Provided { .. }
         | Source::PythonReplacement { .. }
         | Source::PythonWorkspaceReplacement => hunk.old,
-        Source::AdditiveRange => hunk.new,
+        Source::General(NodeRangeSide::Old) => hunk.old,
+        Source::AdditiveRange | Source::General(NodeRangeSide::New) => hunk.new,
     };
     if coordinate.lines == 0 {
         return coordinate.start >= start && coordinate.start < end;
@@ -348,7 +352,7 @@ pub fn compute_provided_globs_v2_diff(
         }
     }
     Ok(compute_verification(
-        || Ok(files),
+        || Ok((files, HashSet::new())),
         rows,
         config,
         &[],
@@ -451,6 +455,7 @@ fn validate_sql_v2_replacement(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source<'a> {
     WorkingTree,
+    General(NodeRangeSide),
     Provided {
         partial: &'a [&'a str],
     },
@@ -480,6 +485,7 @@ pub fn compute_legacy_additive_range(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ConfigScope<'a> {
+    General,
     GlobsV2,
     Legacy,
     VerifiedPython,
@@ -887,7 +893,7 @@ fn compute_legacy(
     config_scope: ConfigScope<'_>,
 ) -> Result<LegacyVerification, VerifyDiffError> {
     compute_verification(
-        || patch::modified_files(patch),
+        || patch::modified_files(patch).map(|files| (files, HashSet::new())),
         rows,
         config,
         co_changes,
@@ -897,7 +903,8 @@ fn compute_legacy(
 }
 
 fn compute_verification<'a>(
-    modified_files: impl FnOnce() -> Result<patch::ModifiedFiles<'a>, VerifyDiffError>,
+    modified_files: impl FnOnce()
+        -> Result<(patch::ModifiedFiles<'a>, HashSet<&'a str>), VerifyDiffError>,
     rows: &Value,
     config: &Value,
     co_changes: &[CoChange],
@@ -906,6 +913,7 @@ fn compute_verification<'a>(
 ) -> Result<LegacyVerification, VerifyDiffError> {
     let config = Config::deserialize(config).map_err(|_| VerifyDiffError::UnsupportedConfig)?;
     let valid_config = match config_scope {
+        ConfigScope::General => matches!(config.version, 1 | 2),
         ConfigScope::Legacy => config.version == 1,
         ConfigScope::GlobsV2 | ConfigScope::VerifiedSqlV2 | ConfigScope::StaleVerifiedSqlV2(_) => {
             config.version == 2
@@ -927,7 +935,7 @@ fn compute_verification<'a>(
     {
         return Err(VerifyDiffError::UnsupportedConfig);
     }
-    let files = modified_files()?;
+    let (files, whole_files) = modified_files()?;
     if source == Source::AdditiveRange && files.values().flatten().any(|hunk| hunk.old.lines != 0) {
         return Err(VerifyDiffError::UnsupportedPatch);
     }
@@ -970,11 +978,13 @@ fn compute_verification<'a>(
         .filter(|node| candidate(node, &files))
         .collect();
     let impacted_nodes = sorted_nodes(candidates.iter().copied().filter(|node| {
-        node.range().is_none_or(|range| {
-            node.file_path
-                .and_then(|path| files.get(path))
-                .is_some_and(|hunks| hunks.iter().any(|hunk| touches(hunk, range, source)))
-        })
+        node.file_path
+            .is_some_and(|path| whole_files.contains(path))
+            || node.range().is_none_or(|range| {
+                node.file_path
+                    .and_then(|path| files.get(path))
+                    .is_some_and(|hunks| hunks.iter().any(|hunk| touches(hunk, range, source)))
+            })
     }));
     let impacted_ids: HashSet<_> = impacted_nodes.iter().map(|node| node.id).collect();
     let mut impacted_claims: Vec<_> = facts
@@ -1086,9 +1096,11 @@ fn compute_verification<'a>(
     } else {
         "PASS"
     };
+    let mut changed_files: Vec<_> = files.keys().copied().collect();
+    changed_files.sort_by(|left, right| left.encode_utf16().cmp(right.encode_utf16()));
     let mut report = json!({
          "schemaVersion": 1, "verdict": verdict, "base": null, "head": head, "mergeBase": null, "range": null,
-        "changedFiles": files.keys().collect::<Vec<_>>(),
+        "changedFiles": changed_files,
         "changedSymbols": impacted_nodes.iter().filter(|node| SYMBOL_KINDS.contains(&node.kind)).map(|node| node.symbol()).collect::<Vec<_>>(),
         "impactedContracts": impacted_claims.iter().filter(|claim| claim.kind == "contract").map(|claim| claim.report()).collect::<Vec<_>>(),
         "impactedInvariants": invariant_claims.iter().map(|claim| claim.report()).collect::<Vec<_>>(),
