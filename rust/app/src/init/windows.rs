@@ -293,12 +293,30 @@ impl Repository {
         Ok(Some(gitignore))
     }
 
-    fn create_workspace(&self, disk_policy: &str) -> io::Result<Workspace> {
+    fn create_workspace(&self, disk_policy: &str, already: bool) -> io::Result<Workspace> {
         let directory = self.root.join(".semctx");
-        fs::create_dir(&directory)?;
+        if !already {
+            fs::create_dir(&directory)?;
+        }
         let handle = open_directory(&directory)?;
-        fs::create_dir(directory.join("context-packs"))?;
-        publish_new(&directory, "config.json", disk_policy.as_bytes())?;
+        let context_packs = directory.join("context-packs");
+        match fs::symlink_metadata(&context_packs) {
+            Ok(meta) if entry_kind(&meta) == Entry::Directory => {}
+            Ok(_) => return Err(invalid_path()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir(&context_packs)?
+            }
+            Err(error) => return Err(error),
+        }
+        let config_path = directory.join("config.json");
+        match fs::symlink_metadata(&config_path) {
+            Ok(meta) if entry_kind(&meta) != Entry::File => return Err(invalid_path()),
+            Ok(_) => publish_replace(&directory, "config.json", disk_policy.as_bytes())?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                publish_new(&directory, "config.json", disk_policy.as_bytes())?
+            }
+            Err(error) => return Err(error),
+        }
         Ok(Workspace {
             directory,
             _handle: handle,
@@ -324,17 +342,17 @@ pub(super) fn run(root: &Path, json: bool) -> Option<Outcome> {
     {
         return None;
     }
-    match repository.entry(".semctx").ok()? {
+    let already = match repository.entry(".semctx").ok()? {
         Some(Entry::Reparse) => return Some(workspace_refusal(root, true)),
-        Some(Entry::Directory) => return None,
+        Some(Entry::Directory) => true,
         Some(_) => return Some(workspace_refusal(root, false)),
-        None => {}
-    }
+        None => false,
+    };
     let plan = repository.plan_gitignore().ok()??;
-    let (disk_policy, payload) = init_report(root, repository.path(), |name| {
+    let (disk_policy, payload) = init_report(root, repository.path(), already, |name| {
         repository.target_exists(name)
     })?;
-    let result = initialize(&repository, &disk_policy, plan);
+    let result = initialize(&repository, &disk_policy, plan, already);
     Some(completed(root, json, payload, result))
 }
 
@@ -342,9 +360,18 @@ fn initialize(
     repository: &Repository,
     disk_policy: &str,
     plan: Gitignore,
+    already: bool,
 ) -> Result<Option<&'static str>, Box<dyn Error>> {
-    let workspace = repository.create_workspace(disk_policy)?;
-    semctx_index_write::initialize_pristine_index(&workspace.database_path())?;
+    let workspace = repository.create_workspace(disk_policy, already)?;
+    let database = workspace.database_path();
+    match fs::symlink_metadata(&database) {
+        Ok(meta) if entry_kind(&meta) == Entry::File => {}
+        Ok(_) => return Err(invalid_path().into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            semctx_index_write::initialize_pristine_index(&database)?;
+        }
+        Err(error) => return Err(error.into()),
+    }
     Ok(repository.apply_gitignore(plan)?)
 }
 
@@ -419,6 +446,17 @@ pub(crate) fn publish_new(directory: &Path, leaf: &str, bytes: &[u8]) -> io::Res
     temporary.write_all(bytes)?;
     temporary
         .persist_noclobber(directory.join(leaf))
+        .map(|_| ())
+        .map_err(|error| error.error)
+}
+
+fn publish_replace(directory: &Path, leaf: &str, bytes: &[u8]) -> io::Result<()> {
+    let mut temporary = tempfile::Builder::new()
+        .prefix(".semctx-init-")
+        .tempfile_in(directory)?;
+    temporary.write_all(bytes)?;
+    temporary
+        .persist(directory.join(leaf))
         .map(|_| ())
         .map_err(|error| error.error)
 }

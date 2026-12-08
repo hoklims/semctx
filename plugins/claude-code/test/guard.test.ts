@@ -48,11 +48,11 @@ const hasHostCompatibleBash = (() => {
     return false;
   }
 })();
-const bashCanRunBun =
+const bashCanRunNode =
   hasHostCompatibleBash &&
   (() => {
     try {
-      execFileSync("bash", ["-c", "command -v bun >/dev/null"], { stdio: "ignore" });
+      execFileSync("bash", ["-c", "command -v node >/dev/null"], { stdio: "ignore" });
       return true;
     } catch {
       return false;
@@ -112,7 +112,7 @@ async function isolatedRecoveryFixture() {
   copyFileSync(join(dirname(GUARD_SCRIPT), "process-budget.mjs"), join(dirname(hook), "process-budget.mjs"));
   writeFileSync(join(root, ".claude-plugin", "plugin.json"), JSON.stringify({ version: PLUGIN_VERSION }));
   const guard = await import(pathToFileURL(hook).href);
-  return { root, guard, env: { ...process.env, PATH: dirname(process.execPath) } };
+  return { root, guard, env: { ...process.env, PATH: dirname(Bun.which("node") ?? process.execPath) } };
 }
 
 function canonicalGitRoot(root: string) {
@@ -602,8 +602,8 @@ describe("guardDecision — diff-hash gate (ADR 0007)", () => {
       writeFileSync(join(root, "hooks", "guard.mjs"), readFileSync(resolve(import.meta.dir, "../hooks/semctx-guard.mjs")));
       copyFileSync(resolve(import.meta.dir, "../hooks/process-budget.mjs"), join(root, "hooks/process-budget.mjs"));
       const isolated = await import(pathToFileURL(join(root, "hooks", "guard.mjs")).href);
-      const bunRoot = dirname(process.execPath);
-      const env = { PATH: bunRoot, CLAUDE_PLUGIN_ROOT: root };
+      const nodeRoot = dirname(Bun.which("node") ?? process.execPath);
+      const env = { PATH: nodeRoot, CLAUDE_PLUGIN_ROOT: root };
       expect(isolated.verifyRecordCommand(env, undefined, root)).toContain("metadata is missing or invalid");
       writeFileSync(join(root, ".claude-plugin", "plugin.json"), JSON.stringify({ version: PLUGIN_VERSION }));
       for (const body of [
@@ -667,7 +667,7 @@ describe("guardDecision — diff-hash gate (ADR 0007)", () => {
       writeFileSync(join(root, ".claude-plugin", "plugin.json"), JSON.stringify({ version: nativeVersion }));
       const command = guard.verifyRecordCommand({ ...env, PATH: bin }, undefined, root);
       expect(command).toContain(`${shellQuote(native)} verify diff --record`);
-      expect(guard.bunOnPath({ PATH: bin })).toBe(false);
+      expect(guard.nodeOnPath({ PATH: bin })).toBe(false);
       const hookUrl = pathToFileURL(join(root, "hooks", "guard.mjs")).href;
       const probe = `import { verifyRecordCommand } from ${JSON.stringify(hookUrl)}; console.log(verifyRecordCommand(process.env, undefined, process.cwd()));`;
       const shadowed = spawnSync(process.execPath, ["-e", probe], { cwd: bin, env: { ...process.env, PATH: "." }, encoding: "utf8" });
@@ -691,7 +691,7 @@ describe("guardDecision — diff-hash gate (ADR 0007)", () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
-  it.skipIf(!bashCanRunBun)("targets a quoted linked worktree instead of the session repository", async () => {
+  it.skipIf(!bashCanRunNode)("targets a quoted linked worktree instead of the session repository", async () => {
     const { root, guard } = await isolatedRecoveryFixture();
     try {
       const repository = createRecoveryRepository(join(root, "repository"));
@@ -712,7 +712,7 @@ describe("guardDecision — diff-hash gate (ADR 0007)", () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
-  it.skipIf(!bashCanRunBun)("replays recovery from a hostile literal repository directory", async () => {
+  it.skipIf(!bashCanRunNode)("replays recovery from a hostile literal repository directory", async () => {
     const { root, guard } = await isolatedRecoveryFixture();
     try {
       const repository = createRecoveryRepository(join(root, "it's a$b`repository $& $'"));
@@ -759,7 +759,7 @@ describe("guardDecision — diff-hash gate (ADR 0007)", () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
-  it.skipIf(!bashCanRunBun)("isolates printed recording from checkout preload and environment", async () => {
+  it.skipIf(!bashCanRunNode)("isolates printed recording from checkout preload and environment", async () => {
     const { root, guard } = await isolatedRecoveryFixture();
     try {
       const repository = createRecoveryRepository(join(root, "hostile repository"));
@@ -1273,7 +1273,7 @@ describe("guard runtime — large working diffs", () => {
     }
   });
 
-  it.skipIf(!bashCanRunBun)(
+  it.skipIf(!bashCanRunNode)(
     "main() prints a verify command that a shell without CLAUDE_PLUGIN_ROOT can actually run",
     () => {
     const repo = mkdtempSync(join(tmpdir(), "semctx-guard-plugin-cli-"));

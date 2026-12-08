@@ -80,9 +80,7 @@ const RUN: RunIdentity = {
 };
 
 const WITNESS: Record<string, string> = {
-  "semctx-index-worker.js": "d".repeat(64),
   "semctx-mcp.js": "a".repeat(64),
-  "semctx-shared.js": "b".repeat(64),
   "semctx.js": "c".repeat(64),
 };
 
@@ -427,7 +425,7 @@ describe("hostile 2 — every layer carries the same commit, not merely the same
 describe("hostile 3 — an installation must be whole, attested and only then executable", () => {
   test("a manifest without one of the runtime bundles fails closed", () => {
     const partial = { ...WITNESS };
-    delete partial["semctx-shared.js"];
+    delete partial["semctx-mcp.js"];
     const proof = proveWith({ codex: { bundles: partial, attested: false } });
     expect(proof.hosts.codex.reasons).toContain("BUNDLE_SET_INCOMPLETE");
     expect(proof.ok).toBe(false);
@@ -497,9 +495,7 @@ describe("hostile 3 — an installation must be whole, attested and only then ex
 describe("hostile 4 — the witness comes from the commit, per plugin, and must agree", () => {
   test("an incomplete witness cannot license any host", () => {
     const thin = {
-      "semctx-index-worker.js": WITNESS["semctx-index-worker.js"]!,
       "semctx-mcp.js": WITNESS["semctx-mcp.js"]!,
-      "semctx-shared.js": null,
       "semctx.js": null,
     };
     const proof = proveWith({}, {}, RELEASE, { codex: thin });
@@ -2261,7 +2257,7 @@ describe("hostile 13 — an invalid authority authorises no effect", () => {
   });
 
   test("an incomplete witness installs nothing on either host", async () => {
-    const { runtime, calls } = fakeRuntime({ missingBlobs: ["semctx-shared.js"] });
+    const { runtime, calls } = fakeRuntime({ missingBlobs: ["semctx-mcp.js"] });
     const proof = await runStableDeliveryProof(LIVE_OPTIONS, runtime);
     expect(proof.ok).toBe(false);
     expect(proof.reasons).toContain("WITNESS_INCOMPLETE");
@@ -2590,9 +2586,7 @@ describe("hostile 15 — the ledger states its own scope", () => {
 describe("proof contract", () => {
   test("declares the exact runtime bundle set the plugins ship", () => {
     expect([...PLUGIN_RUNTIME_BUNDLES].sort()).toEqual([
-      "semctx-index-worker.js",
       "semctx-mcp.js",
-      "semctx-shared.js",
       "semctx.js",
     ]);
   });

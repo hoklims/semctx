@@ -29,8 +29,6 @@ function fixture(): string {
     "packages/github-action/README.md",
     "apps/cli/src/commands/preset.ts",
     "apps/cli/test/init-preset.test.ts",
-    "plugins/claude-code/dist/semctx.js",
-    "plugins/semctx-control/dist/semctx.js",
   ]) {
     write(root, path, `${action}\n`);
   }
@@ -303,10 +301,10 @@ describe("documentation integrity", () => {
     });
   });
 
-  test("rejects a stale pin embedded in a generated plugin bundle", () => {
+  test("rejects a stale pin on a current Action preset surface", () => {
     const root = fixture();
-    write(root, "plugins/claude-code/dist/semctx.js", "uses: hoklims/semctx/packages/github-action@v0.1.18\n");
-    const problems = checkDocumentation(root).filter((problem) => problem.file === "plugins/claude-code/dist/semctx.js");
+    write(root, "apps/cli/src/commands/preset.ts", "uses: hoklims/semctx/packages/github-action@v0.1.18\n");
+    const problems = checkDocumentation(root).filter((problem) => problem.file === "apps/cli/src/commands/preset.ts");
     expect(problems.map((problem) => problem.message)).toEqual([
       `current Action pin must be ${action}`,
       "stale or mutable current Action pin: hoklims/semctx/packages/github-action@v0.1.18",

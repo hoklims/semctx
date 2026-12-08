@@ -36,12 +36,7 @@ const RELEASE_MISSING: &str =
 const CAPTURE_LIMIT: usize = 4 * 1024 * 1024;
 const MANIFEST_LIMIT: usize = 1024 * 1024;
 const BUNDLE_LIMIT: usize = 16 * 1024 * 1024;
-const BUNDLES: &[&str] = &[
-    "semctx-index-worker.js",
-    "semctx-mcp.js",
-    "semctx-shared.js",
-    "semctx.js",
-];
+const BUNDLES: &[&str] = &["semctx-mcp.js", "semctx.js"];
 const MIRROR_NEXT: &str = "the local origin/stable mirror is informational only; without an independent public-release attestation, delivery stays unknown even when snapshot and cache match that mirror";
 const HEAD_DIFFERS: &str = "the checkout is not at the released commit; merging or building 'main' does not update an installed plugin, which is delivered only through the public 'stable' channel";
 

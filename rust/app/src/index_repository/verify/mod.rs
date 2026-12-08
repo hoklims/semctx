@@ -702,6 +702,32 @@ fn write_output_file(root: &Path, requested: &Path, report: &Value) -> Result<()
     })
 }
 
+fn resolve_existing_prefix(path: &Path) -> Result<PathBuf, Failure> {
+    let normalized = normalize_path(path)?;
+    let mut missing = Vec::new();
+    let mut cursor = normalized.as_path();
+    while !cursor.exists() {
+        let Some(name) = cursor.file_name() else {
+            return Ok(normalized);
+        };
+        missing.push(name.to_os_string());
+        let Some(parent) = cursor.parent() else {
+            return Ok(normalized);
+        };
+        cursor = parent;
+    }
+    let mut resolved = fs::canonicalize(cursor).map_err(|_| {
+        coded(
+            "INVALID_TASK_INPUT",
+            "--output must resolve inside the repository root",
+        )
+    })?;
+    for component in missing.into_iter().rev() {
+        resolved.push(component);
+    }
+    Ok(resolved)
+}
+
 fn validate_output_path(root: &Path, requested: &Path) -> Result<PathBuf, Failure> {
     if requested.as_os_str().is_empty() {
         return Err(coded("INVALID_TASK_INPUT", "invalid --output path"));
@@ -711,7 +737,7 @@ fn validate_output_path(root: &Path, requested: &Path) -> Result<PathBuf, Failur
     } else {
         root.join(requested)
     };
-    let clean = normalize_path(&abs)?;
+    let clean = resolve_existing_prefix(&abs)?;
     if !clean.starts_with(root) || clean == root {
         return Err(coded(
             "INVALID_TASK_INPUT",

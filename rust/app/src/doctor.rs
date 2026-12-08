@@ -103,7 +103,8 @@ fn workspace_checks(root: &Path) -> Option<Vec<Value>> {
         Err(_) => return None,
     };
     let health = index_read::mcp_index_health(root)
-        .or_else(|| index_read::doctor_staged_sql_health(root, config.into_json()))?;
+        .or_else(|| index_read::doctor_staged_sql_health(root, config.into_json()))
+        .or_else(|| crate::index_repository::health::observe(root).ok())?;
     let freshness = health["freshness"]["verdict"].as_str()?;
     let binding = health["binding"]["status"].as_str()?;
     let coverage = health["coverage"]["status"].as_str()?;

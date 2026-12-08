@@ -167,3 +167,42 @@ fn refuses_a_linked_gitignore_after_writing_the_pristine_workspace() {
     );
     assert_eq!(fs::read_to_string(outside).unwrap(), "unchanged\n");
 }
+
+#[test]
+fn reinitializing_existing_workspace_is_idempotent_and_preserves_database() {
+    let temp = tempfile::tempdir().unwrap();
+    let parent = temp.path().canonicalize().unwrap();
+    let root = repository(&parent);
+    let first = initialize(&parent, &["--root", "fixture", "--json"]);
+    assert!(first.status.success(), "{first:?}");
+    let first_json: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(first_json["alreadyInitialized"], false);
+
+    let db_path = root.join(".semctx/semctx.db");
+    let before_db = fs::read(&db_path).unwrap();
+    fs::write(
+        root.join(".semctx/config.json"),
+        r#"{"version":1,"custom":true}"#,
+    )
+    .unwrap();
+
+    let second = initialize(&parent, &["--root", "fixture", "--json"]);
+    assert!(second.status.success(), "{second:?}");
+    let second_json: Value = serde_json::from_slice(&second.stdout).unwrap();
+    assert_eq!(second_json["alreadyInitialized"], true);
+    assert_eq!(fs::read(&db_path).unwrap(), before_db);
+    assert!(
+        !fs::read_to_string(root.join(".semctx/config.json"))
+            .unwrap()
+            .contains("\"custom\"")
+    );
+
+    fs::remove_file(root.join(".semctx/config.json")).unwrap();
+    symlink(
+        parent.join("outside-target"),
+        root.join(".semctx/config.json"),
+    )
+    .unwrap();
+    let linked = initialize(&parent, &["--root", "fixture", "--json"]);
+    assert_eq!(linked.status.code(), Some(1), "{linked:?}");
+}

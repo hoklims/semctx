@@ -131,7 +131,14 @@ impl Outcome {
                 json: false,
             } => {
                 let root = payload["root"].as_str().unwrap_or_default();
-                println!("{} initialised .semctx/ at {root}", paint("OK", 32));
+                if payload["alreadyInitialized"] == true {
+                    println!(
+                        "{} re-initialised existing .semctx/ (config rewritten, data preserved)",
+                        paint("WARN", 33)
+                    );
+                } else {
+                    println!("{} initialised .semctx/ at {root}", paint("OK", 32));
+                }
                 println!("\n{}", paint("Detected", 1));
                 for (key, _, label) in DETECTION {
                     let status = if payload["detected"][key] == true {
@@ -192,6 +199,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
 fn init_report(
     received_root: &Path,
     canonical_root: &Path,
+    already_initialized: bool,
     mut exists: impl FnMut(&str) -> bool,
 ) -> Option<(String, Value)> {
     let policy = serde_json::from_str::<Value>(DEFAULT_POLICY).ok()?;
@@ -208,7 +216,7 @@ fn init_report(
         .collect();
     let payload = json!({
         "initialized": true,
-        "alreadyInitialized": false,
+        "alreadyInitialized": already_initialized,
         "root": received_root.to_str()?,
         "detected": detected,
         "config": config,

@@ -27,8 +27,6 @@ const CURRENT_ACTION_FILES = [
   "packages/github-action/README.md",
   "apps/cli/src/commands/preset.ts",
   "apps/cli/test/init-preset.test.ts",
-  "plugins/claude-code/dist/semctx.js",
-  "plugins/semctx-control/dist/semctx.js",
 ] as const;
 
 const CANONICAL_PAGES_PUBLISH_RUN = [

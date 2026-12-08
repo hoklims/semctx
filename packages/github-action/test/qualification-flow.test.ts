@@ -1,11 +1,37 @@
-import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { createDefaultConfig, createGlobSelectionConfig } from "@semantic-context/core";
 import { initWorkspace, toDiskConfig } from "@semantic-context/repository-store";
 import { indexRepository, runVerify } from "@semantic-context/app-services";
 import { replaceLocalReportFile } from "../../../apps/cli/src/report-output";
+import { buildNativeProduct } from "../../../scripts/build-native-product";
+
+const REPO_ROOT = resolve(import.meta.dir, "../../..");
+let nativeStaging = "";
+let nativeCli = "";
+
+function nodeOnlyEnv(): Record<string, string | undefined> {
+  const bunExe = process.platform === "win32" ? "bun.exe" : "bun";
+  const path = (process.env.PATH ?? "")
+    .split(delimiter)
+    .filter((entry) => entry.length > 0 && !existsSync(join(entry, bunExe)))
+    .join(delimiter);
+  return { ...process.env, PATH: path };
+}
+
+beforeAll(async () => {
+  nativeStaging = mkdtempSync(join(tmpdir(), "semctx-action-native-"));
+  const built = await buildNativeProduct(REPO_ROOT, nativeStaging);
+  nativeCli = built.cliPath.replaceAll("\\", "/");
+}, 180_000);
+
+afterAll(() => {
+  if (nativeStaging) {
+    rmSync(nativeStaging, { recursive: true, force: true });
+  }
+});
 
 test("Action default report remains outside qualified inputs and reaches the adapter", () => {
   const parsed = Bun.YAML.parse(readFileSync(join(import.meta.dir, "../action.yml"), "utf8")) as { inputs: { "report-path": { default: string } }; runs: { steps: { id?: string; env?: Record<string, string>; run?: string }[] } };
@@ -32,9 +58,9 @@ test("ordinary Action default report is created and reaches the real adapter", (
     expect(existsSync(join(root, ".semctx/reports"))).toBe(false);
     const bash = process.platform === "win32" && existsSync("C:/Program Files/Git/bin/bash.exe") ? "C:/Program Files/Git/bin/bash.exe" : "bash";
     for (const reportPath of [parsed.inputs["report-path"].default, report.replaceAll("\\", "/")]) {
-    const step = Bun.spawnSync([bash, "--noprofile", "--norc", "-c", 'bun() { "$SEMCTX_TEST_BUN" "$@"; }\n' + script], {
-      cwd: join(import.meta.dir, "../../.."), stdout: "pipe", stderr: "pipe", env: {
-        ...process.env, SEMCTX_TEST_BUN: process.execPath.replaceAll("\\", "/"), SEMCTX_CLI: join(import.meta.dir, "../../../apps/cli/src/index.ts").replaceAll("\\", "/"),
+    const step = Bun.spawnSync([bash, "--noprofile", "--norc", "-c", script], {
+      cwd: REPO_ROOT, stdout: "pipe", stderr: "pipe", env: {
+        ...nodeOnlyEnv(), SEMCTX_CLI_BIN: nativeCli,
         SEMCTX_TARGET: root.replaceAll("\\", "/"), SEMCTX_CONFIG: "", SEMCTX_REPORT: reportPath,
         SEMCTX_BASE: "HEAD^", SEMCTX_HEAD: "HEAD", GITHUB_ACTION_PATH: join(import.meta.dir, "..").replaceAll("\\", "/"),
       },
@@ -65,7 +91,7 @@ test("trusted Action qualification requirement rejects a repository-owned config
     const parsed=Bun.YAML.parse(readFileSync(join(import.meta.dir,"../action.yml"),"utf8")) as {runs:{steps:{id?:string;run?:string}[]}};
     const script=parsed.runs.steps.find(step=>step.id==="verify")!.run!;
     const bash=process.platform==="win32"&&existsSync("C:/Program Files/Git/bin/bash.exe")?"C:/Program Files/Git/bin/bash.exe":"bash";
-    const step=Bun.spawnSync([bash,"--noprofile","--norc","-c",'bun() { "$SEMCTX_TEST_BUN" "$@"; }\n'+script],{cwd:join(import.meta.dir,"../../.."),stdout:"pipe",stderr:"pipe",env:{...process.env,SEMCTX_TEST_BUN:process.execPath.replaceAll("\\","/"),SEMCTX_CLI:join(import.meta.dir,"../../../apps/cli/src/index.ts").replaceAll("\\","/"),SEMCTX_TARGET:root.replaceAll("\\","/"),SEMCTX_CONFIG:"ci-policy.json",SEMCTX_REPORT:".semctx/reports/verify.json",SEMCTX_BASE:"HEAD^",SEMCTX_HEAD:"HEAD",GITHUB_ACTION_PATH:join(import.meta.dir,"..").replaceAll("\\","/")}});
+    const step=Bun.spawnSync([bash,"--noprofile","--norc","-c",script],{cwd:REPO_ROOT,stdout:"pipe",stderr:"pipe",env:{...nodeOnlyEnv(),SEMCTX_CLI_BIN:nativeCli,SEMCTX_TARGET:root.replaceAll("\\","/"),SEMCTX_CONFIG:"ci-policy.json",SEMCTX_REPORT:".semctx/reports/verify.json",SEMCTX_BASE:"HEAD^",SEMCTX_HEAD:"HEAD",GITHUB_ACTION_PATH:join(import.meta.dir,"..").replaceAll("\\","/")}});
     expect(step.exitCode).toBe(0);
     const report=join(root,".semctx/reports/verify.json");const value=JSON.parse(readFileSync(report,"utf8")) as {analysisAdmission?:unknown;verdict:string};
     expect(value.analysisAdmission).toBeUndefined();
@@ -96,10 +122,23 @@ test("Action delegates a fresh qualified rejection to the adapter and preserves 
     const bash = process.platform === "win32" && existsSync("C:/Program Files/Git/bin/bash.exe") ? "C:/Program Files/Git/bin/bash.exe" : "bash";
     const output = join(root, ".semctx/reports/verify.json");
     mkdirSync(join(root, ".semctx/reports"));
+    const stubPath = join(root, "fixture-cli.sh");
+    writeFileSync(stubPath, [
+      "#!/usr/bin/env bash",
+      'if [ "$1" = "verify" ]; then',
+      '  case "$FIXTURE_MODE" in',
+      '    valid) cp "$FIXTURE_REPORT" "$FIXTURE_OUT.new"; mv -f -- "$FIXTURE_OUT.new" "$FIXTURE_OUT" ;;',
+      '    invalid) printf "{}" > "$FIXTURE_OUT.new"; mv -f -- "$FIXTURE_OUT.new" "$FIXTURE_OUT" ;;',
+      "  esac",
+      '  exit "$FIXTURE_CODE"',
+      "fi",
+      "exit 0",
+      "",
+    ].join("\n"));
+    chmodSync(stubPath, 0o755);
     for (const [code, mode, expected] of [[3, "valid", 0], [1, "valid", 1], [2, "valid", 2], [3, "invalid", 3], [3, "missing", 3]] as const) {
-      writeFileSync(output, JSON.stringify(report)); // A prior valid artifact must not substitute for this invocation.
-      const stub = "bun() { if [ \"$2\" = verify ]; then case \"$FIXTURE_MODE\" in valid) cp \"$FIXTURE_REPORT\" \"$report.new\"; mv -f -- \"$report.new\" \"$report\" ;; invalid) printf '{}' > \"$report.new\"; mv -f -- \"$report.new\" \"$report\" ;; esac; return \"$FIXTURE_CODE\"; fi; return 0; }\n";
-      const result = Bun.spawnSync([bash, "--noprofile", "--norc", "-c", stub + script], { cwd: root, stdout: "pipe", stderr: "pipe", env: { ...process.env, SEMCTX_CLI: "fixture-cli", SEMCTX_TARGET: root.replaceAll("\\", "/"), SEMCTX_CONFIG: "", SEMCTX_REPORT: ".semctx/reports/verify.json", SEMCTX_BASE: "HEAD^", SEMCTX_HEAD: "HEAD", GITHUB_ACTION_PATH: join(import.meta.dir, "..").replaceAll("\\", "/"), FIXTURE_REPORT: fixture.replaceAll("\\", "/"), FIXTURE_CODE: String(code), FIXTURE_MODE: mode } });
+      writeFileSync(output, JSON.stringify(report));
+      const result = Bun.spawnSync([bash, "--noprofile", "--norc", "-c", script], { cwd: root, stdout: "pipe", stderr: "pipe", env: { ...process.env, SEMCTX_CLI_BIN: stubPath.replaceAll("\\", "/"), SEMCTX_TARGET: root.replaceAll("\\", "/"), SEMCTX_CONFIG: "", SEMCTX_REPORT: ".semctx/reports/verify.json", SEMCTX_BASE: "HEAD^", SEMCTX_HEAD: "HEAD", GITHUB_ACTION_PATH: join(import.meta.dir, "..").replaceAll("\\", "/"), FIXTURE_REPORT: fixture.replaceAll("\\", "/"), FIXTURE_OUT: output.replaceAll("\\", "/"), FIXTURE_CODE: String(code), FIXTURE_MODE: mode } });
       expect(result.exitCode).toBe(expected);
       if (expected === 0) {
         const outputs = join(root, "outputs"); const summary = join(root, "summary");
@@ -121,7 +160,10 @@ test("Action preserves an outside report behind a consumer-owned linked parent o
     const parsed = Bun.YAML.parse(readFileSync(join(import.meta.dir, "../action.yml"), "utf8")) as { runs: { steps: { id?: string; run?: string }[] } };
     const script = parsed.runs.steps.find(step => step.id === "verify")!.run!;
     const bash = process.platform === "win32" && existsSync("C:/Program Files/Git/bin/bash.exe") ? "C:/Program Files/Git/bin/bash.exe" : "bash";
-    const result = Bun.spawnSync([bash, "--noprofile", "--norc", "-c", "bun() { if [ \"$2\" = verify ]; then return 1; fi; return 0; }\n" + script], { cwd: root, stdout: "pipe", stderr: "pipe", env: { ...process.env, SEMCTX_CLI: "fixture-cli", SEMCTX_TARGET: root.replaceAll("\\", "/"), SEMCTX_CONFIG: "", SEMCTX_REPORT: "reports/report.json", SEMCTX_BASE: "HEAD^", SEMCTX_HEAD: "HEAD" } });
+    const stubPath = join(root, "fixture-fail.sh");
+    writeFileSync(stubPath, '#!/usr/bin/env bash\nif [ "$1" = "verify" ]; then exit 1; fi\nexit 0\n');
+    chmodSync(stubPath, 0o755);
+    const result = Bun.spawnSync([bash, "--noprofile", "--norc", "-c", script], { cwd: root, stdout: "pipe", stderr: "pipe", env: { ...process.env, SEMCTX_CLI_BIN: stubPath.replaceAll("\\", "/"), SEMCTX_TARGET: root.replaceAll("\\", "/"), SEMCTX_CONFIG: "", SEMCTX_REPORT: "reports/report.json", SEMCTX_BASE: "HEAD^", SEMCTX_HEAD: "HEAD" } });
     expect(result.exitCode).toBe(1);
     expect(existsSync(target)).toBe(true);
     expect(() => replaceLocalReportFile(join(root, "reports/report.json"), "new report", root)).toThrow("existing symlink");

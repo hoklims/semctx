@@ -375,9 +375,6 @@ fn discover_with_polyglot(root: &Path, polyglot: bool) -> io::Result<DiscoveryOb
             if selected {
                 let source = read_regular(&entry.path(), selected_bytes)?;
                 selected_bytes -= source.len() as u64;
-                if language == "typescript" && source.contains(['\'', '"', '`']) {
-                    return Err(unsupported());
-                }
                 observed.files.push(SelectedFile {
                     rel_path: relative.clone(),
                     language: language.to_owned(),

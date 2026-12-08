@@ -58,9 +58,7 @@ const SETUP_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 interface NativeInstallBudget { deadline: number }
 /** Runtime shipped by the plugin; all four artifacts must be present for a payload to count as whole. */
 const CODEX_PLUGIN_RUNTIME_BUNDLES = [
-  "semctx-index-worker.js",
   "semctx-mcp.js",
-  "semctx-shared.js",
   "semctx.js",
 ] as const;
 /**

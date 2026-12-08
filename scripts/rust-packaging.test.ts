@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createGlobSelectionConfig } from "@semantic-context/core";
@@ -10,44 +10,19 @@ const repository = resolve(import.meta.dir, "..");
 
 function run(root: string, args: string[], expectedExitCode = 0): string {
   const result = Bun.spawnSync(args, { cwd: root, stdout: "pipe", stderr: "pipe" });
-  if (result.exitCode !== expectedExitCode) throw new Error(`${args.join(" ")} (${result.exitCode}, expected ${expectedExitCode}): ${new TextDecoder().decode(result.stdout).slice(0, 500)} ${new TextDecoder().decode(result.stderr).slice(0, 500)}`);
+  if (result.exitCode !== expectedExitCode) {
+    throw new Error(
+      `${args.join(" ")} (${result.exitCode}, expected ${expectedExitCode}): ${new TextDecoder().decode(result.stdout).slice(0, 500)} ${new TextDecoder().decode(result.stderr).slice(0, 500)}`,
+    );
+  }
   return new TextDecoder().decode(result.stdout);
 }
 
-function expectPackagedRustIndex(entrypoint: string): void {
-  const root = mkdtempSync(join(tmpdir(), "semctx-rust-package-"));
-  try {
-    cpSync(SAMPLE_RUST_REPO, root, { recursive: true });
-    writeFileSync(join(root, ".gitignore"), ".semctx/\ntarget/\n");
-    run(root, ["git", "init", "-q"]);
-    run(root, ["git", "add", "."]);
-    run(root, ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"]);
-    initWorkspace(root, { ...createGlobSelectionConfig(root), include: ["**/*.rs"], languages: { rust: "on" } });
-    const command = [process.execPath, entrypoint];
-    const index = JSON.parse(run(root, [...command, "index", "--json"]));
-    expect(index.indexed).toBe(true);
-    expect(index.nodeKinds["function"] > 0).toBe(true);
-    const health = JSON.parse(run(root, [...command, "index-health", "--json"], 2));
-    expect(health).toMatchObject({ binding: { status: "valid" }, freshness: { verdict: "FRESH" }, coverage: { status: "partial" } });
-    const rust = health.candidates.filter((candidate: { language: string }) => candidate.language === "rust");
-    expect(rust.length).toBeGreaterThan(0);
-    expect(rust.every((candidate: { analysisOutcome: string }) => candidate.analysisOutcome === "analyzed")).toBe(true);
-    const inspection = JSON.parse(run(root, [...command, "inspect", "symbol", "confirm", "--json"]));
-    expect(inspection.matchedNodes).toContainEqual(expect.objectContaining({ name: "confirm", filePath: "domain/src/reservation.rs" }));
-    const sourcePath = join(root, "domain/src/reservation.rs");
-    writeFileSync(sourcePath, readFileSync(sourcePath, "utf8").replace("> 0", ">= 0"));
-    run(root, [...command, "index", "--json"]);
-    const verification = JSON.parse(run(root, [...command, "verify", "diff", "--format", "json"], 3));
-    expect(verification.verdict).toBe("BLOCK");
-    expect(verification.findings).toContainEqual(expect.objectContaining({ rule: "invariant_touched_without_test" }));
-  } finally { rmSync(root, { recursive: true, force: true }); }
-}
-
-test("packaged plugin runtime indexes Rust while native CLI continues refusing .rs through the TypeScript indexer", () => {
+test("packaged native CLI and plugin continue refusing .rs through the TypeScript indexer", () => {
   run(repository, [process.execPath, "scripts/build-cli-package.ts"]);
-  expectPackagedRustIndex(join(repository, "plugins/claude-code/dist/semctx.js"));
 
   const root = mkdtempSync(join(tmpdir(), "semctx-native-rust-refusal-"));
+  const pluginCopy = mkdtempSync(join(tmpdir(), "semctx-native-plugin-rust-refusal-"));
   try {
     cpSync(SAMPLE_RUST_REPO, root, { recursive: true });
     writeFileSync(join(root, ".gitignore"), ".semctx/\ntarget/\n");
@@ -55,23 +30,32 @@ test("packaged plugin runtime indexes Rust while native CLI continues refusing .
     run(root, ["git", "add", "."]);
     run(root, ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"]);
     initWorkspace(root, { ...createGlobSelectionConfig(root), include: ["**/*.rs"], languages: { rust: "on" } });
-    const refused = Bun.spawnSync(["node", join(repository, "apps/cli/dist/index.js"), "index", "--json"], {
+
+    const node = Bun.which("node") ?? "node";
+    for (const entrypoint of [
+      join(repository, "apps/cli/dist/index.js"),
+      join(repository, "plugins/claude-code/dist/semctx.js"),
+    ]) {
+      const refused = Bun.spawnSync([node, entrypoint, "index", "--json"], {
+        cwd: root,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(refused.exitCode).toBe(1);
+      expect(new TextDecoder().decode(refused.stderr)).toContain("Rust sources require the native Rust analyzer");
+    }
+
+    cpSync(join(repository, "apps/cli/dist"), join(pluginCopy, "dist"), { recursive: true });
+    const exe = process.platform === "win32" ? ".exe" : "";
+    rmSync(join(pluginCopy, "dist", "bin", `semctx${exe}`));
+    const missingCli = Bun.spawnSync([node, join(pluginCopy, "dist", "index.js"), "--version"], {
       cwd: root,
       stdout: "pipe",
       stderr: "pipe",
     });
-    expect(refused.exitCode).toBe(1);
-    expect(new TextDecoder().decode(refused.stderr)).toContain("Rust sources require the native Rust analyzer");
+    expect(missingCli.exitCode).not.toBe(0);
   } finally {
     rmSync(root, { recursive: true, force: true });
+    rmSync(pluginCopy, { recursive: true, force: true });
   }
 }, 180_000);
-
-test("the package smoke rejects a plugin whose Rust worker is absent", () => {
-  const copy = mkdtempSync(join(tmpdir(), "semctx-rust-package-artifacts-"));
-  try {
-    cpSync(join(repository, "plugins/claude-code/dist"), copy, { recursive: true });
-    rmSync(join(copy, "semctx-rust-worker.js"));
-    expect(() => expectPackagedRustIndex(join(copy, "semctx.js"))).toThrow();
-  } finally { rmSync(copy, { recursive: true, force: true }); }
-}, 60_000);

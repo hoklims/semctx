@@ -86,9 +86,7 @@ function bundleDigests(
   overrides: Record<string, CodexBundleProbe> = {},
 ): Record<string, CodexBundleProbe> {
   return {
-    "semctx-index-worker.js": { status: "ok", sha256: "worker-digest" },
     "semctx-mcp.js": { status: "ok", sha256: "mcp-digest" },
-    "semctx-shared.js": { status: "ok", sha256: "shared-digest" },
     "semctx.js": { status: "ok", sha256: "cli-digest" },
     ...overrides,
   };
@@ -614,7 +612,7 @@ describe("semctx install — no-brain host + repository bootstrap", () => {
       mkdirSync(join(directory, "dist"), { recursive: true });
       writeFileSync(join(directory, ".codex-plugin", "plugin.json"),
         JSON.stringify({ name: "semctx-control", version: packageJson.version }));
-      for (const bundle of ["semctx-index-worker.js", "semctx-mcp.js", "semctx-shared.js", "semctx.js"]) {
+      for (const bundle of ["semctx-mcp.js", "semctx.js"]) {
         writeFileSync(join(directory, "dist", bundle), `same ${bundle}`);
       }
     }
@@ -2739,10 +2737,10 @@ describe("semctx install — no-brain host + repository bootstrap", () => {
         codexPluginsAfter: codexPluginsAfter({}),
         codexPayloads: {
           [CODEX_SNAPSHOT_PATH]: probe(),
-          [CODEX_CACHE_PATH]: probe(packageJson.version, { "semctx-shared.js": { status: "missing" } }),
+          [CODEX_CACHE_PATH]: probe(packageJson.version, { "semctx-mcp.js": { status: "missing" } }),
         },
       },
-      reason: "semctx-shared.js is missing",
+      reason: "semctx-mcp.js is missing",
     },
     {
       name: "a cached bundle is empty",
@@ -2789,11 +2787,11 @@ describe("semctx install — no-brain host + repository bootstrap", () => {
         codexPayloads: {
           [CODEX_SNAPSHOT_PATH]: probe(),
           [CODEX_CACHE_PATH]: probe(packageJson.version, {
-            "semctx-shared.js": { status: "ok", sha256: "tampered" },
+            "semctx-mcp.js": { status: "ok", sha256: "tampered" },
           }),
         },
       },
-      reason: "semctx-shared.js does not match the marketplace snapshot",
+      reason: "semctx-mcp.js does not match the marketplace snapshot",
     },
     {
       name: "the snapshot itself cannot be read",

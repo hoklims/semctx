@@ -198,17 +198,17 @@ pub(super) fn run(root: &Path, json: bool) -> Option<Outcome> {
     if !ordinary_git_root(&repository_root, &directory) {
         return None;
     }
-    match entry_type(&directory, ".semctx").ok()? {
+    let already = match entry_type(&directory, ".semctx").ok()? {
         Some(FileType::Symlink) => return Some(workspace_refusal(root, true)),
-        Some(FileType::Directory) => return None,
+        Some(FileType::Directory) => true,
         Some(_) => return Some(workspace_refusal(root, false)),
-        None => {}
-    }
+        None => false,
+    };
     let _ = observe_gitignore(&directory).ok()?;
-    let (disk_policy, payload) = init_report(root, &repository_root, |name| {
+    let (disk_policy, payload) = init_report(root, &repository_root, already, |name| {
         statat(&directory, name, AtFlags::empty()).is_ok()
     })?;
-    let result = initialize(&directory, &disk_policy);
+    let result = initialize(&directory, &disk_policy, already);
     Some(completed(root, json, payload, result))
 }
 
@@ -285,22 +285,47 @@ fn read_gitignore(
 fn initialize(
     directory: &OwnedFd,
     disk_policy: &str,
+    already: bool,
 ) -> Result<Option<&'static str>, Box<dyn Error>> {
-    let scratch = tempfile::tempdir()?;
-    let destination = scratch.path().join("semctx.db");
-    semctx_index_write::initialize_pristine_index(&destination)?;
-    let mut database = File::open(destination)?;
-
     let folder_mode = Mode::from_bits_truncate(0o777);
-    mkdirat(directory, ".semctx", folder_mode)?;
+    if !already {
+        mkdirat(directory, ".semctx", folder_mode)?;
+    }
     let workspace = openat(directory, ".semctx", DIRECTORY, Mode::empty())?;
-    mkdirat(&workspace, "context-packs", folder_mode)?;
-    write_file(&workspace, "config.json", false, |file| {
+    match entry_type(&workspace, "context-packs")? {
+        None => mkdirat(&workspace, "context-packs", folder_mode)?,
+        Some(FileType::Directory) => {}
+        Some(_) => {
+            return Err(
+                io::Error::other("workspace context-packs entry must be a directory").into(),
+            );
+        }
+    }
+    let config_exists = match entry_type(&workspace, "config.json")? {
+        None => false,
+        Some(FileType::RegularFile) => true,
+        Some(_) => {
+            return Err(io::Error::other("workspace config.json must be a regular file").into());
+        }
+    };
+    write_file(&workspace, "config.json", config_exists, |file| {
         file.write_all(disk_policy.as_bytes())
     })?;
-    write_file(&workspace, "semctx.db", false, |file| {
-        io::copy(&mut database, file).map(|_| ())
-    })?;
+    match entry_type(&workspace, "semctx.db")? {
+        None => {
+            let scratch = tempfile::tempdir()?;
+            let destination = scratch.path().join("semctx.db");
+            semctx_index_write::initialize_pristine_index(&destination)?;
+            let mut database = File::open(destination)?;
+            write_file(&workspace, "semctx.db", false, |file| {
+                io::copy(&mut database, file).map(|_| ())
+            })?;
+        }
+        Some(FileType::RegularFile) => {}
+        Some(_) => {
+            return Err(io::Error::other("workspace database must be a regular file").into());
+        }
+    }
 
     let (existing, content) = match observe_gitignore(directory)? {
         Gitignore::Missing => (false, String::new()),

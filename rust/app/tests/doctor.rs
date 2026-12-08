@@ -130,10 +130,21 @@ fn distinguishes_fresh_and_staged_sql_without_writing_the_workspace() {
     let partially_staged = doctor(root, &["--json"]);
     assert_eq!(
         partially_staged.status.code(),
-        Some(2),
+        Some(1),
         "{partially_staged:?}"
     );
-    assert!(partially_staged.stdout.is_empty());
+    assert!(partially_staged.stderr.is_empty());
+    let partially_staged: Value = serde_json::from_slice(&partially_staged.stdout).unwrap();
+    assert_eq!(partially_staged["healthy"], false);
+    assert_eq!(partially_staged["checks"][3]["status"], "blocked");
+    assert!(
+        partially_staged["checks"][3]["detail"]
+            .as_str()
+            .unwrap()
+            .ends_with(
+                "binding valid, freshness UNSEALED, coverage insufficient; SEMANTIC_LIFECYCLE_INVALID",
+            )
+    );
     assert_eq!(read_workspace(), before);
     assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
 }

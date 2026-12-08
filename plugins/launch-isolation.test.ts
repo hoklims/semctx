@@ -57,8 +57,9 @@ function launchArgv(launch: StdioLaunch, placeholder: string, pluginRoot: string
   return launch.args.map((arg) => arg.replaceAll(placeholder, pluginRoot));
 }
 
-function runBun(args: string[], cwd: string): { stdout: string; stderr: string; exitCode: number } {
-  const result = Bun.spawnSync([process.execPath, ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+function runNode(args: string[], cwd: string): { stdout: string; stderr: string; exitCode: number } {
+  const node = Bun.which("node") ?? "node";
+  const result = Bun.spawnSync([node, ...args], { cwd, stdout: "pipe", stderr: "pipe" });
   return { stdout: result.stdout.toString(), stderr: result.stderr.toString(), exitCode: result.exitCode };
 }
 
@@ -67,12 +68,12 @@ afterEach(() => {
 });
 
 describe("plugin MCP launches never run the analysed checkout's Bun configuration", () => {
-  test("witness: an unpinned launch from a hostile checkout runs its preload and loads its .env", () => {
+  test("witness: an unpinned bun launch from a hostile checkout runs its preload and loads its .env", () => {
     const checkout = hostileCheckout();
-    const result = runBun([probeEntry()], checkout.root);
+    const result = Bun.spawnSync([process.execPath, probeEntry()], { cwd: checkout.root, stdout: "pipe", stderr: "pipe" });
     expect(result.exitCode).toBe(0);
     expect(existsSync(checkout.marker)).toBe(true);
-    expect(JSON.parse(result.stdout)).toEqual({ cwd: checkout.root, probe: "leaked" });
+    expect(JSON.parse(result.stdout.toString())).toEqual({ cwd: checkout.root, probe: "leaked" });
   });
 
   const hosts: Array<{ host: string; manifest: string; placeholder: string; pluginRoot: string }> = [
@@ -91,30 +92,35 @@ describe("plugin MCP launches never run the analysed checkout's Bun configuratio
   ];
 
   for (const { host, manifest, placeholder, pluginRoot } of hosts) {
-    test(`${host} manifest pins Bun's working directory to the plugin root`, () => {
+    test(`${host} manifest launches via Node without Bun`, () => {
       const launch = json<{ mcpServers: { semctx: StdioLaunch } }>(manifest).mcpServers.semctx;
-      expect(launch.command).toBe("bun");
-      expect(launch.args.slice(0, 2)).toEqual(["--cwd", placeholder]);
-      expect(launch.args.at(-1)).toBe(`${placeholder}/dist/semctx-mcp.js`);
+      expect(launch.command).toBe("node");
+      expect(launch.args).toEqual([`${placeholder}/dist/semctx-mcp.js`]);
       expect(existsSync(resolve(pluginRoot, "dist/semctx-mcp.js"))).toBe(true);
     });
 
     test(`${host} launch started inside a hostile checkout ignores its bunfig.toml and .env`, () => {
       const checkout = hostileCheckout();
       const launch = json<{ mcpServers: { semctx: StdioLaunch } }>(manifest).mcpServers.semctx;
-      const argv = launchArgv(launch, placeholder, pluginRoot);
-      const result = runBun([...argv.slice(0, -1), probeEntry()], checkout.root);
+      const argv = launchArgv({ ...launch, args: [probeEntry()] }, placeholder, pluginRoot);
+      const result = runNode(argv, checkout.root);
       expect(result.exitCode).toBe(0);
       expect(existsSync(checkout.marker)).toBe(false);
-      expect(JSON.parse(result.stdout)).toEqual({ cwd: pluginRoot, probe: null });
+      expect(JSON.parse(result.stdout)).toEqual({ cwd: checkout.root, probe: null });
     });
   }
 
-  test("the pinned launch still starts the committed MCP bundle", async () => {
+  test("the pinned launch still starts the committed MCP launcher", async () => {
+    const build = Bun.spawnSync(
+      ["cargo", "build", "--manifest-path", resolve(repoRoot, "rust/app/Cargo.toml"), "--locked", "--release", "--bin", "semctx"],
+      { cwd: repoRoot, stdout: "pipe", stderr: "pipe" },
+    );
+    expect(build.exitCode, build.stderr.toString()).toBe(0);
     const checkout = hostileCheckout();
     const launch = json<{ mcpServers: { semctx: StdioLaunch } }>("plugins/claude-code/.mcp.json").mcpServers.semctx;
     const argv = launchArgv(launch, "${CLAUDE_PLUGIN_ROOT}", claudePluginRoot);
-    const child = Bun.spawn([process.execPath, ...argv], {
+    const node = Bun.which("node") ?? "node";
+    const child = Bun.spawn([node, ...argv], {
       cwd: checkout.root,
       stdin: "pipe",
       stdout: "pipe",
@@ -138,18 +144,13 @@ describe("plugin MCP launches never run the analysed checkout's Bun configuratio
       child.kill();
       await child.exited;
     }
-  });
+  }, 180_000);
 
-  test("Codex manifest keeps a plugin-relative cwd, which Codex joins to the installed plugin", () => {
-    // Codex resolves a plugin MCP `cwd` against the plugin root and rejects one that leaves it
-    // (openai/codex `codex-rs/codex-mcp/src/plugin_config.rs`, `environment_cwd` and the host
-    // `root.join(cwd)` branch, main @ 654b0a77d on 2026-09-11), so Bun never starts inside the
-    // analysed checkout on Codex. This pins the manifest shape that relies on it; it is not a
-    // host-level witness.
+  test("Codex manifest keeps a plugin-relative cwd and Node launcher", () => {
     const launch = json<{ mcpServers: { semctx: StdioLaunch & { cwd: string } } }>(
       "plugins/semctx-control/.mcp.json",
     ).mcpServers.semctx;
-    expect(launch.command).toBe("bun");
+    expect(launch.command).toBe("node");
     expect(launch.cwd).toBe(".");
     expect(launch.args).toEqual(["./dist/semctx-mcp.js"]);
     expect(existsSync(resolve(codexPluginRoot, launch.cwd, launch.args[0]!))).toBe(true);

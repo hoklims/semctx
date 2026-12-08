@@ -17,7 +17,6 @@ function bashExecutable(): string {
 
 const ACTION_YML = join(import.meta.dir, "..", "action.yml");
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
-const CLI_ENTRY = resolve(REPO_ROOT, "apps/cli/src/index.ts");
 const TRUSTED_CWD = "${{ github.action_path }}/../..";
 const CONSUMER_CWD = "${{ inputs.working-directory }}";
 
@@ -49,33 +48,32 @@ afterEach(() => {
   for (const path of fixtures.splice(0)) rmSync(path, { recursive: true, force: true });
 });
 
-describe("action.yml never runs Bun inside the analysed checkout", () => {
-  it("runs every bun step from the action's own checkout", () => {
+describe("action.yml runs native semctx and never runs Bun inside the analysed checkout", () => {
+  it("runs any Bun build step strictly from the action's own checkout", () => {
     const bunSteps = steps().filter((step) => /(^|\s)bun\s/.test(step.run ?? ""));
-    expect(bunSteps.length).toBeGreaterThanOrEqual(2);
+    expect(bunSteps.length).toBe(1);
     for (const step of bunSteps) {
       expect({ name: step.name, cwd: step["working-directory"] }).toEqual({ name: step.name, cwd: TRUSTED_CWD });
     }
   });
 
-  it("resolves the consumer directory with node inside the workspace, then passes it to every CLI call as an absolute --root", () => {
+  it("resolves the consumer directory with node inside the workspace, then invokes native semctx with absolute --root", () => {
     const target = steps().find((step) => step.id === "target");
     expect(target?.["working-directory"]).toBe(CONSUMER_CWD);
     expect(target?.run).toContain("node -e");
     expect(target?.run).toContain("fs.realpathSync.native(process.env.GITHUB_WORKSPACE)");
     expect(target?.run).toContain("working-directory resolves outside the workspace");
-    // Multi-line output form: a path containing a newline cannot inject a second step output.
     expect(target?.run).toContain("printf 'root<<%s\\n%s\\n%s\\n'");
     expect(target?.run).not.toMatch(/(^|\s)bun\s/);
 
     const verify = steps().find((step) => step.id === "verify");
     expect(verify?.["working-directory"]).toBe(TRUSTED_CWD);
     expect(verify?.env?.SEMCTX_TARGET).toBe("${{ steps.target.outputs.root }}");
-    const bunLines = (verify?.run ?? "").split("\n").filter((line) => /^\s*bun\s/.test(line));
-    expect(bunLines).toHaveLength(3);
-    for (const line of bunLines) expect(line).toContain('--root "$SEMCTX_TARGET"');
+    expect(verify?.run).not.toMatch(/(^|\s)bun\s/);
+    const cliLines = (verify?.run ?? "").split("\n").filter((line) => /^\s*"\$semctx_bin"\s/.test(line));
+    expect(cliLines).toHaveLength(3);
+    for (const line of cliLines) expect(line).toContain('--root "$SEMCTX_TARGET"');
     expect(verify?.run).not.toContain("--root .");
-    // The report path stays relative to the consumer directory, as documented for `report-path`.
     expect(verify?.run).toContain('report="$SEMCTX_TARGET/$SEMCTX_REPORT"');
   });
 
@@ -108,16 +106,16 @@ describe("action.yml never runs Bun inside the analysed checkout", () => {
     expect(escaped.output).toBe("");
   });
 
-  it("witness: the CLI started from the action checkout ignores the checkout's bunfig.toml", () => {
+  it("native semctx started inside a hostile checkout ignores its bunfig.toml", () => {
+    const build = Bun.spawnSync(
+      ["cargo", "build", "--manifest-path", resolve(REPO_ROOT, "rust/app/Cargo.toml"), "--locked", "--bin", "semctx"],
+      { cwd: REPO_ROOT, stdout: "pipe", stderr: "pipe" },
+    );
+    expect(build.exitCode, build.stderr.toString()).toBe(0);
+    const nativeCli = resolve(REPO_ROOT, "rust/app/target/debug", process.platform === "win32" ? "semctx.exe" : "semctx");
     const checkout = hostileCheckout();
-    const armed = Bun.spawnSync([process.execPath, CLI_ENTRY, "version"], { cwd: checkout.root, stdout: "pipe", stderr: "pipe" });
-    expect(armed.exitCode).toBe(0);
-    expect(existsSync(checkout.marker)).toBe(true);
-    rmSync(checkout.marker);
-
-    const isolated = Bun.spawnSync([process.execPath, CLI_ENTRY, "version"], { cwd: REPO_ROOT, stdout: "pipe", stderr: "pipe" });
-    expect(isolated.exitCode).toBe(0);
-    expect(isolated.stdout.toString().trim()).toBe(armed.stdout.toString().trim());
+    const result = Bun.spawnSync([nativeCli, "--version"], { cwd: checkout.root, stdout: "pipe", stderr: "pipe" });
+    expect(result.exitCode).toBe(0);
     expect(existsSync(checkout.marker)).toBe(false);
-  });
+  }, 180_000);
 });

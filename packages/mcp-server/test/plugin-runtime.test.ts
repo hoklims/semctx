@@ -1,23 +1,49 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { createDefaultConfig, createGlobSelectionConfig } from "@semantic-context/core";
 import { initWorkspace } from "@semantic-context/repository-store";
 import { indexRepository } from "@semantic-context/app-services";
 import { SAMPLE_REPO } from "@semantic-context/test-fixtures";
 import packageJson from "../../../apps/cli/package.json";
+import { buildNativeProduct } from "../../../scripts/build-native-product";
 
 const repoRoot = resolve(import.meta.dir, "../../..");
 const pluginDist = resolve(repoRoot, "plugins/semctx-control/dist");
 const temporary: string[] = [];
+let nativeStaging = "";
+const nodeExecutable = Bun.which("node") ?? "node";
 
-// Copy ~8 MB of bundles + typescript-lib, git-init a fixture, then spawn several 4 MB bun processes
-// including full `setup` indexing. ~0.5s on Linux; 15-26s on a Windows runner (same class as the
-// L6-L0 fixture). Budget for the slow platform rather than the 5s bun default.
 const PACKAGED_SMOKE_TIMEOUT_MS = 120_000;
+
+function nodeOnlyEnvironment(): Record<string, string> {
+  const bunExe = process.platform === "win32" ? "bun.exe" : "bun";
+  const pathEntries = (process.env.PATH ?? "")
+    .split(delimiter)
+    .filter((entry) => entry.length > 0 && !existsSync(join(entry, bunExe)));
+  const clean: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && key !== "SEMCTX_ROOT") {
+      clean[key] = value;
+    }
+  }
+  clean["PATH"] = pathEntries.join(delimiter);
+  return clean;
+}
+
+beforeAll(async () => {
+  nativeStaging = mkdtempSync(resolve(tmpdir(), "semctx-plugin-native-"));
+  await buildNativeProduct(repoRoot, nativeStaging);
+}, 180_000);
+
+afterAll(() => {
+  if (nativeStaging) {
+    rmSync(nativeStaging, { recursive: true, force: true });
+  }
+});
 
 function git(cwd: string, ...args: string[]): void {
   const result = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
@@ -43,9 +69,12 @@ describe("packaged MCP runtime", () => {
     temporary.push(cache, target);
     const packagedDist = resolve(cache, "dist");
     cpSync(pluginDist, packagedDist, { recursive: true });
+    cpSync(resolve(nativeStaging, "bin"), resolve(packagedDist, "bin"), { recursive: true });
     const packagedCli = resolve(packagedDist, "semctx.js");
-    const help = Bun.spawnSync(["bun", packagedCli, "--help"], {
+    const env = nodeOnlyEnvironment();
+    const help = Bun.spawnSync([nodeExecutable, packagedCli, "--help"], {
       cwd: cache,
+      env,
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -54,7 +83,6 @@ describe("packaged MCP runtime", () => {
     expect(helpText).toContain("semctx — repository change-impact analyzer");
     expect(helpText).toContain("verify diff");
 
-    // Behavioural smoke beyond --help: portable CLI must index/status a foreign repo.
     cpSync(SAMPLE_REPO, target, {
       recursive: true,
       filter: (src) => !src.includes(".semctx") && !src.includes("node_modules"),
@@ -62,14 +90,16 @@ describe("packaged MCP runtime", () => {
     git(target, "init");
     git(target, "add", ".");
     git(target, "-c", "user.name=Semctx Test", "-c", "user.email=semctx@example.test", "commit", "-m", "fixture");
-    const setup = Bun.spawnSync(["bun", packagedCli, "setup", "--root", target], {
+    const setup = Bun.spawnSync([nodeExecutable, packagedCli, "setup", "--root", target], {
       cwd: cache,
+      env,
       stdout: "pipe",
       stderr: "pipe",
     });
     expect(setup.exitCode).toBe(0);
-    const doctor = Bun.spawnSync(["bun", packagedCli, "doctor", "--root", target, "--json"], {
+    const doctor = Bun.spawnSync([nodeExecutable, packagedCli, "doctor", "--root", target, "--json"], {
       cwd: cache,
+      env,
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -80,8 +110,8 @@ describe("packaged MCP runtime", () => {
       .toMatchObject({ ok: false, status: "degraded" });
     expect(doctorPayload.version).toBe(packageJson.version);
     const health = Bun.spawnSync(
-      ["bun", packagedCli, "index-health", "--root", target, "--json"],
-      { cwd: cache, stdout: "pipe", stderr: "pipe" },
+      [nodeExecutable, packagedCli, "index-health", "--root", target, "--json"],
+      { cwd: cache, env, stdout: "pipe", stderr: "pipe" },
     );
     expect(health.exitCode).toBe(2);
     const healthPayload = JSON.parse(new TextDecoder().decode(health.stdout));
@@ -89,8 +119,8 @@ describe("packaged MCP runtime", () => {
     expect(healthPayload.binding.status).toBe("valid");
     expect(healthPayload.coverage.status).toBe("partial");
     const dryRun = Bun.spawnSync(
-      ["bun", packagedCli, "verify", "diff", "--root", target, "--dry-run"],
-      { cwd: cache, stdout: "pipe", stderr: "pipe" },
+      [nodeExecutable, packagedCli, "verify", "diff", "--root", target, "--dry-run"],
+      { cwd: cache, env, stdout: "pipe", stderr: "pipe" },
     );
     expect(dryRun.exitCode).toBe(0);
   },
@@ -105,6 +135,7 @@ describe("packaged MCP runtime", () => {
     temporary.push(cache, target);
     const packagedDist = resolve(cache, "dist");
     cpSync(pluginDist, packagedDist, { recursive: true });
+    cpSync(resolve(nativeStaging, "bin"), resolve(packagedDist, "bin"), { recursive: true });
     const bundle = resolve(packagedDist, "semctx-mcp.js");
     const runtime = readFileSync(bundle, "utf8");
     expect(runtime).not.toContain(JSON.stringify(repoRoot).slice(1, -1));
@@ -116,11 +147,7 @@ describe("packaged MCP runtime", () => {
     git(target, "-c", "user.name=Semctx Test", "-c", "user.email=semctx@example.test", "commit", "-m", "fixture");
     indexRepository(target, "2026-07-20T00:00:00.000Z");
 
-    const environment = Object.fromEntries(
-      Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
-    );
-    delete environment["SEMCTX_ROOT"];
-    const transport = new StdioClientTransport({ command: "bun", args: [bundle], cwd: cache, env: environment, stderr: "pipe" });
+    const transport = new StdioClientTransport({ command: nodeExecutable, args: [bundle], cwd: cache, env: nodeOnlyEnvironment(), stderr: "pipe" });
     const client = new Client({ name: "semctx-packaged-runtime-test", version: "0.1.0" });
     try {
       await client.connect(transport);
@@ -224,6 +251,7 @@ describe("packaged MCP runtime", () => {
       temporary.push(cache, fresh, notReady, refuse);
       const packagedDist = resolve(cache, "dist");
       cpSync(pluginDist, packagedDist, { recursive: true });
+      cpSync(resolve(nativeStaging, "bin"), resolve(packagedDist, "bin"), { recursive: true });
       const bundle = resolve(packagedDist, "semctx-mcp.js");
 
       cpSync(SAMPLE_REPO, fresh, {
@@ -254,16 +282,13 @@ describe("packaged MCP runtime", () => {
       git(refuse, "-c", "user.name=Semctx Test", "-c", "user.email=semctx@example.test", "commit", "-m", "fixture");
       initWorkspace(refuse, createDefaultConfig(refuse));
 
-      const environment = Object.fromEntries(
-        Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
-      );
-      delete environment["SEMCTX_ROOT"];
+      const environment = nodeOnlyEnvironment();
 
       async function withPackagedClient<T>(
         fn: (client: Client) => Promise<T>,
       ): Promise<T> {
         const transport = new StdioClientTransport({
-          command: "bun",
+          command: nodeExecutable,
           args: [bundle],
           cwd: cache,
           env: environment,

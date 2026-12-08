@@ -378,12 +378,7 @@ fn plugin_status_matches_bun_for_a_coherent_local_mirror_without_release_authori
     write(codex, br#"{"name":"semctx-control","version":"0.4.4"}"#);
     write(claude, br#"{"version":"0.4.4"}"#);
     for host in ["semctx-control", "claude-code"] {
-        for name in [
-            "semctx-index-worker.js",
-            "semctx-mcp.js",
-            "semctx-shared.js",
-            "semctx.js",
-        ] {
+        for name in ["semctx-mcp.js", "semctx.js"] {
             write(&format!("plugins/{host}/dist/{name}"), name.as_bytes());
         }
     }

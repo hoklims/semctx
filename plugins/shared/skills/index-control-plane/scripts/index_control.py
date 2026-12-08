@@ -1210,11 +1210,11 @@ def resolve_semctx_command(host: str, *, home: Path | None = None) -> list[str] 
     override = os.environ.get("INDEX_CONTROL_SEMCTX")
     if override:
         return [override]
-    bun = shutil.which("bun") or shutil.which("bun.exe")
-    if bun:
+    node = shutil.which("node") or shutil.which("node.exe")
+    if node:
         declared, script = _semctx_plugin_script(host, (home or Path.home()).resolve())
         if declared:
-            return [bun, str(script)] if script else None
+            return [node, str(script)] if script else None
     found = shutil.which("semctx")
     return [found] if found else None
 

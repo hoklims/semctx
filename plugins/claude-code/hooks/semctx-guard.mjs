@@ -1435,8 +1435,8 @@ function pathExecutables(name, env, exists = existsSync) {
     .filter((path) => { try { return exists(path); } catch { return false; } });
 }
 
-export function bunOnPath(env = process.env, exists = existsSync) {
-  return pathExecutables("bun", env, exists).some((path) => !/\.(cmd|bat)$/i.test(path));
+export function nodeOnPath(env = process.env, exists = existsSync) {
+  return pathExecutables("node", env, exists).some((path) => !/\.(cmd|bat)$/i.test(path));
 }
 
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
@@ -1467,21 +1467,19 @@ export function verifyRecordCommand(env = process.env, exists = existsSync, targ
     diagnostics.push(`${executable}: ${result.error?.code ?? (SEMVER.test(version) ? `version ${version}` : "unknown or malformed version")}`);
     return false;
   };
-  const bun = pathExecutables("bun", env, exists).find((path) => !/\.(cmd|bat)$/i.test(path));
+  const node = pathExecutables("node", env, exists).find((path) => !/\.(cmd|bat)$/i.test(path));
   const declared = String(environmentValue(env, "CLAUDE_PLUGIN_ROOT") ?? "").trim();
   const bundles = [...new Set([
     ...(isAbsolute(declared) ? [join(declared, "dist", "semctx.js")] : []),
     join(ownRoot, "dist", "semctx.js"),
   ])];
-  if (bun) {
+  if (node) {
     for (const bundle of bundles) {
-      // Bun startup reads cwd/bunfig.toml and .env before the bundle. Pin it to the trusted
-      // hook installation; the CLI's explicit root keeps recording in the requested repository.
-      if (exists(bundle) && qualify(bun, ["--cwd", ownRoot, bundle])) {
-        return `cd ${shellQuote(ownRoot)} && ${shellQuote(bun)} --cwd ${shellQuote(ownRoot)} ${shellQuote(bundle)} verify diff --record --root ${shellQuote(targetRoot)}`;
+      if (exists(bundle) && qualify(node, [bundle])) {
+        return `cd ${shellQuote(ownRoot)} && ${shellQuote(node)} ${shellQuote(bundle)} verify diff --record --root ${shellQuote(targetRoot)}`;
       }
     }
-  } else diagnostics.push("Bun unavailable on absolute PATH entries");
+  } else diagnostics.push("Node unavailable on absolute PATH entries");
   for (const cli of pathExecutables("semctx", env, exists)) {
     if (qualify(cli, [])) return `cd ${shellQuote(ownRoot)} && ${shellQuote(cli)} verify diff --record --root ${shellQuote(targetRoot)}`;
   }

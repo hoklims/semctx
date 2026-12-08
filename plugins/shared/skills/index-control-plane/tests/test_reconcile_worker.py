@@ -1061,7 +1061,7 @@ class ProviderExecutorTests(unittest.TestCase):
             self.assertIn("INVALID_INDEX_OUTPUT", result["reasons"])
 
 
-FAKE_BUN = "C:/fake/bun.exe"
+FAKE_NODE = "C:/fake/node.exe"
 
 
 class SemctxHostBindingTests(unittest.TestCase):
@@ -1071,7 +1071,7 @@ class SemctxHostBindingTests(unittest.TestCase):
     def _isolated_home(home: Path) -> contextlib.ExitStack:
         stack = contextlib.ExitStack()
         stack.enter_context(mock.patch.object(Path, "home", return_value=home))
-        found = {"bun": FAKE_BUN, "bun.exe": FAKE_BUN}
+        found = {"node": FAKE_NODE, "node.exe": FAKE_NODE}
         stack.enter_context(mock.patch.object(index_control.shutil, "which", side_effect=found.get))
         return stack
 

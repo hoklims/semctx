@@ -12,6 +12,40 @@ import { buildTypeScriptIndexer } from "./build-typescript-indexer";
 
 const EXE = process.platform === "win32" ? ".exe" : "";
 
+const UNIX_MCP_FEATURES = [
+  "reconcile-diff-preview",
+  "handoff-explain-preview",
+  "resume-v2-preview",
+  "unix-mcp-change-open-proof",
+  "unix-mcp-change-update-proof",
+  "unix-mcp-change-close-proof",
+  "unix-mcp-target-propose-proof",
+  "unix-mcp-control-handoff-capture-proof",
+  "mcp-verify-authorization-proof",
+  "unix-mcp-transition-authorization-proof",
+  "unix-mcp-step-authorization-proof",
+  "unix-mcp-deletion-authorization-proof",
+  "unix-mcp-legacy-handoff-proof",
+] as const;
+
+const WINDOWS_MCP_FEATURES = [
+  "windows-reconcile-diff-preview",
+  "handoff-explain-preview",
+  "windows-handoff-explain-preview",
+  "resume-v2-preview",
+  "windows-resume-v2-read-proof",
+  "windows-mcp-change-open-proof",
+  "windows-mcp-change-update-proof",
+  "windows-mcp-change-close-proof",
+  "windows-mcp-target-propose-proof",
+  "windows-control-handoff-capture-cli-preview",
+  "mcp-verify-authorization-proof",
+  "windows-mcp-transition-authorization-proof",
+  "windows-mcp-step-authorization-proof",
+  "windows-mcp-deletion-authorization-proof",
+  "windows-mcp-legacy-handoff-proof",
+] as const;
+
 export interface NativeProductArtifacts {
   readonly outputDir: string;
   readonly binDir: string;
@@ -53,6 +87,9 @@ export async function buildNativeProduct(
   const destination = resolve(outDir);
   const binDir = resolve(destination, "bin");
 
+  const mcpFeatures = (
+    process.platform === "win32" ? WINDOWS_MCP_FEATURES : UNIX_MCP_FEATURES
+  ).join(",");
   const cargo = Bun.spawnSync(
     [
       "cargo",
@@ -61,6 +98,8 @@ export async function buildNativeProduct(
       resolve(root, "rust/app/Cargo.toml"),
       "--locked",
       "--release",
+      "--features",
+      mcpFeatures,
       "--bin",
       "semctx",
     ],

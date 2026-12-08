@@ -813,7 +813,7 @@ describe("plugin delivery — the cache is proven by content, not by version str
   test("an undigestible bundle leaves the cache unproven rather than converged", () => {
     const report = statusOf({
       installed: {
-        [CODEX_CACHE_PATH]: { version: RELEASE_VERSION, bundles: digests({ "semctx-shared.js": null }) },
+        [CODEX_CACHE_PATH]: { version: RELEASE_VERSION, bundles: digests({ "semctx-mcp.js": null }) },
         [CLAUDE_CACHE_PATH]: { version: RELEASE_VERSION },
       },
     });
@@ -2603,7 +2603,7 @@ describe("plugin delivery — local artifacts are bounded before they are read",
     for (const name of PLUGIN_RUNTIME_BUNDLES) writeFileSync(join(codexCache, "dist", name), `bundle ${name}`);
     // One bundle past the ceiling: its digest stays unproven rather than being allocated.
     writeFileSync(
-      join(codexCache, "dist", "semctx-shared.js"),
+      join(codexCache, "dist", "semctx-mcp.js"),
       Buffer.alloc(PLUGIN_DELIVERY_MAX_BUNDLE_BYTES + 1024, 0x61),
     );
     // A "manifest" far past the ceiling: refused before it is parsed, so the payload is unreadable.

@@ -87,9 +87,7 @@ const CODEX_CACHE_SEGMENTS = ["plugins", "cache", MARKETPLACE_NAME, CODEX_PLUGIN
  * are digested — the same standard `semctx install` already applies to the identical artifact.
  */
 export const PLUGIN_RUNTIME_BUNDLES = [
-  "semctx-index-worker.js",
   "semctx-mcp.js",
-  "semctx-shared.js",
   "semctx.js",
 ] as const;
 

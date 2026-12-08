@@ -3,8 +3,8 @@
   "mcpServers": {
     "semctx": {
       "type": "stdio",
-      "command": "bun",
-      "args": ["--cwd", "${PLUGIN_ROOT}", "${PLUGIN_ROOT}/dist/semctx-mcp.js"]
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/dist/semctx-mcp.js"]
     }
   }
 }
