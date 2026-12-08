@@ -1,7 +1,11 @@
 #![forbid(unsafe_code)]
 
+mod changes;
 mod index;
 
+pub use changes::{
+    DiffStatus, ParsedDiffChanges, UnscopedDiffBlock, UnscopedReason, parse_unified_diff_changes,
+};
 pub use index::{ObservedIndexError, observed_index_from_patch};
 
 use sha2::{Digest, Sha256};
@@ -47,6 +51,8 @@ pub struct DiffFile {
     pub path: String,
     pub hunks: Vec<DiffHunk>,
     pub whole_file: bool,
+    pub old_path: Option<String>,
+    pub status: DiffStatus,
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -64,32 +70,15 @@ pub fn observe_diff<'a>(
 }
 
 pub fn project_unified_diff(bytes: &[u8]) -> Result<Vec<DiffFile>, String> {
-    let observed = observe_diff("repo:legacy-diff-projection", bytes)?;
-    let mut files: Vec<DiffFile> = Vec::new();
-    for hunk in observed {
-        if let Some(file) = files.last_mut()
-            && file.path == hunk.path
-        {
-            file.hunks.push(hunk.range);
-            continue;
-        }
-        files.push(DiffFile {
-            path: hunk.path,
-            hunks: vec![hunk.range],
-            whole_file: false,
-        });
+    let parsed = parse_unified_diff_changes(bytes)?;
+    if parsed
+        .unscoped
+        .iter()
+        .any(|block| block.reason != UnscopedReason::RenameOnly)
+    {
+        return Err("unified diff block has no canonical paths".into());
     }
-    for file in &mut files {
-        file.hunks.sort_by_key(|hunk| {
-            (
-                hunk.old.start,
-                hunk.new.start,
-                hunk.old.lines,
-                hunk.new.lines,
-            )
-        });
-    }
-    Ok(files)
+    Ok(parsed.files)
 }
 
 fn parse_diff<'a>(repository: &str, bytes: &'a [u8]) -> Result<Vec<ObservedHunk<'a>>, String> {
