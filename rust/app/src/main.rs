@@ -446,6 +446,11 @@ fn main() {
         process::exit(exit_code);
     }
 
+    #[cfg(all(feature = "native-only", any(unix, windows)))]
+    if let Some(code) = semantic_check::general::run(&args) {
+        process::exit(code);
+    }
+
     #[cfg(all(any(unix, windows), feature = "native-only"))]
     if let Some(code) = plugin_status::run(&args) {
         process::exit(code);

@@ -10,6 +10,9 @@ use serde_json::{Value, json};
 
 const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
 
+#[cfg(all(feature = "native-only", any(unix, windows)))]
+pub(crate) mod general;
+
 pub(crate) fn simple_check(args: &[OsString]) -> Option<(String, i32)> {
     let root = match args {
         [semantic, check, format]

@@ -39,6 +39,7 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
             return None;
         }
         match operation.to_str()? {
+            "semantic_check" => dispatch_read(OsStr::new("semantic_check"), root, OsStr::new("{}")),
             #[cfg(any(
                 all(unix, feature = "unix-mcp-transition-authorization-proof"),
                 all(windows, feature = "windows-mcp-transition-authorization-proof")
@@ -285,8 +286,13 @@ fn dispatch_read(operation: &OsStr, root: &Path, request: &OsStr) -> Option<Valu
     match operation.to_str()? {
         "cli_compatibility" => project_cli_compatibility(&request),
         "semantic_check" => {
-            let (report, _) = crate::semantic_check::check_at(root)?;
-            serde_json::from_str(&report).ok()
+            if let Some((report, _)) = crate::semantic_check::check_at(root) {
+                return serde_json::from_str(&report).ok();
+            }
+            #[cfg(all(feature = "native-only", any(unix, windows)))]
+            return Some(crate::semantic_check::general::mcp_report(root));
+            #[cfg(not(all(feature = "native-only", any(unix, windows))))]
+            None
         }
         "control_status" => unavailable_control_status(root),
         "index_health" => {

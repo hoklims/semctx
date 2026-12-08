@@ -43,7 +43,12 @@ fn routes_read_only_tools_without_bun_and_delegates_other_states() {
 
     assert!(command("unknown", "{}").is_null());
     fs::write(workspace.join("semctx.db"), "").unwrap();
-    assert!(command("semantic_check", "{}").is_null());
+    let semantic = command("semantic_check", "{}");
+    if cfg!(all(feature = "native-only", any(unix, windows))) {
+        assert_eq!(semantic["readinessError"], "CONFIG_NOT_FOUND");
+    } else {
+        assert!(semantic.is_null());
+    }
     assert!(command("control_status", "{}").is_null());
 }
 

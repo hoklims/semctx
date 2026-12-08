@@ -177,7 +177,7 @@ fn sort_fields(item: &mut Value, field: &str, keys: &[&str]) -> Result<(), Failu
     Ok(())
 }
 
-fn normalize_item(item: &mut Value) -> Result<(), Failure> {
+pub(crate) fn normalize_item(item: &mut Value) -> Result<(), Failure> {
     if let Some(references) = item.get_mut("sourceRefs") {
         for reference in references
             .as_array_mut()
@@ -315,7 +315,7 @@ fn inspect_lifecycle(
             if !valid_baseline(&baseline) {
                 return Err(lifecycle_error("EVIDENCE_BASELINE_INVALID"));
             }
-            if baseline["version"] != 3 {
+            if baseline_version(&baseline) != Some(3) {
                 "superseded"
             } else {
                 let observed =
@@ -346,7 +346,7 @@ fn digest(value: &Value) -> bool {
         })
 }
 
-fn valid_baseline(value: &Value) -> bool {
+pub(crate) fn valid_baseline(value: &Value) -> bool {
     let timestamp = value["recordedAt"].as_str().is_some_and(|value| {
         time::OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339).is_ok()
             || time::OffsetDateTime::parse(value, &time::format_description::well_known::Rfc2822)
@@ -360,7 +360,7 @@ fn valid_baseline(value: &Value) -> bool {
     if !timestamp || !matches!(value["verdict"].as_str(), Some("PASS" | "WARN" | "BLOCK")) {
         return false;
     }
-    if value["version"] == 1 {
+    if baseline_version(value) == Some(1) {
         return digest(&value["diffHash"]);
     }
     if !value["headCommit"].as_str().is_some_and(|head| {
@@ -371,7 +371,7 @@ fn valid_baseline(value: &Value) -> bool {
     }) {
         return false;
     }
-    match value["version"].as_u64() {
+    match baseline_version(value) {
         Some(2) => digest(&value["workingStateHash"]),
         Some(3) => [
             "analyzedSourceHash",
@@ -384,5 +384,14 @@ fn valid_baseline(value: &Value) -> bool {
         .into_iter()
         .all(|key| digest(&value[key])),
         _ => false,
+    }
+}
+
+pub(crate) fn baseline_version(value: &Value) -> Option<u8> {
+    match value["version"].as_f64()? {
+        1.0 => Some(1),
+        2.0 => Some(2),
+        3.0 => Some(3),
+        _ => None,
     }
 }

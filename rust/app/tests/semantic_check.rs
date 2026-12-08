@@ -57,30 +57,60 @@ fn checks_simple_semantic_documents_without_bun() -> io::Result<()> {
 }
 
 #[test]
-fn refuses_checks_outside_the_native_build_scope() -> io::Result<()> {
-    for (name, source) in [
-        ("semctx.db", "an index"),
+fn reports_semantic_and_configuration_failures_without_effects() -> io::Result<()> {
+    for (name, source, reason) in [
+        ("semctx.db", "an index", None),
         (
             "semantic/goals.sem",
             "goal goal.one\n  requires: evidence.two\n",
+            Some("DANGLING_SEMANTIC_REFERENCE"),
         ),
-        ("semantic/goals.sem", "relation rel.example\n  broken\n"),
-        ("working/active-change.sem", "a pointer"),
+        (
+            "semantic/goals.sem",
+            "relation rel.example\n  broken\n",
+            Some("SEMANTIC_DSL_INVALID"),
+        ),
+        (
+            "working/active-change.sem",
+            "a pointer",
+            Some("ACTIVE_CHANGE_POINTER_INVALID"),
+        ),
     ] {
         let root = tempfile::tempdir()?;
         let workspace = root.path().join(".semctx");
         let entry = workspace.join(name);
         fs::create_dir_all(workspace.join("semantic"))?;
         fs::create_dir_all(workspace.join("working"))?;
-        fs::write(entry, source)?;
+        fs::write(&entry, source)?;
 
         let output = Command::new(env!("CARGO_BIN_EXE_semctx"))
             .args(["semantic", "check", "--json", "--root", "."])
             .current_dir(root.path())
             .env("PATH", root.path())
             .output()?;
-        assert_eq!(output.status.code(), Some(2), "{output:?}");
-        assert!(output.stdout.is_empty());
+        if cfg!(all(feature = "native-only", any(unix, windows))) {
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            if let Some(reason) = reason {
+                assert!(output.stderr.is_empty(), "{output:?}");
+                let report: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+                assert_eq!(report["ok"], false);
+                assert!(
+                    report["reasonCodes"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|code| code == reason),
+                    "{report}"
+                );
+            } else {
+                assert!(output.stdout.is_empty());
+                assert!(String::from_utf8_lossy(&output.stderr).contains("CONFIG_NOT_FOUND"));
+            }
+        } else {
+            assert_eq!(output.status.code(), Some(2), "{output:?}");
+            assert!(output.stdout.is_empty());
+        }
+        assert_eq!(fs::read_to_string(entry)?, source);
     }
     Ok(())
 }

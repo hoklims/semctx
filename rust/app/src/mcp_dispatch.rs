@@ -1,4 +1,3 @@
-use std::ffi::OsStr;
 pub(crate) mod planning_input;
 pub(crate) mod reconciliation_input;
 pub(crate) mod schema_shape;
@@ -1130,11 +1129,33 @@ fn call(
         };
     }
     if tool == Tool::SemanticCheck {
-        return ordinary_result(crate::mcp_read_only::dispatch(
-            OsStr::new("semantic_check"),
+        return match bounded_report(
+            "semantic_check",
             root,
-            OsStr::new("{}"),
-        ));
+            &json!({}),
+            budget,
+            MCP_RESULT_MAX_BYTES,
+            cancellation,
+        ) {
+            Ok(report) => match report["readinessError"].as_str() {
+                Some("CONFIG_INVALID") => {
+                    error_result("CONFIG_INVALID", "Semctx configuration is invalid")
+                }
+                Some("CONFIG_NOT_FOUND") => {
+                    error_result("CONFIG_NOT_FOUND", "Semctx configuration was not found")
+                }
+                Some("STORE_ERROR") => {
+                    error_result("STORE_ERROR", "Repository state is unavailable")
+                }
+                Some("GIT_ERROR") => {
+                    error_result("GIT_ERROR", "Repository Git state is unavailable")
+                }
+                Some(_) => internal_error(),
+                None => ordinary_result(report),
+            },
+            Err(error) if error.kind() == io::ErrorKind::FileTooLarge => response_too_large(),
+            Err(_) => internal_error(),
+        };
     }
     if tool == Tool::IndexHealth
         && arguments.get("section").is_none()

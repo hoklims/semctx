@@ -33,15 +33,15 @@ enum ActiveInput {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum CaptureError {
+pub(crate) enum CaptureError {
     Unsupported,
     InvalidActiveEntry,
 }
 
 #[derive(PartialEq, Eq)]
-pub(super) struct ModelInputs {
-    pub(super) versioned: Vec<(String, String)>,
-    pub(super) active: Option<String>,
+pub(crate) struct ModelInputs {
+    pub(crate) versioned: Vec<(String, String)>,
+    pub(crate) active: Option<String>,
 }
 
 pub(crate) enum HandoffReadError {
@@ -126,7 +126,7 @@ fn handoff_directory(
         .map_err(|_| HandoffReadError::Unsupported)
 }
 
-pub(super) fn capture(root: &Path) -> Result<ModelInputs, CaptureError> {
+pub(crate) fn capture(root: &Path) -> Result<ModelInputs, CaptureError> {
     let mut versioned = Vec::new();
     let active = visit_with_limit(root, MAX_ENTRIES, ActiveInput::Capture, |name, source| {
         versioned.push((name.to_owned(), source.to_owned()));
@@ -296,7 +296,7 @@ fn valid_entry_name(name: &str) -> bool {
     !matches!(name, "" | "." | "..") && !name.contains(['/', '\\', '\0'])
 }
 
-pub(super) fn workspace_artifact(root: &Path, name: &str) -> io::Result<Option<Vec<u8>>> {
+pub(crate) fn workspace_artifact(root: &Path, name: &str) -> io::Result<Option<Vec<u8>>> {
     if !valid_entry_name(name) {
         return Err(io::Error::other("invalid workspace artifact name"));
     }

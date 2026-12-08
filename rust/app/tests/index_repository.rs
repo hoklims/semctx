@@ -10,6 +10,9 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+#[path = "index_repository/semantic_check.rs"]
+mod semantic_check;
+
 fn executable(directory: &Path, name: &str) -> PathBuf {
     directory.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
 }
@@ -355,7 +358,16 @@ fn general_status_observes_the_current_repository_without_writing() {
 fn general_index_health_keeps_coverage_freshness_and_binding_separate() {
     let (_temp, root, binary) = repository();
     initialize_git(&root);
-    git(&root, &["add", "src"]);
+    git(
+        &root,
+        &[
+            "add",
+            "-f",
+            "src",
+            ".semctx/config.json",
+            ".semctx/semantic",
+        ],
+    );
     git(
         &root,
         &[
@@ -539,7 +551,16 @@ fn edit_bound_plane(root: &Path, edit: impl FnOnce(&mut Value)) {
 fn general_health_evaluates_terminal_outcomes_capabilities_and_ambiguous_scopes() {
     let (_temp, root, binary) = repository();
     initialize_git(&root);
-    git(&root, &["add", "src"]);
+    git(
+        &root,
+        &[
+            "add",
+            "-f",
+            "src",
+            ".semctx/config.json",
+            ".semctx/semantic",
+        ],
+    );
     git(
         &root,
         &[
