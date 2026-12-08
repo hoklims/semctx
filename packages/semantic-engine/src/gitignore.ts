@@ -48,7 +48,12 @@ export function computeGitignore(existing: string | undefined): { content: strin
   const isManagedRule = (line: string): boolean => policyRules.has(line) || BLANKET_RE.test(line);
   const recognizedRules = trimmedLines.filter(isManagedRule);
   const effectiveRules = lines
-    .map((line) => line.replace(/\r$/, "").replace(/ +$/, ""))
+    .map((line) => {
+      let end = line.length;
+      if (line.charCodeAt(end - 1) === 13) end -= 1;
+      while (end > 0 && line.charCodeAt(end - 1) === 32) end -= 1;
+      return line.slice(0, end);
+    })
     .filter(isManagedRule);
   // Inactive rules cannot override a usable policy; wholly malformed policies retain their intent.
   const variantRules = effectiveRules.some(

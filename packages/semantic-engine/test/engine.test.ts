@@ -230,6 +230,14 @@ describe("semantic artifact refusal", () => {
 });
 
 describe("gitignore policy", () => {
+  it("preserves a long space run before a non-space without quadratic matching", () => {
+    const original = `other/${" ".repeat(150_000)}x\n`;
+    const started = performance.now();
+    const result = computeGitignore(original);
+    expect(result.content.startsWith(original)).toBe(true);
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+
   it("migrates a blanket .semctx/ to track semantic/ and config.json", () => {
     const { content } = computeGitignore("node_modules\n.semctx/\n");
     expect(content).toContain(".semctx/*");
