@@ -99,7 +99,7 @@ fn snapshot(root: &Path) -> Result<Option<IndexHealthSnapshot>, Failure> {
     }
 }
 
-fn check(root: &Path) -> Result<Value, Failure> {
+pub(crate) fn check(root: &Path) -> Result<Value, Failure> {
     let root = semctx_index_publication::canonical_repository_path(root)
         .map_err(|error| failure("CONFIG_INVALID", error))?;
     let workspace = root.join(".semctx");

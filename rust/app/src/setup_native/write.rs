@@ -15,7 +15,7 @@ struct FreshSetup {
 
 impl FreshSetup {
     fn prepare(root: PathBuf) -> Option<Self> {
-        let (report, 0) = plan_fresh(&root)? else {
+        let (report, 0) = plan_fresh(&root, false)? else {
             return None;
         };
         let gitignore = read_regular(&root.join(".gitignore"), 1024 * 1024).ok()?;
@@ -339,6 +339,7 @@ fn reindex_initialized_with_progress(
     }))
 }
 
+#[cfg(test)]
 pub(super) fn run_setup(root: PathBuf, workers: Value) -> Option<(Value, i32)> {
     match fs::symlink_metadata(root.join(".semctx/config.json")) {
         Ok(_) => return reindex_initialized(&root, workers, || true),
@@ -348,6 +349,15 @@ pub(super) fn run_setup(root: PathBuf, workers: Value) -> Option<(Value, i32)> {
     run_setup_after_confirmation(root, workers, || true)
 }
 
+pub(super) fn run_setup_with_polyglot(
+    root: PathBuf,
+    workers: Value,
+    polyglot: bool,
+) -> Option<(Value, i32)> {
+    run_setup_after_confirmation_with_polyglot(root, workers, polyglot, || true)
+}
+
+#[cfg(test)]
 pub(super) fn run_setup_after_confirmation(
     root: PathBuf,
     workers: Value,
@@ -356,32 +366,80 @@ pub(super) fn run_setup_after_confirmation(
     run_fresh_setup(root, workers, allow_publication, None)
 }
 
-pub(super) fn run_text(root: PathBuf) -> Option<i32> {
-    if let Some((report, 1)) = plan_fresh(&root) {
-        let message = report["conflict"]["message"].as_str()?;
-        if matches!(
-            message,
-            "workspace entry must be a directory" | "linked .semctx entries are unsupported"
-        ) {
-            return Some(crate::control_explain_cli::control_error(
-                "CONFIG_INVALID",
-                message,
-                report["conflict"].get("details"),
-                1,
-            ));
+pub(super) fn run_setup_after_confirmation_with_polyglot(
+    root: PathBuf,
+    workers: Value,
+    polyglot: bool,
+    allow_publication: impl FnOnce() -> bool,
+) -> Option<(Value, i32)> {
+    if !polyglot {
+        match fs::symlink_metadata(root.join(".semctx/config.json")) {
+            Ok(_) => {
+                if let Some(result) = reindex_initialized(&root, workers.clone(), || true) {
+                    return Some(result);
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if let Some(result) = run_fresh_setup(root.clone(), workers.clone(), || true, None)
+                {
+                    return Some(result);
+                }
+            }
+            Err(_) => (),
         }
-        return None;
     }
-    let absolute = std::path::absolute(&root).ok()?;
-    let progress = Some(SetupText::new(root));
-    let report = match fs::symlink_metadata(absolute.join(".semctx/config.json")) {
-        Ok(_) => reindex_initialized_with_progress(&absolute, json!(1), || true, progress),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            run_fresh_setup(absolute, json!(1), || true, progress)
+    run_general_setup(root, workers, polyglot, allow_publication, None)
+}
+
+pub(super) fn run_text_with_polyglot(root: PathBuf, workers: Value, polyglot: bool) -> Option<i32> {
+    if !polyglot {
+        if let Some((report, 1)) = plan_fresh(&root, false) {
+            let message = report["conflict"]["message"].as_str()?;
+            if matches!(
+                message,
+                "workspace entry must be a directory" | "linked .semctx entries are unsupported"
+            ) {
+                return Some(crate::control_explain_cli::control_error(
+                    "CONFIG_INVALID",
+                    message,
+                    report["conflict"].get("details"),
+                    1,
+                ));
+            }
+            return None;
         }
-        Err(_) => None,
-    };
-    report.map(|(_, code)| code)
+        let absolute = std::path::absolute(&root).ok()?;
+        let progress = Some(SetupText::new(root.clone()));
+        let report = match fs::symlink_metadata(absolute.join(".semctx/config.json")) {
+            Ok(_) => {
+                reindex_initialized_with_progress(&absolute, workers.clone(), || true, progress)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                run_fresh_setup(absolute, workers.clone(), || true, progress)
+            }
+            Err(_) => None,
+        };
+        if let Some((_, code)) = report {
+            return Some(code);
+        }
+    }
+    let progress = SetupText::new(root.clone());
+    let (report, code) = run_general_setup(root, workers, polyglot, || true, Some(&progress))?;
+    if report["kind"] == "setup_refused" {
+        eprintln!(
+            "ERROR [{}] {}",
+            report["reasonCode"].as_str().unwrap_or("SETUP_REFUSED"),
+            report["reason"].as_str().unwrap_or("setup refused")
+        );
+    } else if report["kind"] == "setup_conflict" {
+        eprintln!(
+            "ERROR [CONFIG_INVALID] {}",
+            report["conflict"]["message"]
+                .as_str()
+                .unwrap_or("setup conflict")
+        );
+    }
+    Some(code)
 }
 
 fn run_fresh_setup(
@@ -553,6 +611,362 @@ fn run_fresh_setup(
             )
         }
     })
+}
+
+fn smart_config_policy(canonical_root: &Path, polyglot: bool) -> Option<String> {
+    let mut policy: Value = serde_json::from_str(&crate::init::setup_policy()?).ok()?;
+    policy["repositoryRoot"] = json!(canonical_root.to_str()?);
+    if !polyglot {
+        policy["include"] = if canonical_root.join("packages").exists() {
+            json!(["packages/*/src/**/*.ts", "src/**/*.ts"])
+        } else {
+            json!(["src/**/*.ts"])
+        };
+    } else {
+        policy["version"] = json!(2);
+        policy["selectionMode"] = json!("globs-v1");
+        policy["include"] = json!([
+            "src/**/*.{ts,tsx,mts,cts,py}",
+            "packages/*/src/**/*.{ts,tsx,mts,cts,py}",
+            "apps/*/src/**/*.{ts,tsx,mts,cts,py}",
+            "test/**/*.{ts,tsx,mts,cts,py}",
+            "tests/**/*.{ts,tsx,mts,cts,py}",
+            "docs/**/*.{md,mdx}",
+            "migrations/**/*.{sql,ts,py}"
+        ]);
+        policy["testGlobs"] = json!([
+            "**/*.{test,spec}.{ts,tsx,mts,cts}",
+            "test/**/*.{ts,tsx,mts,cts,py}",
+            "tests/**/*.{ts,tsx,mts,cts,py}",
+            "**/test_*.py",
+            "**/*_test.py"
+        ]);
+        policy["languages"] = json!({
+            "typescript": "on",
+            "python": "on",
+            "markdown": "on",
+            "sql": "on"
+        });
+    }
+    Some(format!("{policy:#}\n"))
+}
+
+fn ensure_initialized_scaffold(
+    root: &Path,
+    templates: &[(String, String)],
+) -> io::Result<(usize, &'static str)> {
+    let workspace = root.join(".semctx");
+    for dir in ["context-packs", "working", "semantic"] {
+        let target = workspace.join(dir);
+        match fs::symlink_metadata(&target) {
+            Ok(meta) if meta.is_symlink() || !meta.is_dir() => {
+                return Err(io::Error::other(format!("invalid {dir} directory")));
+            }
+            Ok(_) => (),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => fs::create_dir(&target)?,
+            Err(error) => return Err(error),
+        }
+    }
+    let changes = workspace.join("semantic/changes");
+    match fs::symlink_metadata(&changes) {
+        Ok(meta) if meta.is_symlink() || !meta.is_dir() => {
+            return Err(io::Error::other("invalid semantic changes directory"));
+        }
+        Ok(_) => (),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => fs::create_dir(&changes)?,
+        Err(error) => return Err(error),
+    }
+    let mut created = 0usize;
+    for (name, contents) in templates {
+        let target = workspace.join("semantic").join(name);
+        match fs::symlink_metadata(&target) {
+            Ok(meta) if meta.is_symlink() || !meta.is_file() => {
+                return Err(io::Error::other(format!(
+                    "invalid semantic template {name}"
+                )));
+            }
+            Ok(_) => (),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                use std::io::Write;
+                let mut file = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&target)?;
+                file.write_all(contents.as_bytes())?;
+                created += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    let gitignore_path = root.join(".gitignore");
+    let action = match fs::symlink_metadata(&gitignore_path) {
+        Ok(meta) if meta.is_symlink() || !meta.is_file() => {
+            return Err(io::Error::other(".gitignore must be a regular file"));
+        }
+        Ok(_) => {
+            let existing = read_regular(&gitignore_path, 1024 * 1024)?;
+            let (next, changed) = gitignore::compute_gitignore(&existing);
+            if changed {
+                fs::write(&gitignore_path, next)?;
+                "update"
+            } else {
+                "present"
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let (next, _) = gitignore::compute_gitignore("");
+            use std::io::Write;
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&gitignore_path)?;
+            file.write_all(next.as_bytes())?;
+            "create"
+        }
+        Err(error) => return Err(error),
+    };
+    Ok((created, action))
+}
+
+fn setup_error(code: &str, message: &str) -> (Value, i32) {
+    eprintln!("ERROR [{code}] {message}");
+    (Value::Null, 1)
+}
+
+fn run_general_setup(
+    root: PathBuf,
+    workers: Value,
+    polyglot: bool,
+    allow_publication: impl FnOnce() -> bool,
+    progress: Option<&SetupText>,
+) -> Option<(Value, i32)> {
+    let canon = match semctx_index_publication::canonical_repository_path(&root) {
+        Ok(canon) => canon,
+        Err(error) => return Some(setup_error("CONFIG_INVALID", &error.to_string())),
+    };
+    if let Some((conflict, 1)) = super::plan_fresh(&canon, polyglot)
+        && conflict["kind"] == "setup_conflict"
+    {
+        return Some((conflict, 1));
+    }
+    let templates = super::templates()?;
+    let workspace = canon.join(".semctx");
+    let config_path = workspace.join("config.json");
+    let (already, semantic_files_created, gitignore_action) =
+        match fs::symlink_metadata(&config_path) {
+            Ok(meta) if meta.is_file() => {
+                let source = match read_regular(&config_path, 1024 * 1024) {
+                    Ok(source) => source,
+                    Err(error) => return Some(setup_error("CONFIG_INVALID", &error.to_string())),
+                };
+                let semctx_config_projection::ConfigProjection::Parsed(parsed) =
+                    semctx_config_projection::project_config(&source)
+                else {
+                    return Some(setup_error("CONFIG_INVALID", "invalid .semctx/config.json"));
+                };
+                if polyglot && parsed.version() == semctx_config_projection::ConfigVersion::V1 {
+                    return Some((super::mcp::polyglot_v1_refusal(&canon), 1));
+                }
+                if let Ok(check) = crate::semantic_check::general::check(&canon)
+                    && check["diagnostics"]
+                        .as_array()
+                        .is_some_and(|diags| diags.iter().any(|diag| diag["severity"] == "error"))
+                {
+                    return Some(setup_error(
+                        "CONFIG_INVALID",
+                        "semantic model contains syntax errors",
+                    ));
+                }
+                if !crate::index_repository::has_extractor() {
+                    return Some(setup_error(
+                        "INVALID_TASK_INPUT",
+                        "unable to start TypeScript extractor: semctx-typescript-indexer not found",
+                    ));
+                }
+                if !allow_publication() {
+                    return None;
+                }
+                let (created, ignore) = match ensure_initialized_scaffold(&canon, &templates) {
+                    Ok(done) => done,
+                    Err(error) => return Some(setup_error("CONFIG_INVALID", &error.to_string())),
+                };
+                if let Some(text) = progress {
+                    text.heading();
+                    text.success("config    ", "existing, kept", true);
+                    text.success(
+                        "semantic  ",
+                        if created > 0 {
+                            "templates updated"
+                        } else {
+                            "already present"
+                        },
+                        created == 0,
+                    );
+                }
+                (true, created, ignore)
+            }
+            Ok(_) => return Some(setup_error("CONFIG_INVALID", "invalid .semctx/config.json")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if fs::symlink_metadata(&workspace).is_ok() {
+                    return Some(setup_error(
+                        "CONFIG_INVALID",
+                        "workspace exists without config.json",
+                    ));
+                }
+                let gitignore_path = canon.join(".gitignore");
+                let gitignore_before = match fs::symlink_metadata(&gitignore_path) {
+                    Ok(meta) if meta.is_symlink() || !meta.is_file() => {
+                        return Some(setup_error(
+                            "CONFIG_INVALID",
+                            ".gitignore must be a regular file",
+                        ));
+                    }
+                    Ok(_) => match read_regular(&gitignore_path, 1024 * 1024) {
+                        Ok(contents) => Some(contents),
+                        Err(error) => {
+                            return Some(setup_error("CONFIG_INVALID", &error.to_string()));
+                        }
+                    },
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                    Err(error) => return Some(setup_error("CONFIG_INVALID", &error.to_string())),
+                };
+                if !crate::index_repository::has_extractor() {
+                    return Some(setup_error(
+                        "INVALID_TASK_INPUT",
+                        "unable to start TypeScript extractor: semctx-typescript-indexer not found",
+                    ));
+                }
+                let policy = smart_config_policy(&canon, polyglot)?;
+                let (next_ignore, changed) =
+                    gitignore::compute_gitignore(gitignore_before.as_deref().unwrap_or_default());
+                let action = match (gitignore_before.is_some(), changed) {
+                    (false, _) => "create",
+                    (true, true) => "update",
+                    (true, false) => "present",
+                };
+                let gitignore_after =
+                    (gitignore_before.is_none() || changed).then_some(next_ignore);
+                let mut publication_allowed = true;
+                let scaffold = crate::init::SetupScaffold {
+                    policy: &policy,
+                    templates: &templates,
+                    gitignore_before: gitignore_before.as_deref(),
+                    gitignore_after: gitignore_after.as_deref(),
+                };
+                let published = if let Some(text) = progress {
+                    crate::init::publish_setup_scaffold_with_progress(
+                        &canon,
+                        scaffold,
+                        || {
+                            publication_allowed = allow_publication();
+                            if !publication_allowed {
+                                return Err(io::ErrorKind::Interrupted.into());
+                            }
+                            Ok(())
+                        },
+                        |phase| {
+                            use crate::init::SetupScaffoldPhase;
+                            match phase {
+                                SetupScaffoldPhase::Started => text.heading(),
+                                SetupScaffoldPhase::Configured => {
+                                    text.success("config    ", "written", true)
+                                }
+                            }
+                            let _ = std::io::Write::flush(&mut io::stdout());
+                        },
+                    )
+                } else {
+                    crate::init::publish_setup_scaffold(&canon, scaffold, || {
+                        publication_allowed = allow_publication();
+                        if !publication_allowed {
+                            return Err(io::ErrorKind::Interrupted.into());
+                        }
+                        Ok(())
+                    })
+                };
+                if !publication_allowed {
+                    return None;
+                }
+                if let Err(error) = published {
+                    return Some(setup_error("CONFIG_INVALID", &error.to_string()));
+                }
+                (false, templates.len(), action)
+            }
+            Err(error) => return Some(setup_error("CONFIG_INVALID", &error.to_string())),
+        };
+
+    let outcome = match crate::index_repository::index_for_setup(&canon, workers) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            return Some(setup_error(
+                crate::index_repository::error_code(&error),
+                &error.to_string(),
+            ));
+        }
+    };
+    let health = match crate::index_repository::health::observe(&canon) {
+        Ok(health) => health,
+        Err(error) => {
+            return Some(setup_error(
+                crate::index_repository::error_code(&error),
+                &error.to_string(),
+            ));
+        }
+    };
+    let check = match crate::semantic_check::general::check(&canon) {
+        Ok(check) => check,
+        Err((code, message)) => return Some(setup_error(code, &message)),
+    };
+    let binding = health["binding"]["status"].as_str().unwrap_or_default();
+    let coverage = health["coverage"]["status"].as_str().unwrap_or_default();
+    let analysis_ready = binding == "valid"
+        && health["freshness"]["canRunHighRiskControl"] == true
+        && matches!(coverage, "partial" | "complete")
+        && check["ok"] == true;
+    let mut report = json!({
+        "schemaVersion": 1,
+        "kind": "setup",
+        "scope": outcome.scope,
+        "repositoryRoot": canon,
+        "configWritten": !already,
+        "semctxDir": entry_path(&canon, ".semctx"),
+        "alreadyInitialized": already,
+        "polyglot": polyglot,
+        "sourceFiles": outcome.selection["selectedByLanguage"]["typescript"],
+        "selectedFiles": outcome.selected_files,
+        "selection": outcome.selection,
+        "nodes": outcome.payload["nodes"],
+        "edges": outcome.payload["edges"],
+        "claims": outcome.payload["claims"],
+        "freshnessSeal": outcome.payload["freshnessSeal"],
+        "indexHealth": {
+            "binding": health["binding"],
+            "freshness": health["freshness"],
+            "coverage": health["coverage"],
+            "workspaceDiagnostics": health["workspace"]["diagnostics"],
+            "reasonSummary": health["reasonSummary"],
+        },
+        "semanticFilesCreated": semantic_files_created,
+        "gitignore": gitignore_action,
+        "check": {
+            "ok": check["ok"],
+            "nodes": check["counts"]["nodes"],
+            "changes": check["counts"]["changes"],
+            "errors": check["counts"]["errors"],
+        },
+        "setupReady": analysis_ready,
+        "analysisReady": analysis_ready,
+        "verdict": if analysis_ready { "SETUP_READY" } else { "SETUP_NOT_READY" },
+        "preset": null,
+    });
+    if let Some(parallelism) = outcome.payload.get("parallelism") {
+        report["parallelism"] = parallelism.clone();
+    }
+    if let Some(text) = progress {
+        text.index_end(&report);
+        text.complete(&canon, &report);
+    }
+    Some((report, i32::from(!analysis_ready)))
 }
 
 struct SetupText {

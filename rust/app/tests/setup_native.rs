@@ -228,8 +228,183 @@ fn fresh_typescript_setup_outside_native_admission_leaves_workspace_untouched() 
         .current_dir(root)
         .env("PATH", root)
         .output()?;
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("INVALID_TASK_INPUT"),
+        "{output:?}"
+    );
     assert!(!root.join(".semctx").exists());
     assert_eq!(fs::read_to_string(root.join(".gitignore"))?, ".semctx/\n");
+    Ok(())
+}
+
+fn native_bin_dir() -> &'static Path {
+    static PAYLOAD: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    PAYLOAD
+        .get_or_init(|| {
+            let dir = tempfile::tempdir().expect("create temporary native bin directory");
+            let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .canonicalize()
+                .expect("resolve repository root");
+            let built = Command::new("bun")
+                .current_dir(&repo_root)
+                .arg(repo_root.join("scripts/build-typescript-indexer.ts"))
+                .arg(dir.path())
+                .output()
+                .expect("run build-typescript-indexer.ts");
+            assert!(
+                built.status.success(),
+                "build-typescript-indexer.ts failed: {}",
+                String::from_utf8_lossy(&built.stderr)
+            );
+            let target = dir
+                .path()
+                .join(format!("semctx{}", std::env::consts::EXE_SUFFIX));
+            fs::copy(env!("CARGO_BIN_EXE_semctx"), &target).expect("copy semctx binary");
+            dir
+        })
+        .path()
+}
+
+fn path_without_bun(bin_dir: &Path) -> std::ffi::OsString {
+    let bun_name = format!("bun{}", std::env::consts::EXE_SUFFIX);
+    let filtered = std::iter::once(bin_dir.to_path_buf()).chain(
+        std::env::var_os("PATH")
+            .into_iter()
+            .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
+            .filter(|dir| !dir.join(&bun_name).exists()),
+    );
+    std::env::join_paths(filtered).expect("join sanitized PATH")
+}
+
+fn init_git(root: &Path) -> io::Result<()> {
+    for args in [
+        vec!["init"],
+        vec!["config", "user.name", "Semctx Test"],
+        vec!["config", "user.email", "semctx@example.com"],
+        vec!["add", "."],
+        vec!["commit", "-m", "init"],
+    ] {
+        let out = Command::new("git").args(args).current_dir(root).output()?;
+        assert!(out.status.success(), "{out:?}");
+    }
+    Ok(())
+}
+
+#[cfg(feature = "native-only")]
+#[test]
+fn general_typescript_setup_succeeds_from_foreign_dir_without_bun_or_node_modules() -> io::Result<()>
+{
+    let bin_dir = native_bin_dir();
+    let semctx_bin = bin_dir.join(format!("semctx{}", std::env::consts::EXE_SUFFIX));
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    fs::create_dir(root.join("src"))?;
+    fs::write(root.join(".gitignore"), ".semctx/\n")?;
+    fs::write(
+        root.join("src/cart.ts"),
+        "export interface CartItem { price: number }\n",
+    )?;
+    fs::write(
+        root.join("src/total.ts"),
+        "import type { CartItem } from './cart';\nexport const sum = (items: CartItem[]): number => items.length;\n",
+    )?;
+    init_git(root)?;
+
+    let setup = Command::new(&semctx_bin)
+        .args(["setup", "--json", "--workers", "2"])
+        .current_dir(root)
+        .env("PATH", path_without_bun(bin_dir))
+        .output()?;
+    assert_eq!(setup.status.code(), Some(0), "{setup:?}");
+    assert!(setup.stderr.is_empty(), "{setup:?}");
+    let report: Value = serde_json::from_slice(&setup.stdout)?;
+    assert_eq!(report["kind"], "setup");
+    assert_eq!(report["polyglot"], false);
+    assert_eq!(report["configWritten"], true);
+    assert_eq!(report["selectedFiles"], 2);
+    assert_eq!(report["analysisReady"], true);
+    assert_eq!(report["verdict"], "SETUP_READY");
+    assert!(report["nodes"].as_u64().unwrap_or(0) > 0);
+    assert!(root.join(".semctx/semctx.db").is_file());
+    let config: Value =
+        serde_json::from_str(&fs::read_to_string(root.join(".semctx/config.json"))?)?;
+    assert_eq!(config["version"], 1);
+    Ok(())
+}
+
+#[cfg(feature = "native-only")]
+#[test]
+fn polyglot_setup_indexes_typescript_and_python_and_refuses_v1_upgrade() -> io::Result<()> {
+    let bin_dir = native_bin_dir();
+    let semctx_bin = bin_dir.join(format!("semctx{}", std::env::consts::EXE_SUFFIX));
+
+    let poly_temp = tempfile::tempdir()?;
+    let poly_root = poly_temp.path();
+    fs::create_dir(poly_root.join("src"))?;
+    fs::write(poly_root.join(".gitignore"), ".semctx/\n")?;
+    fs::write(
+        poly_root.join("src/cart.ts"),
+        "export interface Order { id: string }\n",
+    )?;
+    fs::write(
+        poly_root.join("src/helper.py"),
+        "def compute_total(amount: int) -> int:\n    return amount\n",
+    )?;
+    init_git(poly_root)?;
+
+    let poly = Command::new(&semctx_bin)
+        .args(["setup", "--polyglot", "--json"])
+        .current_dir(poly_root)
+        .env("PATH", path_without_bun(bin_dir))
+        .output()?;
+    assert_eq!(poly.status.code(), Some(0), "{poly:?}");
+    assert!(poly.stderr.is_empty(), "{poly:?}");
+    let poly_report: Value = serde_json::from_slice(&poly.stdout)?;
+    assert_eq!(poly_report["kind"], "setup");
+    assert_eq!(poly_report["polyglot"], true);
+    assert_eq!(poly_report["configWritten"], true);
+    assert_eq!(poly_report["selectedFiles"], 2);
+    assert_eq!(
+        poly_report["selection"]["selectedByLanguage"]["typescript"],
+        1
+    );
+    assert_eq!(poly_report["selection"]["selectedByLanguage"]["python"], 1);
+    assert_eq!(poly_report["analysisReady"], true);
+    assert_eq!(poly_report["verdict"], "SETUP_READY");
+    let poly_config: Value =
+        serde_json::from_str(&fs::read_to_string(poly_root.join(".semctx/config.json"))?)?;
+    assert_eq!(poly_config["version"], 2);
+
+    let v1_temp = tempfile::tempdir()?;
+    let v1_root = v1_temp.path();
+    fs::create_dir(v1_root.join("src"))?;
+    fs::write(v1_root.join(".gitignore"), ".semctx/\n")?;
+    fs::write(v1_root.join("src/cart.ts"), "export const total = 1;\n")?;
+    init_git(v1_root)?;
+    let init_v1 = Command::new(&semctx_bin)
+        .args(["setup", "--json"])
+        .current_dir(v1_root)
+        .env("PATH", path_without_bun(bin_dir))
+        .output()?;
+    assert_eq!(init_v1.status.code(), Some(0), "{init_v1:?}");
+
+    let refused = Command::new(&semctx_bin)
+        .args(["setup", "--polyglot", "--json"])
+        .current_dir(v1_root)
+        .env("PATH", path_without_bun(bin_dir))
+        .output()?;
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stderr.is_empty(), "{refused:?}");
+    let refused_report: Value = serde_json::from_slice(&refused.stdout)?;
+    assert_eq!(refused_report["kind"], "setup_refused");
+    assert_eq!(refused_report["reasonCode"], "POLYGLOT_REQUIRES_CONFIG_V2");
+    assert_eq!(refused_report["verdict"], "SETUP_REFUSED");
+    assert_eq!(refused_report["configVersion"], 1);
+    assert_eq!(refused_report["polyglot"], true);
+    let kept_config: Value =
+        serde_json::from_str(&fs::read_to_string(v1_root.join(".semctx/config.json"))?)?;
+    assert_eq!(kept_config["version"], 1);
     Ok(())
 }

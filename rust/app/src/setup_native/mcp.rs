@@ -33,6 +33,17 @@ pub(crate) fn report(
     if polyglot && parsed.version() == ConfigVersion::V1 {
         return Ok(polyglot_v1_refusal(root));
     }
+    if confirm {
+        #[cfg(feature = "native-only")]
+        return confirmed_report(super::write::run_setup_after_confirmation_with_polyglot(
+            root.to_path_buf(),
+            json!(1),
+            polyglot,
+            allow_publication,
+        ));
+        #[cfg(not(feature = "native-only"))]
+        return Err(Failure::Unsupported);
+    }
     if polyglot || parsed.version() != ConfigVersion::V1 {
         return Err(Failure::Unsupported);
     }
@@ -54,16 +65,6 @@ pub(crate) fn report(
         read_regular(&gitignore, 1024 * 1024).map_err(|_| Failure::ConfigInvalid)?;
     }
     semctx_index_publication::observe_empty_model(root).map_err(|_| Failure::Unsupported)?;
-    if confirm {
-        #[cfg(feature = "native-only")]
-        return confirmed_report(super::write::reindex_initialized(
-            root,
-            json!(1),
-            allow_publication,
-        ));
-        #[cfg(not(feature = "native-only"))]
-        return Err(Failure::Unsupported);
-    }
     let scope = selection(&discover(root).map_err(|_| Failure::Unsupported)?)["scope"].clone();
     Ok(preflight(root, true, scope))
 }
@@ -74,10 +75,7 @@ fn fresh_report(
     polyglot: bool,
     allow_publication: impl FnOnce() -> bool,
 ) -> Result<Value, Failure> {
-    if polyglot {
-        return Err(Failure::Unsupported);
-    }
-    let (plan, exit) = plan_fresh(root).ok_or(Failure::Unsupported)?;
+    let (plan, exit) = plan_fresh(root, polyglot).ok_or(Failure::Unsupported)?;
     if exit != 0 {
         return Err(Failure::ConfigInvalid);
     }
@@ -86,9 +84,10 @@ fn fresh_report(
     }
     #[cfg(feature = "native-only")]
     {
-        confirmed_report(super::write::run_setup_after_confirmation(
+        confirmed_report(super::write::run_setup_after_confirmation_with_polyglot(
             root.to_path_buf(),
             json!(1),
+            polyglot,
             allow_publication,
         ))
     }
@@ -159,7 +158,7 @@ fn preflight(root: &Path, initialized: bool, scope: Value) -> Value {
     })
 }
 
-fn polyglot_v1_refusal(root: &Path) -> Value {
+pub(super) fn polyglot_v1_refusal(root: &Path) -> Value {
     json!({
         "schemaVersion": 1,
         "kind": "setup_refused",

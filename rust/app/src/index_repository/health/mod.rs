@@ -259,7 +259,7 @@ fn report(
     }))
 }
 
-pub(super) fn observe(root: &Path) -> Result<Value, Failure> {
+pub(crate) fn observe(root: &Path) -> Result<Value, Failure> {
     observe_with_status_mode(root, false)
 }
 

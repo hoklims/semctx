@@ -269,9 +269,13 @@ fn execute_verify_inner(
     }
     recompute_summary_and_verdict(report);
 
+    let resolved_head = resolved
+        .resolved_head_sha
+        .clone()
+        .unwrap_or_else(|| resolved.head.clone());
     let recovery = RecoveryVerificationOutcome {
         report: computed.report.clone(),
-        head_sha: resolved.head.clone(),
+        head_sha: resolved_head.clone(),
         diff_bytes: resolved.diff.clone(),
         seal: status_report["freshnessSeal"].clone(),
         analyzed_snapshot_hash,
@@ -283,7 +287,7 @@ fn execute_verify_inner(
         report: computed.report,
         impacted_nodes: computed.impacted_nodes,
         source_label: resolved.label,
-        head_sha: resolved.head,
+        head_sha: resolved_head,
         diff_bytes: resolved.diff,
         seal: status_report["freshnessSeal"].clone(),
     };

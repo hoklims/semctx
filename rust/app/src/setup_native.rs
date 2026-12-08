@@ -57,10 +57,10 @@ fn parse_options(args: &[OsString]) -> Option<(semctx_cli_args::ParsedArgs<'_>, 
     let args = parse_args(&tokens);
     if args.positionals() != ["setup"]
         || !args.duplicate_flags().is_empty()
-        || args
-            .flags()
-            .iter()
-            .any(|(name, _)| !matches!(*name, "dry-run" | "root" | "json" | "workers"))
+        || args.flags().iter().any(|(name, value)| {
+            !matches!(*name, "dry-run" | "root" | "json" | "workers" | "polyglot")
+                || (*name == "polyglot" && *value != semctx_cli_args::FlagValue::Present)
+        })
     {
         return None;
     }
@@ -82,23 +82,34 @@ fn parse_options(args: &[OsString]) -> Option<(semctx_cli_args::ParsedArgs<'_>, 
 
 pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let (args, root) = parse_options(args)?;
+    let polyglot = args.flag_bool("polyglot");
     if !args.flag_bool("json") {
         if args.flags().iter().any(|(name, value)| {
-            !matches!(*name, "dry-run" | "root")
+            !matches!(*name, "dry-run" | "root" | "polyglot" | "workers")
                 || (*name == "root" && !matches!(value, semctx_cli_args::FlagValue::Text(_)))
+                || (*name == "polyglot" && *value != semctx_cli_args::FlagValue::Present)
         }) {
             return None;
         }
         if args.flag_bool("dry-run") {
-            return render_text_dry_run(&root);
+            return render_text_dry_run(&root, polyglot);
         }
         #[cfg(all(any(unix, windows), feature = "native-only"))]
-        return write::run_text(root);
+        {
+            let workers = match args.flag_string("workers") {
+                None => json!(1),
+                Some("auto") => json!("auto"),
+                Some(workers) => json!(workers.parse::<u8>().ok()?),
+            };
+            return write::run_text_with_polyglot(root, workers, polyglot);
+        }
         #[cfg(not(all(any(unix, windows), feature = "native-only")))]
         return None;
     }
     let (report, code) = plan_or_write(&args, root)?;
-    println!("{report:#}");
+    if !report.is_null() {
+        println!("{report:#}");
+    }
     Some(code)
 }
 
@@ -110,8 +121,9 @@ pub(crate) fn json_report(args: &[OsString]) -> Option<(Value, i32)> {
 }
 
 fn plan_or_write(args: &semctx_cli_args::ParsedArgs<'_>, root: PathBuf) -> Option<(Value, i32)> {
+    let polyglot = args.flag_bool("polyglot");
     if args.flag_bool("dry-run") {
-        return plan_fresh(&root);
+        return plan_fresh(&root, polyglot);
     }
     #[cfg(feature = "native-only")]
     {
@@ -120,14 +132,14 @@ fn plan_or_write(args: &semctx_cli_args::ParsedArgs<'_>, root: PathBuf) -> Optio
             Some("auto") => json!("auto"),
             Some(workers) => json!(workers.parse::<u8>().ok()?),
         };
-        write::run_setup(root, workers)
+        write::run_setup_with_polyglot(root, workers, polyglot)
     }
     #[cfg(not(feature = "native-only"))]
     None
 }
 
-fn render_text_dry_run(root: &Path) -> Option<i32> {
-    let (plan, code) = plan_fresh(root)?;
+fn render_text_dry_run(root: &Path, polyglot: bool) -> Option<i32> {
+    let (plan, code) = plan_fresh(root, polyglot)?;
     let color = crate::index_read::color_enabled();
     let paint = |text: &str, code| crate::index_read::paint(text, code, color);
     let dot = paint("·", 2);
@@ -173,7 +185,11 @@ fn render_text_dry_run(root: &Path) -> Option<i32> {
     Some(code)
 }
 
-fn plan_fresh(root: &Path) -> Option<(Value, i32)> {
+fn plan_fresh(root: &Path, polyglot: bool) -> Option<(Value, i32)> {
+    plan_fresh_inner(root, polyglot)
+}
+
+fn plan_fresh_inner(root: &Path, polyglot: bool) -> Option<(Value, i32)> {
     if !fs::symlink_metadata(root).ok()?.is_dir()
         || root
             .components()
@@ -197,7 +213,16 @@ fn plan_fresh(root: &Path) -> Option<(Value, i32)> {
                 json!({"path":workspace, "expected":"directory"}),
             ));
         }
-        Ok(_) => return None,
+        Ok(_) => {
+            if polyglot
+                && let Ok(config) = read_regular(&workspace.join("config.json"), 1024 * 1024)
+                && let Ok(parsed) = serde_json::from_str::<Value>(&config)
+                && parsed["version"] == 1
+            {
+                return Some((mcp::polyglot_v1_refusal(root), 1));
+            }
+            return None;
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => (),
         Err(_) => return None,
     }
@@ -228,8 +253,8 @@ fn plan_fresh(root: &Path) -> Option<(Value, i32)> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => "create",
         Err(_) => return None,
     };
-    let discovery = discover(root).ok()?;
-    let projection = selection(&discovery);
+    let discovery = discover_with_polyglot(root, polyglot).ok()?;
+    let projection = selection_with_polyglot(&discovery, polyglot);
     let paths = templates()?
         .into_iter()
         .map(|(name, _)| format!(".semctx/semantic/{name}"))
@@ -247,8 +272,8 @@ fn plan_fresh(root: &Path) -> Option<(Value, i32)> {
     Some((
         json!({
             "schemaVersion": 1, "kind": "setup_plan", "scope": projection["scope"],
-            "repositoryRoot": root, "alreadyInitialized": false, "polyglot": false,
-            "config": {"action":"create", "version":1, "mode":"legacy"},
+            "repositoryRoot": root, "alreadyInitialized": false, "polyglot": polyglot,
+            "config": {"action":"create", "version": if polyglot { 2 } else { 1 }, "mode": if polyglot { "glob" } else { "legacy" }},
             "semantic": {"files":semantic_files, "gitignore":ignore_action},
             "selection": {
                 "sourceFiles":source_files, "selectedFiles":projection["selectedFiles"],
@@ -263,10 +288,21 @@ fn plan_fresh(root: &Path) -> Option<(Value, i32)> {
 }
 
 fn selection(discovery: &DiscoveryObservation) -> Value {
+    selection_with_polyglot(discovery, false)
+}
+
+fn selection_with_polyglot(discovery: &DiscoveryObservation, polyglot: bool) -> Value {
     summarize_setup_selection(
         &SetupSelectionConfig {
-            version: 1,
-            languages: Default::default(),
+            version: if polyglot { 2 } else { 1 },
+            languages: if polyglot {
+                ["typescript", "python", "markdown", "sql"]
+                    .into_iter()
+                    .map(|language| (language.to_owned(), "on".to_owned()))
+                    .collect()
+            } else {
+                Default::default()
+            },
         },
         discovery,
     )
@@ -292,6 +328,10 @@ fn conflict(root: &Path, message: &str, details: Value) -> (Value, i32) {
 }
 
 fn discover(root: &Path) -> io::Result<DiscoveryObservation> {
+    discover_with_polyglot(root, false)
+}
+
+fn discover_with_polyglot(root: &Path, polyglot: bool) -> io::Result<DiscoveryObservation> {
     let mut observed = DiscoveryObservation {
         files: Vec::new(),
         candidates: Vec::new(),
@@ -327,7 +367,11 @@ fn discover(root: &Path) -> io::Result<DiscoveryObservation> {
                 return Err(unsupported());
             }
             let language = language(name);
-            let selected = matches!(language, "typescript" | "markdown" | "sql");
+            let selected = if polyglot {
+                matches!(language, "typescript" | "python" | "markdown" | "sql")
+            } else {
+                matches!(language, "typescript" | "markdown" | "sql")
+            };
             if selected {
                 let source = read_regular(&entry.path(), selected_bytes)?;
                 selected_bytes -= source.len() as u64;

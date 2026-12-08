@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use crate::semantic_slice::indexing::IndexingSemantics;
 
 mod attestations;
-mod health;
+pub(crate) mod health;
 mod record;
 mod status;
 mod verify;
@@ -45,6 +45,19 @@ impl std::fmt::Display for CodedFailure {
 }
 
 impl std::error::Error for CodedFailure {}
+
+pub(crate) fn error_code(error: &Failure) -> &'static str {
+    error
+        .downcast_ref::<CodedFailure>()
+        .map_or("STORE_ERROR", |coded| coded.code)
+}
+
+pub(crate) struct SetupIndexOutcome {
+    pub(crate) payload: Value,
+    pub(crate) selected_files: Value,
+    pub(crate) selection: Value,
+    pub(crate) scope: Value,
+}
 
 fn coded(code: &'static str, error: impl std::fmt::Display) -> Failure {
     Box::new(CodedFailure {
@@ -142,6 +155,10 @@ fn load_config(root: &Path) -> Result<Value, Failure> {
     Ok(config)
 }
 
+pub(crate) fn has_extractor() -> bool {
+    extractor().is_ok_and(|command| Path::new(command.get_program()).is_file())
+}
+
 fn extractor() -> Result<Command, Failure> {
     let executable = std::env::current_exe()?;
     let directory = executable
@@ -153,7 +170,76 @@ fn extractor() -> Result<Command, Failure> {
     ))))
 }
 
+fn fallback_language(rel_path: &str) -> &'static str {
+    match rel_path.rsplit_once('.').map(|(_, ext)| ext) {
+        Some("ts" | "tsx" | "mts" | "cts") => "typescript",
+        Some("js" | "jsx" | "mjs" | "cjs") => "javascript",
+        Some("py") => "python",
+        Some("rs") => "rust",
+        Some("md" | "mdx") => "markdown",
+        Some("sql") => "sql",
+        _ => "unknown",
+    }
+}
+
+fn fill_missing_languages(items: Option<&mut Vec<Value>>) {
+    if let Some(items) = items {
+        for item in items {
+            if item.get("language").is_none_or(Value::is_null)
+                && let Some(path) = item["relPath"].as_str().map(str::to_owned)
+            {
+                item["language"] = json!(fallback_language(&path));
+            }
+        }
+    }
+}
+
+pub(crate) fn index_for_setup(root: &Path, workers: Value) -> Result<SetupIndexOutcome, Failure> {
+    let (payload, _stale, config, mut discovery) = index_with_discovery(root, workers)?;
+    fill_missing_languages(discovery["files"].as_array_mut());
+    fill_missing_languages(discovery["candidates"].as_array_mut());
+    let selection_config: semctx_setup_selection::SetupSelectionConfig =
+        serde_json::from_value(config.clone())?;
+    let discovery_observation: semctx_setup_selection::DiscoveryObservation =
+        serde_json::from_value(discovery)?;
+    let summary = semctx_setup_selection::summarize_setup_selection(
+        &selection_config,
+        &discovery_observation,
+    );
+    let mode = if config["version"] == 2 {
+        config["selectionMode"]
+            .as_str()
+            .unwrap_or("globs-v1")
+            .to_owned()
+    } else {
+        "legacy-v1".to_owned()
+    };
+    let selection = json!({
+        "configVersion": config["version"],
+        "mode": mode,
+        "selectedByLanguage": summary["selectedByLanguage"],
+        "excluded": summary["excluded"],
+        "disabled": summary["disabled"],
+        "unsupported": summary["unsupported"],
+        "failed": summary["failed"],
+    });
+    Ok(SetupIndexOutcome {
+        payload,
+        selected_files: summary["selectedFiles"].clone(),
+        selection,
+        scope: summary["scope"].clone(),
+    })
+}
+
 fn index(root: &Path, workers: Value) -> Result<(Value, bool), Failure> {
+    let (payload, stale, _config, _discovery) = index_with_discovery(root, workers)?;
+    Ok((payload, stale))
+}
+
+fn index_with_discovery(
+    root: &Path,
+    workers: Value,
+) -> Result<(Value, bool, Value, Value), Failure> {
     let root = canonical_repository_path(root)?;
     let anchor = FirstIndexWorkspace::from_root(&root)?;
     let config = load_config(&root)?;
@@ -287,7 +373,8 @@ fn index(root: &Path, workers: Value) -> Result<(Value, bool), Failure> {
         &control.seal,
         &analysis.parallelism,
     )?;
-    Ok((payload, semantics.stale_baseline))
+    let discovery = captured.request["discovery"].clone();
+    Ok((payload, semantics.stale_baseline, config, discovery))
 }
 
 fn counts(items: &[Value]) -> Result<BTreeMap<String, usize>, Failure> {

@@ -191,7 +191,7 @@ fn resolve_git_diff(root: &Path, staged: bool) -> Result<ResolvedSource, Failure
     };
     Ok(ResolvedSource {
         base: None,
-        head: head_sha.clone(),
+        head: "HEAD".to_owned(),
         merge_base: None,
         range: None,
         diff,
@@ -238,7 +238,7 @@ fn resolve_range(root: &Path, base: &str, head: &str) -> Result<ResolvedSource, 
     let range_label = format!("{merge_short}..{head_short}");
     Ok(ResolvedSource {
         base: Some(base.to_owned()),
-        head: anchors.head.clone(),
+        head: head.to_owned(),
         merge_base: Some(anchors.merge_base),
         range: Some(range_label.clone()),
         diff,

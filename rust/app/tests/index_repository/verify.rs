@@ -71,7 +71,8 @@ fn verify_diff_working_tree_and_staged_use_general_index_on_all_formats() {
     .unwrap();
     let pass_report = verify_json(&binary, &root, &[], 0);
     assert_eq!(pass_report["verdict"], "PASS");
-    assert_eq!(pass_report["head"], head);
+    assert_eq!(pass_report["head"], "HEAD");
+    let _ = head;
     assert!(pass_report["base"].is_null());
     assert!(pass_report["mergeBase"].is_null());
     assert!(pass_report["range"].is_null());
@@ -103,7 +104,7 @@ fn verify_diff_working_tree_and_staged_use_general_index_on_all_formats() {
     git(&root, &["add", "src/service.ts"]);
     let staged_report = verify_json(&binary, &root, &["--staged"], 0);
     assert_eq!(staged_report["changedFiles"], json!(["src/service.ts"]));
-    assert_eq!(staged_report["head"], head);
+    assert_eq!(staged_report["head"], "HEAD");
     let staged_text = verify_cli(&binary, &root, &["--staged"]);
     assert!(staged_text.status.success());
     let text_out = String::from_utf8_lossy(&staged_text.stdout);
@@ -150,7 +151,7 @@ fn verify_diff_range_uses_new_coordinates_and_recovers_lost_security_guards() {
 
     let report = verify_json(&binary, &root, &["--base", &base_sha, "--head", "HEAD"], 3);
     assert_eq!(report["base"], base_sha);
-    assert_eq!(report["head"], head_sha);
+    assert_eq!(report["head"], "HEAD");
     assert_eq!(report["mergeBase"], base_sha);
     assert_eq!(
         report["range"],
