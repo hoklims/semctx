@@ -22,10 +22,12 @@ use crate::semantic_slice::indexing::IndexingSemantics;
 mod attestations;
 mod health;
 mod status;
+mod verify;
 
 pub(crate) use health::{mcp_report as mcp_health, run as run_health};
 pub(crate) use status::mcp_report as mcp_status;
 pub(crate) use status::run as run_status;
+pub(crate) use verify::{mcp_report as mcp_verify, run as run_verify};
 
 type Failure = Box<dyn std::error::Error>;
 

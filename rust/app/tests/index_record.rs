@@ -652,7 +652,11 @@ exec /usr/bin/git "$@"
                 serde_json::from_slice::<Value>(&original_config).unwrap(),
                 serde_json::from_slice::<Value>(&changed_config).unwrap()
             );
-            assert_eq!(read.status.code(), Some(2), "{read:?}");
+            assert_eq!(read.status.code(), Some(1), "{read:?}");
+            assert!(
+                String::from_utf8_lossy(&read.stderr).contains("INVALID_TASK_INPUT"),
+                "{read:?}"
+            );
             assert!(read.stdout.is_empty());
             assert_eq!(fs::read(&state_path).unwrap(), state_bytes);
             assert_eq!(fs::read(&db_path).unwrap(), database);
@@ -663,7 +667,7 @@ exec /usr/bin/git "$@"
             fs::write(&state_path, &forged).unwrap();
             for &(args, _) in read_cases {
                 let read = cli(&root, args);
-                if matches!(args[0], "status" | "index-health") {
+                if matches!(args[0], "status" | "index-health" | "verify") {
                     assert_eq!(read.status.code(), Some(1), "{read:?}");
                     assert!(
                         String::from_utf8_lossy(&read.stderr).contains("INVALID_TASK_INPUT"),
@@ -681,7 +685,7 @@ exec /usr/bin/git "$@"
             fs::write(&journal_path, b"live journal").unwrap();
             for &(args, _) in read_cases {
                 let read = cli(&root, args);
-                if matches!(args[0], "status" | "index-health") {
+                if matches!(args[0], "status" | "index-health" | "verify") {
                     assert_eq!(read.status.code(), Some(1), "{read:?}");
                     assert!(
                         String::from_utf8_lossy(&read.stderr)

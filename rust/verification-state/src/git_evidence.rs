@@ -9,7 +9,10 @@ const MAX_CAPTURE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_SINGLE_PREIMAGE_BYTES: usize = 1024 * 1024;
 
 mod general;
-pub use general::capture_verification_git_state;
+pub use general::{
+    capture_recordable_verification_git_state, capture_verification_git_state,
+    is_recordable_git_refusal,
+};
 
 #[derive(PartialEq, Eq)]
 struct GitEntry<'a> {

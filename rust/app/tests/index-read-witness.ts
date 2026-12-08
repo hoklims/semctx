@@ -249,9 +249,9 @@ function compareMarkdownVerification() {
   const verify = (...flags: string[]) => run([native, ...args, ...flags], nativeEnvironment());
   const assertRefused = (result: ReturnType<typeof run>, flags: string[] = []) => {
     if (flavor === "native-only") {
-      assert.equal(result.code, 2, result.stderr);
+      assert.equal(result.code, 1, result.stderr);
       assert.equal(result.stdout, "");
-      assert.match(result.stderr, /outside native preview scope/);
+      assert.match(result.stderr, /\[INVALID_TASK_INPUT\]/);
     } else {
       assert.deepEqual(result, {
         code: 37, stdout: [...args, ...flags].join("\n") + "\n", stderr: "bun fallback must be detected\n",
@@ -307,7 +307,19 @@ function compareMarkdownVerification() {
     references: [],
   }), key]);
   writable.close();
-  refuse();
+  if (flavor === "native-only") {
+    const beforeCorrupted = bytes();
+    const corrupted = verify();
+    assert.equal(corrupted.code, 3, corrupted.stderr);
+    assert.equal(corrupted.stderr, "");
+    const corruptedReport = JSON.parse(corrupted.stdout);
+    assert.equal(corruptedReport.verdict, "BLOCK");
+    assert.ok(corruptedReport.findings.some((finding: { rule: string; message: string }) =>
+      finding.rule === "index_binding_stale" && finding.message.includes("UNRESOLVED_REFERENCE_HASH_MISMATCH")));
+    assert.deepEqual(bytes(), beforeCorrupted);
+  } else {
+    refuse();
+  }
   writeFileSync(database, live);
   writeFileSync(join(repository, "target.md"), "# Changed target\n");
   refuse();
@@ -489,7 +501,7 @@ try {
     const before = activeState();
     assert.ok(before.transactionOpen);
     for (const command of ["status", "index-health", "verify", "impact"]) {
-      if (flavor === "native-only" && (command === "status" || command === "index-health")) {
+      if (flavor === "native-only" && (command === "status" || command === "index-health" || command === "verify")) {
         const output = nativeOnly(command);
         assert.equal(output.code, 1, output.stderr);
         assert.equal(output.stdout, "");
@@ -565,8 +577,20 @@ try {
   assert.ok(priorRegistry);
   invalidRegistry.run("DELETE FROM meta WHERE key = ?", [registryKey]);
   invalidRegistry.close();
-  assertNativeRefusal("verify", "--record");
-  assert.deepEqual(readFileSync(baseline), staleBaseline);
+  if (flavor === "native-only") {
+    const output = nativeOnly("verify", "--record");
+    assert.equal(output.code, 3, output.stderr);
+    assert.equal(output.stderr, "");
+    const report = JSON.parse(output.stdout);
+    assert.equal(report.verdict, "BLOCK");
+    assert.ok(report.findings.some((finding: { rule: string; message: string }) =>
+      finding.rule === "index_binding_stale" && finding.message.includes("UNRESOLVED_REFERENCE_")));
+    assert.equal(JSON.parse(readFileSync(baseline, "utf8")).verdict, "BLOCK");
+    writeFileSync(baseline, staleBaseline);
+  } else {
+    assertNativeRefusal("verify", "--record");
+    assert.deepEqual(readFileSync(baseline), staleBaseline);
+  }
   const repaired = new Database(editedDatabase);
   repaired.run("INSERT INTO meta(key, value) VALUES (?, ?)", [registryKey, priorRegistry.value]);
   repaired.close();

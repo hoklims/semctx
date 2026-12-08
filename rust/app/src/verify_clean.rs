@@ -242,7 +242,7 @@ fn explicit_head_diff(
     Some(ExplicitHeadDiff { patch, co_changes })
 }
 
-fn format_and_failure_threshold<'a>(
+pub(crate) fn format_and_failure_threshold<'a>(
     args: &semctx_cli_args::ParsedArgs<'a>,
 ) -> Option<(Format, &'a str)> {
     let format = match args.flag_string("format") {
@@ -286,7 +286,7 @@ fn block_analyzed_commit_mismatch(report: &mut Value) -> Option<()> {
     Some(())
 }
 
-fn verification_exit(verdict: &str, fail_on: &str) -> i32 {
+pub(crate) fn verification_exit(verdict: &str, fail_on: &str) -> i32 {
     if (verdict == "BLOCK" && fail_on != "none") || (verdict == "WARN" && fail_on == "warn") {
         3
     } else {
@@ -1002,7 +1002,7 @@ impl VerificationInputs {
     }
 }
 
-enum Format {
+pub(crate) enum Format {
     Text,
     Github,
     Json,
@@ -1034,7 +1034,7 @@ pub(crate) fn render_github(report: &Value) -> Option<String> {
     render_github_source(report, "working tree")
 }
 
-fn render_github_source(report: &Value, source: &str) -> Option<String> {
+pub(crate) fn render_github_source(report: &Value, source: &str) -> Option<String> {
     let mut lines = Vec::new();
     for finding in report["findings"].as_array()? {
         let command = finding_command(finding, "error", "warning")?;
@@ -1081,7 +1081,7 @@ pub(crate) fn render_text(
     render_text_source(report, impacted_nodes, color, "working tree")
 }
 
-fn render_text_source(
+pub(crate) fn render_text_source(
     report: &Value,
     impacted_nodes: usize,
     color: bool,

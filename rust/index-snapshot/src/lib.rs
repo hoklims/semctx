@@ -101,6 +101,11 @@ pub fn read_checkpointed_index_summary(
     ))
 }
 
+pub fn read_qualified_build_status(root: &Path) -> Result<Option<String>, ReadinessError> {
+    let connection = open_checkpointed_index(root)?;
+    read_meta(&connection, "qualified_analysis_build_v1")
+}
+
 pub fn checkpointed_database_path(root: &Path) -> Result<PathBuf, ReadinessError> {
     let database = inspect_database_path(root)?;
     if database.wal_sidecars || database.rollback_journal {

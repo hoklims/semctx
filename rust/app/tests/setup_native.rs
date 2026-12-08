@@ -180,7 +180,12 @@ fn fresh_sql_setup_publishes_index_and_keeps_verification_unrecorded() -> io::Re
         .args(["verify", "diff", "--record", "--json"])
         .current_dir(root)
         .output()?;
-    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("INVALID_TASK_INPUT"),
+        "{refused:?}"
+    );
     fs::write(
         root.join(".git/info/attributes"),
         ".gitignore filter=semctx-setup-observation-test\n",

@@ -477,6 +477,11 @@ fn main() {
         process::exit(outcome.write());
     }
 
+    #[cfg(all(feature = "native-only", any(unix, windows)))]
+    if let Some(code) = index_repository::run_verify(&args) {
+        process::exit(code);
+    }
+
     if let Some(outcome) = impact_clean::run(&args) {
         process::exit(outcome.write());
     }

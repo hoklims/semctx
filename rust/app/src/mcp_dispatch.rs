@@ -1169,7 +1169,7 @@ fn call(
                 .trim_matches(crate::mcp_read_only::ecmascript_trim_character)
                 .is_empty()
     });
-    if provided_diff.is_some() && cfg!(not(unix)) {
+    if provided_diff.is_some() && !cfg!(all(feature = "native-only", any(unix, windows))) {
         return error_result("UNSUPPORTED", "Operation is unsupported");
     }
     let typescript_flat_preflight = cfg!(any(
@@ -1271,6 +1271,15 @@ fn call(
             }
             Some("INVALID_TASK_INPUT") => {
                 error_result("INVALID_TASK_INPUT", "Tool input is invalid")
+            }
+            Some("ANALYSIS_FAILED") => error_result("ANALYSIS_FAILED", "Semantic analysis failed"),
+            Some("STORE_ERROR") => error_result("STORE_ERROR", "Repository state is unavailable"),
+            Some("GIT_ERROR") => error_result("GIT_ERROR", "Repository Git state is unavailable"),
+            Some("GIT_BASE_UNAVAILABLE") => {
+                error_result("GIT_BASE_UNAVAILABLE", "Repository Git base is unavailable")
+            }
+            Some("CONTROL_INPUTS_UNSAFE") => {
+                error_result("CONTROL_INPUTS_UNSAFE", "Control inputs are unsafe")
             }
             Some("INTERNAL_ERROR") => internal_error(),
             Some("UNSUPPORTED") => error_result("UNSUPPORTED", "Operation is unsupported"),

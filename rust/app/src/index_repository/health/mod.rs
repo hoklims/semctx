@@ -259,7 +259,7 @@ fn report(
     }))
 }
 
-fn observe(root: &Path) -> Result<Value, Failure> {
+pub(super) fn observe(root: &Path) -> Result<Value, Failure> {
     let root = semctx_index_publication::canonical_repository_path(root)?;
     let config = match load_config(&root) {
         Ok(config) => config,

@@ -12,6 +12,8 @@ use std::time::Duration;
 
 #[path = "index_repository/semantic_check.rs"]
 mod semantic_check;
+#[path = "index_repository/verify.rs"]
+mod verify;
 
 fn executable(directory: &Path, name: &str) -> PathBuf {
     directory.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))

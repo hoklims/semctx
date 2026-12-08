@@ -551,3 +551,113 @@ pub fn capture_verification_git_state(root: &Path) -> io::Result<Value> {
         "headTreeHash": finish(tree),
     }))
 }
+
+#[derive(Debug)]
+struct RecordableGitRefusal(String);
+
+impl std::fmt::Display for RecordableGitRefusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for RecordableGitRefusal {}
+
+pub fn is_recordable_git_refusal(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<RecordableGitRefusal>())
+}
+
+fn unsafe_record(message: impl Into<String>) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        RecordableGitRefusal(message.into()),
+    )
+}
+
+fn ensure_recordable_inputs(root: &Path, head: &str) -> io::Result<()> {
+    let raw_untracked = text(
+        root,
+        &[
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+            ".",
+        ],
+    )?;
+    let untracked = sorted(records(&raw_untracked)?.map(normalize).collect());
+    if !untracked.is_empty() {
+        return Err(unsafe_record(format!(
+            "untracked files are outside the recordable verification scope: {}",
+            untracked.join(", ")
+        )));
+    }
+    let flags = text(root, &["ls-files", "-v", "-z", "--", "."])?;
+    let hidden: Vec<String> = records(&flags)?
+        .filter(|record| !record.starts_with("H "))
+        .filter_map(|record| record.get(2..).map(normalize))
+        .collect();
+    if !hidden.is_empty() {
+        return Err(unsafe_record(format!(
+            "hidden tracked entries are outside the recordable verification scope: {}",
+            sorted(hidden).join(", ")
+        )));
+    }
+    let ita_visible = bytes(
+        root,
+        &[
+            "diff",
+            "--cached",
+            "--raw",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--ita-visible-in-index",
+            head,
+            "--",
+            ".",
+        ],
+    )?;
+    let ita_invisible = bytes(
+        root,
+        &[
+            "diff",
+            "--cached",
+            "--raw",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--ita-invisible-in-index",
+            head,
+            "--",
+            ".",
+        ],
+    )?;
+    if ita_visible != ita_invisible {
+        return Err(unsafe_record(
+            "intent-to-add index entries are outside the recordable verification scope",
+        ));
+    }
+    Ok(())
+}
+
+pub fn capture_recordable_verification_git_state(root: &Path) -> io::Result<Value> {
+    let first = capture_verification_git_state(root)?;
+    let head = first["headCommit"]
+        .as_str()
+        .ok_or_else(|| refuse("missing headCommit in captured state"))?;
+    ensure_recordable_inputs(root, head)?;
+    let second = capture_verification_git_state(root)?;
+    ensure_recordable_inputs(root, head)?;
+    if first != second {
+        return Err(unsafe_record(
+            "repository changed during recordable git capture",
+        ));
+    }
+    Ok(second)
+}

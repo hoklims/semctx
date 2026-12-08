@@ -359,7 +359,12 @@ exec /usr/bin/git "$@"
             .arg(&path)
             .output()
             .unwrap();
-        assert_eq!(tag_only.status.code(), Some(2), "{tag_only:?}");
+        assert_eq!(tag_only.status.code(), Some(1), "{tag_only:?}");
+        assert!(tag_only.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&tag_only.stderr).contains("INVALID_TASK_INPUT"),
+            "{tag_only:?}"
+        );
         assert!(!path.exists());
         assert_eq!(workspace_bytes(), before);
         assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
@@ -370,11 +375,11 @@ exec /usr/bin/git "$@"
     assert_eq!(git_text(&root, &["merge-base", "base", "tip"]), original);
     let refused = |command: &mut Command| {
         let output = command.output().unwrap();
-        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert!(output.stdout.is_empty());
-        assert_eq!(
-            output.stderr,
-            b"semctx: command or repository outside native preview scope\n"
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("[GIT_BASE_UNAVAILABLE]"),
+            "{output:?}"
         );
         assert_eq!(workspace_bytes(), before);
     };

@@ -340,8 +340,16 @@ fn verify_change_report(root: &Path, request: &Value) -> Option<Value> {
         if let Some(report) = crate::index_rust_first::provided_rust_report(root, diff.as_bytes()) {
             return Some(report);
         }
-        let _ = diff;
-        return Some(json!({"readinessError":"UNSUPPORTED"}));
+        #[cfg(all(feature = "native-only", any(unix, windows)))]
+        {
+            let _ = diff;
+            return Some(crate::index_repository::mcp_verify(root, request));
+        }
+        #[cfg(not(all(feature = "native-only", any(unix, windows))))]
+        {
+            let _ = diff;
+            return Some(json!({"readinessError":"UNSUPPORTED"}));
+        }
     }
     if let Some(status) = unavailable_control_status(root) {
         let code = match status["reasons"][0].as_str()? {
@@ -363,6 +371,10 @@ fn verify_change_report(root: &Path, request: &Value) -> Option<Value> {
     #[cfg(all(unix, feature = "rust-ordinary-record-preview"))]
     if let Some(observed) = crate::index_rust_first::observe_ordinary_recorded_reads(root) {
         return Some(observed.verification);
+    }
+    #[cfg(all(feature = "native-only", any(unix, windows)))]
+    if true {
+        return Some(crate::index_repository::mcp_verify(root, request));
     }
     use semctx_index_snapshot::ReadinessError;
     let code = match semctx_index_snapshot::read_checkpointed_index_health_snapshot(root) {

@@ -26,8 +26,8 @@ pub(crate) struct RangeAnchors {
 
 #[derive(PartialEq, Eq)]
 pub(crate) struct Refusal {
-    code: &'static str,
-    message: String,
+    pub(crate) code: &'static str,
+    pub(crate) message: String,
     details: Value,
 }
 

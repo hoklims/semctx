@@ -83,7 +83,11 @@ fn verifies_a_bound_clean_mixed_index_without_accepting_writes_or_drift() {
     );
 
     let assert_refused = |output: Output| {
-        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("INVALID_TASK_INPUT"),
+            "{output:?}"
+        );
         assert!(output.stdout.is_empty(), "{output:?}");
         assert_eq!(fs::read(&db).unwrap(), prior);
         assert!(!baseline.exists());
