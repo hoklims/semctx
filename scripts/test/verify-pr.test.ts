@@ -257,7 +257,8 @@ test("canonical suite executes production roots and excludes nested authority co
   const makeTest = (relative: string, marker: string): void => {
     const target = join(root, relative);
     mkdirSync(join(target, ".."), { recursive: true });
-    writeFileSync(target, `import {test,expect} from "bun:test"; test("meaningful root test",()=>{expect(2+2).toBe(4); console.log(${JSON.stringify(marker)});});\n`);
+    writeFileSync(`${target}.marker.json`, JSON.stringify(marker));
+    writeFileSync(target, 'import {test,expect} from "bun:test"; import {readFileSync} from "node:fs"; test("meaningful root test",()=>{expect(2+2).toBe(4); console.log(JSON.parse(readFileSync(import.meta.path+".marker.json","utf8")));});\n');
   };
   for (const directory of ["packages", "apps", "plugins", "scripts"]) {
     for (const index of [0, 1]) makeTest(`${directory}/owned-${index}.test.ts`, `PRODUCT_TEST_EXECUTED:${directory}-${index}`);

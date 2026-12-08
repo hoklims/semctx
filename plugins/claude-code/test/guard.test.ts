@@ -2135,14 +2135,17 @@ it.concurrent("configuration probe and worker share one cumulative hook deadline
     const preload = join(root, "delay-probe.cjs");
     writeFileSync(preload, [
       "const fs=require('node:fs'); const read=fs.readFileSync; let delayed=false;",
-      `fs.readFileSync=function(path,...args){if(process.argv.includes('--guard-config-probe') && typeof path==='number' && !delayed){delayed=true; fs.writeFileSync(${JSON.stringify(marker)},'started'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,2000);} return read.call(this,path,...args);};`,
+      "fs.readFileSync=function(path,...args){if(process.argv.includes('--guard-config-probe') && typeof path==='number' && !delayed){delayed=true; fs.writeFileSync(process.env.SEMCTX_FIXTURE_PROBE_MARKER,'started'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,2000);} return read.call(this,path,...args);};",
       "require('node:module').syncBuiltinESMExports();",
     ].join("\n"));
     const node = Bun.which("node");
     if (node === null) throw new Error("Node is required to exercise the native hook stdin boundary");
     const started = performance.now();
     const running = Bun.spawn([node, GUARD_SCRIPT], {
-      cwd: root, env: hookEnvironment(undefined, { NODE_OPTIONS: `--require ${JSON.stringify(preload.replaceAll("\\", "/"))}` }),
+      cwd: root, env: hookEnvironment(undefined, {
+        NODE_OPTIONS: `--require ${JSON.stringify(preload.replaceAll("\\", "/"))}`,
+        SEMCTX_FIXTURE_PROBE_MARKER: marker,
+      }),
       stdin: "pipe", stdout: "pipe", stderr: "pipe", timeout: 18_000, killSignal: "SIGKILL",
     });
     child = running;

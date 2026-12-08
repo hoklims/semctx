@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { runProcessWithinBudget } from "../../../plugins/shared/hooks/process-budget.mjs";
 
 test("completed concurrent budgets release their signal listeners", async () => {
@@ -18,16 +19,24 @@ test.skipIf(process.platform === "win32")("a host handler's replacement budget r
   const directory = mkdtempSync(join(tmpdir(), "semctx-cancellation-transition-"));
   const eventsFile = join(directory, "events.jsonl");
   const names = ["original", "replacement"];
-  const worker = (name: string) => `const {writeFileSync,appendFileSync}=await import('node:fs'); writeFileSync(${JSON.stringify(join(directory, `${name}.pid`))},String(process.pid)); setInterval(()=>appendFileSync(${JSON.stringify(join(directory, `${name}.beat`))},'x'),25);`;
+  const worker = "const {writeFileSync,appendFileSync}=await import('node:fs'); const {join}=await import('node:path'); const directory=process.env.SEMCTX_FIXTURE_DIRECTORY; const name=process.env.SEMCTX_FIXTURE_WORKER_NAME; writeFileSync(join(directory,name+'.pid'),String(process.pid)); setInterval(()=>appendFileSync(join(directory,name+'.beat'),'x'),25);";
   const supervisorCode = [
-    `import {runProcessWithinBudget} from ${JSON.stringify(join(import.meta.dir, "../../../plugins/shared/hooks/process-budget.mjs"))};`,
+    "const {runProcessWithinBudget}=await import(process.env.SEMCTX_FIXTURE_BUDGET_MODULE);",
     "const {appendFileSync}=await import('node:fs');",
-    `const record=(event)=>appendFileSync(${JSON.stringify(eventsFile)},JSON.stringify({event,sigterm:process.listenerCount('SIGTERM'),sigint:process.listenerCount('SIGINT')})+'\\n');`,
-    `const start=(name,code)=>{const result=runProcessWithinBudget([process.execPath,'-e',code],{cwd:${JSON.stringify(directory)},budgetMs:20000}); record(name+'-started'); void result.then(()=>record(name+'-settled'));};`,
-    `let signals=0; process.on('SIGTERM',()=>{signals++; record('signal-'+signals); if(signals===1) start('replacement',${JSON.stringify(worker("replacement"))});});`,
-    `start('original',${JSON.stringify(worker("original"))});`,
+    "const {join}=await import('node:path'); const directory=process.env.SEMCTX_FIXTURE_DIRECTORY;",
+    "const record=(event)=>appendFileSync(join(directory,'events.jsonl'),JSON.stringify({event,sigterm:process.listenerCount('SIGTERM'),sigint:process.listenerCount('SIGINT')})+'\\n');",
+    `const worker=${JSON.stringify(worker)};`,
+    "const start=(name)=>{const result=runProcessWithinBudget([process.execPath,'-e',worker],{cwd:directory,env:{...process.env,SEMCTX_FIXTURE_WORKER_NAME:name},budgetMs:20000}); record(name+'-started'); void result.then(()=>record(name+'-settled'));};",
+    "let signals=0; process.on('SIGTERM',()=>{signals++; record('signal-'+signals); if(signals===1) start('replacement');});",
+    "start('original');",
   ].join("\n");
-  const supervisor = spawn(process.execPath, ["-e", supervisorCode], { detached: true, stdio: "ignore" });
+  const supervisor = spawn(process.execPath, ["-e", supervisorCode], {
+    detached: true, stdio: "ignore", env: {
+      ...process.env,
+      SEMCTX_FIXTURE_DIRECTORY: directory,
+      SEMCTX_FIXTURE_BUDGET_MODULE: pathToFileURL(join(import.meta.dir, "../../../plugins/shared/hooks/process-budget.mjs")).href,
+    },
+  });
   const exited = new Promise<void>((resolve, reject) => {
     supervisor.once("error", reject);
     supervisor.once("exit", () => resolve());
@@ -80,11 +89,28 @@ test.skipIf(process.platform === "win32").each([
     const pidsFile = join(directory, "pids.json");
     const beats = [join(directory, "leaf.beat"), join(directory, "grandchild.beat")];
     const handledFile = join(directory, "handled");
-    const heartbeat = (path: string) => `const {appendFileSync}=await import('node:fs'); setInterval(()=>appendFileSync(${JSON.stringify(path)}, 'x'),25);`;
-    const leaf = `const {spawn}=await import('node:child_process'); const {writeFileSync}=await import('node:fs'); const child=spawn(process.execPath,['-e',${JSON.stringify(heartbeat(beats[1]!))}],{stdio:'ignore'}); writeFileSync(${JSON.stringify(pidsFile)},JSON.stringify([process.pid,child.pid])); ${heartbeat(beats[0]!)}`;
-    const hostHandler = handling === "default" ? "" : `process.on(${JSON.stringify(signal)},()=>{require('node:fs').appendFileSync(${JSON.stringify(handledFile)},'x'); ${handling === "host-exit" ? "process.exit(0);" : ""}});`;
-    const supervisorCode = `import {runProcessWithinBudget} from ${JSON.stringify(join(import.meta.dir, "../../../plugins/shared/hooks/process-budget.mjs"))}; ${hostHandler} await runProcessWithinBudget([process.execPath,'-e',${JSON.stringify(leaf)}],{cwd:${JSON.stringify(directory)},budgetMs:20000});`;
-    const supervisor = spawn(process.execPath, ["-e", supervisorCode], { detached: true, stdio: "ignore" });
+    const heartbeat = "const {appendFileSync}=await import('node:fs'); const {join}=await import('node:path'); setInterval(()=>appendFileSync(join(process.env.SEMCTX_FIXTURE_DIRECTORY,process.env.SEMCTX_FIXTURE_BEAT),'x'),25);";
+    const leaf = [
+      "const {spawn}=await import('node:child_process'); const {writeFileSync}=await import('node:fs'); const {join:joinPath}=await import('node:path');",
+      `const child=spawn(process.execPath,['-e',${JSON.stringify(heartbeat)}],{stdio:'ignore',env:{...process.env,SEMCTX_FIXTURE_BEAT:'grandchild.beat'}});`,
+      "writeFileSync(joinPath(process.env.SEMCTX_FIXTURE_DIRECTORY,'pids.json'),JSON.stringify([process.pid,child.pid]));",
+      "process.env.SEMCTX_FIXTURE_BEAT='leaf.beat';",
+      heartbeat,
+    ].join("\n");
+    const supervisorCode = [
+      "const {runProcessWithinBudget}=await import(process.env.SEMCTX_FIXTURE_BUDGET_MODULE); const {appendFileSync}=await import('node:fs'); const {join}=await import('node:path');",
+      "if(process.env.SEMCTX_FIXTURE_HANDLING!=='default') process.on(process.env.SEMCTX_FIXTURE_SIGNAL,()=>{appendFileSync(join(process.env.SEMCTX_FIXTURE_DIRECTORY,'handled'),'x'); if(process.env.SEMCTX_FIXTURE_HANDLING==='host-exit') process.exit(0);});",
+      `await runProcessWithinBudget([process.execPath,'-e',${JSON.stringify(leaf)}],{cwd:process.env.SEMCTX_FIXTURE_DIRECTORY,budgetMs:20000});`,
+    ].join("\n");
+    const supervisor = spawn(process.execPath, ["-e", supervisorCode], {
+      detached: true, stdio: "ignore", env: {
+        ...process.env,
+        SEMCTX_FIXTURE_DIRECTORY: directory,
+        SEMCTX_FIXTURE_BUDGET_MODULE: pathToFileURL(join(import.meta.dir, "../../../plugins/shared/hooks/process-budget.mjs")).href,
+        SEMCTX_FIXTURE_SIGNAL: signal,
+        SEMCTX_FIXTURE_HANDLING: handling,
+      },
+    });
     const exited = new Promise<{code: number | null; signal: NodeJS.Signals | null}>((resolve, reject) => {
       supervisor.once("error", reject);
       supervisor.once("exit", (code, exitSignal) => resolve({ code, signal: exitSignal }));
