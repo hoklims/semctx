@@ -147,7 +147,8 @@ fn publish_first_mode(
         }
         if require_committed_empty {
             semctx_index_publication::observe_empty_model(root)
-                .map_err(|error| unsupported_at("empty-model", error))
+                .map_err(|error| unsupported_at("empty-model", error))?;
+            Ok(())
         } else {
             check_windows_semantic_entries(&root.join(".semctx/semantic"))
         }

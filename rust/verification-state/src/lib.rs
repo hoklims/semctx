@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 use std::io;
 
 mod git_evidence;
+#[cfg(windows)]
+pub use git_evidence::observe_untracked_record_refusal;
 #[cfg(unix)]
 pub use git_evidence::{CleanDocLinks, capture_clean_doc_links, observe_untracked_record_refusal};
 pub use git_evidence::{

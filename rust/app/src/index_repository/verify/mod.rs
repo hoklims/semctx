@@ -716,7 +716,7 @@ fn resolve_existing_prefix(path: &Path) -> Result<PathBuf, Failure> {
         };
         cursor = parent;
     }
-    let mut resolved = fs::canonicalize(cursor).map_err(|_| {
+    let mut resolved = canonical_repository_path(cursor).map_err(|_| {
         coded(
             "INVALID_TASK_INPUT",
             "--output must resolve inside the repository root",

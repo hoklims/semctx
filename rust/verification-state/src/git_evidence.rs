@@ -404,6 +404,10 @@ impl std::error::Error for UntrackedNotRecordable {}
 mod untracked_refusal;
 #[cfg(unix)]
 pub use untracked_refusal::observe_untracked_record_refusal;
+#[cfg(windows)]
+mod untracked_refusal_windows;
+#[cfg(windows)]
+pub use untracked_refusal_windows::observe_untracked_record_refusal;
 
 fn capture_git_state(root: &Path, expectation: ExpectedWorktree) -> io::Result<(Value, Vec<u8>)> {
     capture_tracked_state(

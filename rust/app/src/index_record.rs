@@ -56,7 +56,7 @@ pub(crate) enum Outcome {
     MarkdownIncumbentRefused(String),
     #[cfg(all(unix, feature = "sql-python-first-record-preview"))]
     MixedRefused(String),
-    #[cfg(all(unix, feature = "native-only"))]
+    #[cfg(all(any(unix, windows), feature = "native-only"))]
     UntrackedInput(Vec<String>),
     ConflictingFacts(DocumentProjectionError),
 }
@@ -173,7 +173,7 @@ impl Outcome {
                     0
                 }
             }
-            #[cfg(all(unix, feature = "native-only"))]
+            #[cfg(all(any(unix, windows), feature = "native-only"))]
             Self::UntrackedInput(paths) => {
                 eprintln!(
                     "{} [INVALID_TASK_INPUT] --record refuses non-ignored untracked files because working-tree verification cannot analyze them; add, remove, or ignore them first",
@@ -323,7 +323,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         .ok()?;
     let before = match capture_recordable_git_observation(root) {
         Ok(before) => before,
-        #[cfg(all(unix, feature = "native-only"))]
+        #[cfg(all(any(unix, windows), feature = "native-only"))]
         Err(error) if record && json => {
             let caller_root = parsed
                 .flag_string("root")
