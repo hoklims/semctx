@@ -102,7 +102,8 @@ pub(crate) fn ordinary_path(root: &Path) -> bool {
     !root.components().any(|component| match component {
         Component::ParentDir => true,
         Component::Prefix(prefix) => {
-            !root.is_absolute() || !matches!(prefix.kind(), Prefix::Disk(_))
+            !root.is_absolute()
+                || !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
         }
         _ => false,
     })
@@ -161,5 +162,22 @@ impl ReportKind {
             }))
             .ok(),
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::ordinary_path;
+    use std::path::Path;
+
+    #[test]
+    fn verbatim_disk_prefix_is_an_ordinary_absolute_root() {
+        assert!(ordinary_path(Path::new(r"\\?\C:\repository with spaces")));
+        assert!(!ordinary_path(Path::new(r"..\repository")));
+        assert!(!ordinary_path(Path::new(r"\\.\C:\repository")));
+        assert!(!ordinary_path(Path::new(r"\\server\share\repository")));
+        assert!(!ordinary_path(Path::new(
+            r"\\?\UNC\server\share\repository"
+        )));
     }
 }
