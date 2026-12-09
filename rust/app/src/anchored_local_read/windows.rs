@@ -281,9 +281,12 @@ fn ordinary_component(name: &str) -> bool {
     if name.is_empty()
         || name.len() > 255
         || name.ends_with(['.', ' '])
-        || !name
-            .bytes()
-            .all(|byte| matches!(byte, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'_' | b'-' | b' '))
+        || !name.bytes().all(|byte| {
+            matches!(
+                byte,
+                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'_' | b'-' | b'~' | b' '
+            )
+        })
     {
         return false;
     }
@@ -954,6 +957,25 @@ mod held_target_tests {
             HeldTarget::open(root.path(), &[], "sample.json", None, 1024),
             Err(Refusal::NotOrdinary)
         ));
+    }
+}
+
+#[cfg(test)]
+mod component_admission {
+    use super::{Refusal, read_bounded};
+
+    #[test]
+    fn admits_a_windows_short_name_component() {
+        let root = std::env::current_dir().unwrap().join("RUNNER~1");
+        let read = read_bounded(&root, &[".semctx"], "config.json", 64);
+        assert!(!matches!(read, Err(Refusal::Component)), "{read:?}");
+    }
+
+    #[test]
+    fn reserved_punctuation_component_stays_refused() {
+        let root = std::env::current_dir().unwrap().join("bad*name");
+        let read = read_bounded(&root, &[".semctx"], "config.json", 64);
+        assert!(matches!(read, Err(Refusal::Component)), "{read:?}");
     }
 }
 
