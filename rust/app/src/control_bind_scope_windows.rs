@@ -193,7 +193,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
                 "Error: local_patch requires at least one required repository edit expectation"
                     .to_owned(),
             ),
-            PlanningOutcome::SealedCoordinateMismatch => {
+            PlanningOutcome::SealedCoordinateMismatch() => {
                 Err("Error: repository edit path does not match its sealed coordinate".to_owned())
             }
         }
