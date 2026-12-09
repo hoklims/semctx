@@ -64,6 +64,11 @@ fn workspace_bytes(workspace: &Path, excluded: &[&str]) -> BTreeMap<String, Vec<
         .collect()
 }
 
+fn empty_git_config() -> tempfile::NamedTempFile {
+    // Git for Windows reports "unknown error occurred while reading the configuration files" when GIT_CONFIG_GLOBAL uses a \\?\ prefix from std::fs::canonicalize.
+    tempfile::NamedTempFile::new().unwrap()
+}
+
 fn command_words(command: &str) -> Vec<&'static str> {
     match command {
         "verify" => vec!["verify", "diff"],
@@ -81,9 +86,9 @@ fn checkpointed_sql_and_markdown_read_commands_work_natively_without_bun() {
     let temp_root = temp.path().canonicalize().unwrap();
     let root = temp_root.join("sql repository");
     let workspace = root.join(".semctx");
-    let git_config = temp_root.join("gitconfig");
+    let git_config_file = empty_git_config();
+    let git_config = git_config_file.path().to_path_buf();
     fs::create_dir(&root).unwrap();
-    fs::write(&git_config, "").unwrap();
     let bin_dir = native_bin_dir();
     let native_exe = bin_dir.join(format!("semctx{}", std::env::consts::EXE_SUFFIX));
     let native_path = path_without_bun(bin_dir);
@@ -184,7 +189,11 @@ fn checkpointed_sql_and_markdown_read_commands_work_natively_without_bun() {
         assert!(String::from_utf8_lossy(&output.stderr).contains("outside native preview scope"));
     };
 
-    fs::write(root.join(".gitignore"), ".semctx/\n").unwrap();
+    fs::write(
+        root.join(".gitignore"),
+        ".semctx/*\n!.semctx/semantic/\n!.semctx/semantic/**\n!.semctx/config.json\n",
+    )
+    .unwrap();
     let migration = root.join("001.sql");
     let second_migration = root.join("002.sql");
     fs::write(
@@ -568,7 +577,8 @@ fn compare_impact_output(root: &Path, workspace: &Path, temp_root: &Path, native
     let outside_file = external.join("impact.json");
     let unrelated = external.join("unrelated.txt");
     fs::write(&unrelated, "unrelated bytes").unwrap();
-    let git_config = temp_root.join("gitconfig");
+    let git_config_file = empty_git_config();
+    let git_config = git_config_file.path();
 
     let bin_dir = native_bin_dir();
     let native_path_exe = bin_dir.join(format!("semctx{}", std::env::consts::EXE_SUFFIX));
