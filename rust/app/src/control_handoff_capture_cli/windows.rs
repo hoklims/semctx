@@ -1,6 +1,8 @@
 use std::path::{Component, Path, PathBuf};
 
-use crate::anchored_local_read::windows::{InheritedDirectory, read_bounded};
+use crate::anchored_local_read::windows::{
+    InheritedDirectory, admitted_repository_root, read_bounded, read_change_open_input,
+};
 use crate::report_output::OutputParent;
 
 const LIMIT: u64 = 1024 * 1024;
@@ -26,16 +28,15 @@ impl Invocation {
             .as_ref()
             .map_or(root, InheritedDirectory::root)
             .to_owned();
-        if semctx_index_publication::canonical_repository_path(&root).ok()? != root {
-            return None;
-        }
+        let root = admitted_repository_root(&root)?;
         let held = OutputParent::open(&root).ok()?;
         let (input, bytes) = if input.is_absolute() {
             if cwd.is_some() || !crate::readiness::ordinary_path(input) {
                 return None;
             }
             let bytes =
-                read_bounded(input.parent()?, &[], input.file_name()?.to_str()?, LIMIT).ok()?;
+                read_change_open_input(input.parent()?, &[], input.file_name()?.to_str()?, LIMIT)
+                    .ok()?;
             (input.to_owned(), bytes)
         } else {
             let components = input

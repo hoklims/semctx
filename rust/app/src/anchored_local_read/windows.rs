@@ -1168,6 +1168,43 @@ impl FeedbackExport {
     }
 }
 
+pub(crate) fn admitted_repository_root(root: &Path) -> Option<std::path::PathBuf> {
+    let canonical = semctx_index_publication::canonical_repository_path(root).ok()?;
+    if !ordinary_directory(root)? {
+        return None;
+    }
+    let supplied = std::fs::symlink_metadata(root).ok()?;
+    let resolved = std::fs::symlink_metadata(&canonical).ok()?;
+    if supplied.file_index() == 0
+        || supplied.file_index() != resolved.file_index()
+        || supplied.volume_serial_number() != resolved.volume_serial_number()
+    {
+        return None;
+    }
+    Some(canonical)
+}
+
+fn ordinary_directory(root: &Path) -> Option<bool> {
+    if root
+        .components()
+        .any(|component| matches!(component, Component::ParentDir | Component::CurDir))
+    {
+        return Some(false);
+    }
+    let mut saw_directory = false;
+    for prefix in root.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        if prefix.as_os_str().is_empty() {
+            continue;
+        }
+        let metadata = std::fs::symlink_metadata(prefix).ok()?;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || !metadata.is_dir() {
+            return Some(false);
+        }
+        saw_directory = true;
+    }
+    Some(saw_directory)
+}
+
 #[cfg(all(test, target_arch = "x86_64", feature = "native-only"))]
 #[test]
 fn feedback_export_holds_the_journal_and_output_ancestors() {
@@ -1249,4 +1286,58 @@ fn feedback_export_removes_only_the_created_output_on_write_failure() {
         .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
     assert_eq!(std::fs::read(&output).unwrap(), b"late incumbent");
+}
+
+#[cfg(all(test, target_arch = "x86_64", feature = "native-only"))]
+#[test]
+fn repository_root_keeps_another_spelling_of_the_same_directory() {
+    let scratch = tempfile::tempdir().unwrap();
+    let canonical = semctx_index_publication::canonical_repository_path(scratch.path()).unwrap();
+    assert_eq!(
+        admitted_repository_root(&canonical),
+        Some(canonical.clone())
+    );
+    let name = canonical
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("directory name");
+    let mut alias_name = String::new();
+    let mut flipped = false;
+    for character in name.chars() {
+        if !flipped && character.is_ascii_alphabetic() {
+            alias_name.push(if character.is_ascii_lowercase() {
+                character.to_ascii_uppercase()
+            } else {
+                character.to_ascii_lowercase()
+            });
+            flipped = true;
+        } else {
+            alias_name.push(character);
+        }
+    }
+    assert!(flipped, "{name}");
+    let mut alias = canonical.clone();
+    alias.pop();
+    alias.push(alias_name);
+    assert_ne!(alias, canonical);
+    assert_eq!(admitted_repository_root(&alias), Some(canonical));
+}
+
+#[cfg(all(test, target_arch = "x86_64", feature = "native-only"))]
+#[test]
+fn repository_root_refuses_a_junction() {
+    let scratch = tempfile::tempdir().unwrap();
+    let target = scratch.path().join("target");
+    let link = scratch.path().join("link");
+    std::fs::create_dir(&target).unwrap();
+    let created = std::process::Command::new("cmd.exe")
+        .args(["/d", "/c", "mklink", "/J"])
+        .arg(&link)
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(created.status.success(), "{created:?}");
+    assert!(admitted_repository_root(&link).is_none());
+    let canonical = semctx_index_publication::canonical_repository_path(&target).unwrap();
+    assert_eq!(admitted_repository_root(&canonical), Some(canonical));
 }
