@@ -64,6 +64,19 @@ fn feedback_reader_validates_the_complete_store_and_never_touches_files() -> io:
     store["records"][1]["finding"]["rule"] = json!("FAKE_PRIVATE_CORRUPT_FIELD");
     let invalid = serde_json::to_vec(&store)?;
     fs::write(&file, &invalid)?;
+    let text = feedback(&root, &["list"])?;
+    assert_eq!(text.status.code(), Some(1), "{text:?}");
+    assert!(text.stdout.is_empty(), "{text:?}");
+    assert!(
+        String::from_utf8_lossy(&text.stderr)
+            .starts_with("ERROR [STORE_ERROR] feedback store is malformed at ")
+    );
+    let listed = feedback(&root, &["list", "--json"])?;
+    assert_eq!(listed.status.code(), Some(1), "{listed:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&listed.stdout)?,
+        json!({"path": &file})
+    );
     let refused = feedback(&root, &["show", id, "--json"])?;
     assert_eq!(refused.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&refused.stderr);

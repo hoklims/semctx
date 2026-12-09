@@ -378,9 +378,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         }
         #[cfg(unix)]
         Err(StoreError::Linked(label, path)) => {
+            let path = path.to_str()?;
             return Some(Outcome::failure(
                 format!("[STORE_ERROR] {label} must not be a symlink"),
-                Some(json!({"path":path.to_str()?})),
+                json_output.then_some(json!({"path": path})),
             ));
         }
         Err(StoreError::Corrupted(path)) => {
@@ -389,13 +390,14 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
                 format!(
                     "[STORE_ERROR] feedback store is malformed at {path}; inspect or remove it manually before continuing"
                 ),
-                Some(json!({"path":path})),
+                json_output.then_some(json!({"path": path})),
             ));
         }
         Err(StoreError::Changed(path)) => {
+            let path = path.to_str()?;
             return Some(Outcome::failure(
                 "[STORE_ERROR] feedback store changed while reading",
-                Some(json!({"path":path.to_str()?})),
+                json_output.then_some(json!({"path": path})),
             ));
         }
         Err(StoreError::Unsupported) => return None,
