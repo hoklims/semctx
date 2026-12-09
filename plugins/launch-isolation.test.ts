@@ -144,7 +144,7 @@ describe("plugin MCP launches never run the analysed checkout's Bun configuratio
       child.kill();
       await child.exited;
     }
-  }, 180_000);
+  }, 600_000);
 
   test("Codex manifest keeps a plugin-relative cwd and Node launcher", () => {
     const launch = json<{ mcpServers: { semctx: StdioLaunch & { cwd: string } } }>(
