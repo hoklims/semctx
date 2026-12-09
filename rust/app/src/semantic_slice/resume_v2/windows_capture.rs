@@ -5,9 +5,7 @@ use std::path::Path;
 use semctx_mcp_stdio::Cancellation;
 use serde_json::{Value, json};
 
-use crate::anchored_local_read::windows::{
-    HeldRegular, read_bounded, resume_database::HeldDatabase,
-};
+use crate::anchored_local_read::windows::{HeldRegular, resume_database::HeldDatabase};
 use crate::report_output::{OutputParent, hold_published};
 
 use super::{CaptureError, capture_result, contract, derive_capture, record_shape, state_token};
@@ -97,9 +95,7 @@ fn capture_after_observation(
     if schema.validate(request, "/properties/request").is_err() {
         return None;
     }
-    let destination = DESTINATION
-        .iter()
-        .fold(root.to_path_buf(), |path, part| path.join(part));
+    let destination = ensure_handoff_directory(root)?;
     let parent = OutputParent::open(&destination).ok()?;
     let baseline_absent = || {
         root.join(".semctx/verification-state.json")
@@ -111,7 +107,7 @@ fn capture_after_observation(
     }
     let config = HeldRegular::open(root, WORKSPACE, "config.json").ok()?;
     let database = HeldDatabase::open(root).ok()?;
-    let config_bytes = read_bounded(root, WORKSPACE, "config.json", LIMIT).ok()??;
+    let config_bytes = read_repository(root, WORKSPACE, "config.json", LIMIT).ok()??;
     let coordinate = progress["currentCoordinateId"].as_str()?;
     let derive = || Ok(derive_capture(root, &request["planningBundle"], coordinate));
     let (token, capsule) = match database.read(root, derive).ok()?? {
@@ -131,7 +127,7 @@ fn capture_after_observation(
             .is_ok_and(|same| same)
             && baseline_absent()
             && config.revalidate(root, WORKSPACE, "config.json").is_ok()
-            && read_bounded(root, WORKSPACE, "config.json", LIMIT)
+            && read_repository(root, WORKSPACE, "config.json", LIMIT)
                 .is_ok_and(|bytes| bytes.as_ref() == Some(&config_bytes))
             && parent.revalidate().is_ok()
     };
@@ -154,7 +150,7 @@ fn capture_after_observation(
         return refused(INVALID);
     }
     let captured = || Some(Ok(capture_result("CAPTURED", None, capsule.clone())));
-    match read_bounded(root, DESTINATION, &leaf, LIMIT) {
+    match read_repository(root, DESTINATION, &leaf, LIMIT) {
         Ok(Some(incumbent)) => {
             let held = HeldRegular::open(root, DESTINATION, &leaf).ok()?;
             let document: Value = match serde_json::from_slice(&incumbent) {
@@ -173,7 +169,7 @@ fn capture_after_observation(
                 return refused(CHANGED);
             }
             if held.revalidate(root, DESTINATION, &leaf).is_err()
-                || !read_bounded(root, DESTINATION, &leaf, LIMIT)
+                || !read_repository(root, DESTINATION, &leaf, LIMIT)
                     .is_ok_and(|current| current.as_deref() == Some(bytes.as_bytes()))
             {
                 return refused(INVALID);
@@ -245,6 +241,47 @@ fn require_ignored(root: &Path, path: &Path) -> io::Result<()> {
 
 fn refused(reason: &str) -> Option<Result<Value, CaptureError>> {
     Some(Ok(capture_result("REFUSED", Some(reason), Value::Null)))
+}
+
+fn read_repository(
+    root: &Path,
+    directories: &[&str],
+    name: &str,
+    limit: u64,
+) -> Result<Option<Vec<u8>>, crate::anchored_local_read::windows::Refusal> {
+    #[cfg(feature = "windows-change-open-preview")]
+    {
+        crate::anchored_local_read::windows::read_change_open_input(root, directories, name, limit)
+    }
+    #[cfg(not(feature = "windows-change-open-preview"))]
+    {
+        crate::anchored_local_read::windows::read_bounded(root, directories, name, limit)
+    }
+}
+
+fn ensure_handoff_directory(root: &Path) -> Option<std::path::PathBuf> {
+    use std::os::windows::fs::MetadataExt;
+
+    let mut current = root.to_path_buf();
+    for (index, component) in DESTINATION.iter().enumerate() {
+        current.push(component);
+        match std::fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_attributes() & 0x400 == 0 && metadata.is_dir() => {}
+            Err(error) if index != 0 && error.kind() == io::ErrorKind::NotFound => {
+                if let Err(create) = std::fs::create_dir(&current) {
+                    if create.kind() != io::ErrorKind::AlreadyExists {
+                        return None;
+                    }
+                }
+                let metadata = std::fs::symlink_metadata(&current).ok()?;
+                if metadata.file_attributes() & 0x400 != 0 || !metadata.is_dir() {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(current)
 }
 
 #[cfg(test)]
@@ -416,7 +453,12 @@ fn windows_capture_refuses_source_changes_at_final_observation_boundary()
     use std::{fs, io::Write};
 
     let scratch = tempfile::tempdir()?;
-    for case in ["control", "tracked-source", "ignored-new-source"] {
+    for case in [
+        "control",
+        "tracked-source",
+        "ignored-new-source",
+        "missing-destination",
+    ] {
         let (root_path, request_value) = seed_capture_fixture(&scratch.path().join(case))?;
         let root = root_path.as_path();
         let request = &request_value;
@@ -425,16 +467,23 @@ fn windows_capture_refuses_source_changes_at_final_observation_boundary()
             .iter()
             .fold(root.to_path_buf(), |path, part| path.join(part));
         let changed = match case {
-            "control" => None,
+            "control" | "missing-destination" => None,
             "tracked-source" => Some(root.join("src").join("value.sql")),
             _ => Some(root.join("late.sql")),
         };
+        if case == "missing-destination" {
+            fs::remove_dir_all(root.join(".semctx").join("working").join("handoffs"))?;
+        }
         fs::OpenOptions::new()
             .append(true)
             .create(true)
             .open(root.join(".git").join("info").join("exclude"))?
             .write_all(b"\nlate.sql\n")?;
-        assert_eq!(fs::read_dir(&destination)?.count(), 0, "{case}");
+        if case == "missing-destination" {
+            assert!(fs::symlink_metadata(&destination).is_err(), "{case}");
+        } else {
+            assert_eq!(fs::read_dir(&destination)?.count(), 0, "{case}");
+        }
         let index = fs::read(root.join(".git").join("index"))?;
         let database = fs::read(workspace.join("semctx.db"))?;
         let config = fs::read(workspace.join("config.json"))?;
