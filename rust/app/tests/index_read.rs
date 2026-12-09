@@ -69,6 +69,13 @@ fn empty_git_config() -> tempfile::NamedTempFile {
     tempfile::NamedTempFile::new().unwrap()
 }
 
+#[cfg(windows)]
+fn locked_shm_identity(path: &Path) -> (u64, std::time::SystemTime) {
+    // Windows error 33 (ERROR_LOCK_VIOLATION): SQLite's WAL byte-range lock on the -shm file rejects ReadFile of the locked region, including from the process that holds the lock. Length and modification time do not read those bytes.
+    let meta = fs::metadata(path).unwrap();
+    (meta.len(), meta.modified().unwrap())
+}
+
 fn command_words(command: &str) -> Vec<&'static str> {
     match command {
         "verify" => vec!["verify", "diff"],
@@ -334,6 +341,9 @@ fn checkpointed_sql_and_markdown_read_commands_work_natively_without_bun() {
         let shm = workspace.join("semctx.db-shm");
         assert!(wal.is_file() && shm.is_file());
         let wal_bytes = fs::read(&wal).unwrap();
+        #[cfg(windows)]
+        let shm_before = locked_shm_identity(&shm);
+        #[cfg(not(windows))]
         let shm_bytes = fs::read(&shm).unwrap();
         for command in ["status", "index-health", "verify"] {
             let output = native_json(command, &[]);
@@ -345,6 +355,9 @@ fn checkpointed_sql_and_markdown_read_commands_work_natively_without_bun() {
         }
         assert_refusal("impact", &[]);
         assert_eq!(fs::read(&wal).unwrap(), wal_bytes);
+        #[cfg(windows)]
+        assert_eq!(locked_shm_identity(&shm), shm_before);
+        #[cfg(not(windows))]
         assert_eq!(fs::read(&shm).unwrap(), shm_bytes);
         writable.execute_batch("ROLLBACK;").unwrap();
     }
