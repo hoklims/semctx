@@ -1025,7 +1025,7 @@ function fakeRuntime(options: FakeOptions = {}) {
         }
         throw new Error(`fake runtime: unexpected ${name} command: ${line}`);
       }
-      if (binary === "bun" && rest[1] === "doctor") {
+      if (binary === "node" && rest[1] === "doctor") {
         if (options.rewriteExecutionCopiesAfterCli === true) {
           const cliSnapshot = dirname(dirname(rest[0] ?? ""));
           for (const [path] of blobs) {
@@ -1040,7 +1040,7 @@ function fakeRuntime(options: FakeOptions = {}) {
           checks: [
             { name: "cli", ok: true, detail: `semctx ${version}` },
             { name: "workspace", ok: true, detail: "configured" },
-            { name: "runtime", ok: true, detail: "bun" },
+            { name: "runtime", ok: true, detail: "rust native" },
           ],
         };
         return { code: options.cliExit ?? 0, out: JSON.stringify(doctorBody), err: "" };
@@ -1129,7 +1129,7 @@ function fakeRuntime(options: FakeOptions = {}) {
     joinPath: (...segments) => resolve(join(...segments)),
     ledger: () => ledger,
     mcpHandshake: (bundlePath, cwd, _repositoryRoot, env) => {
-      calls.push({ command: ["bun", bundlePath, "<mcp>"], cwd, env });
+      calls.push({ command: ["node", bundlePath, "<mcp>"], cwd, env });
       note("exec", cwd);
       return Promise.resolve({
         ok: options.mcpOk ?? (options.mcpTools ?? 37) > 0,
@@ -1275,7 +1275,7 @@ describe("live orchestration — real host contracts", () => {
   test("both smokes are launched from the foreign repository, not from a cache", async () => {
     const { runtime, calls } = fakeRuntime();
     await runStableDeliveryProof(LIVE_OPTIONS, runtime);
-    const smokes = calls.filter((call) => call.command[0] === "bun");
+    const smokes = calls.filter((call) => call.command[0] === "node");
     expect(smokes.length).toBeGreaterThan(0);
     for (const smoke of smokes) expect(smoke.cwd).toBe(FOREIGN);
   });
@@ -1309,7 +1309,7 @@ describe("hostile 9 — trust precedes effect", () => {
       expect(proof.hosts[name].mcpSmoke.ran).toBe(false);
     }
     // The gate is what matters: nothing under the cache was launched, not even once.
-    expect(calls.filter((call) => call.command[0] === "bun")).toEqual([]);
+    expect(calls.filter((call) => call.command[0] === "node")).toEqual([]);
   });
 
   test("the witness is addressed by commit, so an edited working tree cannot license itself", async () => {
@@ -1418,7 +1418,7 @@ describe("hostile 10 — every consumed descendant is confined, and re-confined 
     const proof = await runStableDeliveryProof(LIVE_OPTIONS, runtime);
     expect(proof.ok).toBe(false);
     expect(proof.hosts.claude.reasons).toContain("HOST_PATH_IS_LINK");
-    expect(calls.filter((call) => call.command[0] === "bun" && call.command[1] === entry)).toEqual([]);
+    expect(calls.filter((call) => call.command[0] === "node" && call.command[1] === entry)).toEqual([]);
   });
 
   test("swapping the cache entrypoint after attestation is irrelevant: it is not an execution target", async () => {
@@ -1429,7 +1429,7 @@ describe("hostile 10 — every consumed descendant is confined, and re-confined 
     // the cache file after its bytes were read cannot reach an execution, because the cache is never
     // launched. The run stays whole and nothing is spawned from that path.
     expect(proof.ok).toBe(true);
-    expect(calls.filter((call) => call.command[0] === "bun" && call.command[1] === cacheEntry)).toEqual([]);
+    expect(calls.filter((call) => call.command[0] === "node" && call.command[1] === cacheEntry)).toEqual([]);
     expect(isWithinRoot(proof.hosts.claude.executionSnapshots.cli!, join(SANDBOX, "exec"))).toBe(true);
   });
 
@@ -2227,7 +2227,7 @@ function mutatingHostCalls(
 function launchedPayloads(
   calls: Array<{ command: string[]; cwd: string; env: Record<string, string | undefined> }>,
 ): string[] {
-  return calls.filter((call) => call.command[0] === "bun").map((call) => call.command[1] ?? "");
+  return calls.filter((call) => call.command[0] === "node").map((call) => call.command[1] ?? "");
 }
 
 describe("hostile 13 — an invalid authority authorises no effect", () => {
@@ -2461,8 +2461,8 @@ describe("hostile 14 — what executes is a fresh copy of the attested bytes, no
       }
       const cliPath = join(snapshots.cli!, "dist", "semctx.js");
       const mcpPath = join(snapshots.mcp!, "dist", "semctx-mcp.js");
-      const cliCalls = calls.filter((call) => call.command[0] === "bun" && call.command[2] === "doctor");
-      const mcpCalls = calls.filter((call) => call.command[0] === "bun" && call.command[2] === "<mcp>");
+      const cliCalls = calls.filter((call) => call.command[0] === "node" && call.command[2] === "doctor");
+      const mcpCalls = calls.filter((call) => call.command[0] === "node" && call.command[2] === "<mcp>");
       expect(cliCalls.some((call) => call.command[1] === cliPath)).toBe(true);
       expect(mcpCalls.some((call) => call.command[1] === mcpPath)).toBe(true);
       expect(cliCalls.some((call) => isWithinRoot(call.command[1] ?? "", snapshots.mcp!))).toBe(false);
@@ -2635,7 +2635,7 @@ function doctorReport(overrides: Record<string, unknown> = {}): Record<string, u
     checks: [
       { name: "cli", ok: true, detail: `semctx ${RELEASE.version}` },
       { name: "workspace", ok: false, detail: "run 'semctx init'" },
-      { name: "runtime", ok: true, detail: "bun 1.4.0" },
+      { name: "runtime", ok: true, detail: "rust native" },
     ],
     ...overrides,
   };
@@ -2654,7 +2654,7 @@ describe("hostile 16 — a CLI smoke's exit 1 is a runtime verdict, not a worksp
     const report = evaluateCliSmokeReport(
       JSON.stringify(doctorReport({ checks: [
         { name: "cli", ok: false, detail: "broken" },
-        { name: "runtime", ok: true, detail: "bun 1.4.0" },
+        { name: "runtime", ok: true, detail: "rust native" },
       ] })),
       RELEASE.version,
       "detail",
@@ -2714,7 +2714,7 @@ describe("hostile 16 — a CLI smoke's exit 1 is a runtime verdict, not a worksp
       cliExit: 1,
       doctorPayload: doctorReport({ checks: [
         { name: "cli", ok: false, detail: "broken" },
-        { name: "runtime", ok: true, detail: "bun 1.4.0" },
+        { name: "runtime", ok: true, detail: "rust native" },
       ] }),
     });
     const redCliProof = await runStableDeliveryProof(LIVE_OPTIONS, redCli.runtime);
@@ -2760,10 +2760,12 @@ describe("hostile 16 — a CLI smoke's exit 1 is a runtime verdict, not a worksp
   });
 
   test("cliSmoke wires the report gate to the actual doctor invocation", async () => {
-    const { runtime } = fakeRuntime({ cliExit: 1, doctorPayload: doctorReport() });
+    const { runtime, calls } = fakeRuntime({ cliExit: 1, doctorPayload: doctorReport() });
     const outcome = cliSmoke(runtime, "dist/semctx.js", LIVE_OPTIONS, { PATH: "/usr/bin" });
     expect(outcome.ran).toBe(true);
     expect(outcome.ok).toBe(true);
+    expect(outcome.detail).toStartWith("node dist/semctx.js doctor");
+    expect(calls.map((call) => call.command[0])).toEqual(["node"]);
   });
 });
 

@@ -1381,9 +1381,9 @@ export function cliSmoke(
   options: ProofOptions,
   env: Record<string, string | undefined>,
 ): SmokeOutcome {
-  const detail = `bun ${entry} doctor --root <foreign> --json`;
+  const detail = `node ${entry} doctor --root <foreign> --json`;
   const result = runtime.run(
-    ["bun", entry, "doctor", "--root", options.foreignRepository, "--json"],
+    ["node", entry, "doctor", "--root", options.foreignRepository, "--json"],
     options.foreignRepository,
     env,
   );
@@ -1404,7 +1404,7 @@ export async function mcpSmoke(
   options: ProofOptions,
   env: Record<string, string | undefined>,
 ): Promise<SmokeOutcome> {
-  const detail = `bun ${entry}: stdio initialize, tools/list, ${CONTROL_STATUS_TOOL} from <foreign>`;
+  const detail = `node ${entry}: stdio initialize, tools/list, ${CONTROL_STATUS_TOOL} from <foreign>`;
   const handshake = await runtime.mcpHandshake(entry, options.foreignRepository, options.foreignRepository, env);
   if (!handshake.ok) return { ran: true, ok: false, detail: `${detail}: ${handshake.detail}` };
   if (handshake.toolCount <= 0) {
@@ -2106,7 +2106,7 @@ export function defaultMcpHandshake(
   env: Record<string, string | undefined>,
   limits: McpLimits = DEFAULT_MCP_LIMITS,
 ): Promise<McpHandshakeOutcome> {
-  return handshakeCommand(["bun", bundlePath], cwd, repositoryRoot, env, limits, "terminate");
+  return handshakeCommand(["node", bundlePath], cwd, repositoryRoot, env, limits, "terminate");
 }
 
 export function installedMcpHandshake(

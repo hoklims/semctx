@@ -101,7 +101,6 @@ legacy-typescript-windows-ordinary-first-record-preview = ["native-only", "legac
 typescript-v8-windows-direct-record-preview = ["legacy-typescript-windows-ordinary-first-record-preview", "semctx-legacy-ts-observe/windows-v8-publication-preview"]
 typescript-v8-windows-flat-test-record-preview = ["typescript-v8-windows-direct-record-preview", "dep:semctx-markdown-index"]
 typescript-v8-windows-flat-test-read-preview = ["typescript-v8-windows-flat-test-record-preview"]
-packaged-fallback = []
 native-only = ["semctx-index-write/anchored-first", "dep:windows-sys", "dep:semctx-observed-diff"]
 claude-first-install-proof = ["native-only"]
 codex-first-install-proof = ["native-only", "dep:toml"]
