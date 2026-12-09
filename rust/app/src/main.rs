@@ -26,6 +26,9 @@ mod control_architecture_cli;
 mod control_authority_cli;
 #[cfg(all(unix, feature = "native-only"))]
 mod control_bind_scope_cli;
+#[cfg(all(windows, feature = "native-only"))]
+#[path = "control_bind_scope_windows.rs"]
+mod control_bind_scope_cli;
 #[cfg(all(any(unix, windows), feature = "native-only"))]
 mod control_coverage_cli;
 mod control_explain_cli;
@@ -336,7 +339,7 @@ fn main() {
     if let Some(code) = control_plan_cli::run(&args) {
         process::exit(code);
     }
-    #[cfg(all(unix, feature = "native-only"))]
+    #[cfg(all(any(unix, windows), feature = "native-only"))]
     if let Some(code) = control_bind_scope_cli::run(&args) {
         process::exit(code);
     }
