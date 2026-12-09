@@ -27,27 +27,33 @@ fn refuse(message: &'static str) -> io::Error {
 
 fn git_bytes(root: &Path, args: &[&str], max_stream_bytes: usize) -> io::Result<Vec<u8>> {
     // Git writes "LF will be replaced by CRLF" to stderr when core.autocrlf is
-    // true (the Git for Windows default). This capture treats any stderr as refusal.
-    let git_args: Vec<_> = [
-        "--no-optional-locks",
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "core.autocrlf=false",
-        "-c",
-        "core.safecrlf=false",
-    ]
-    .into_iter()
-    .chain(args.iter().copied())
-    .collect();
+    // true (the Git for Windows default) and still exits 0. Disabling autocrlf
+    // would hide a CRLF checkout of an LF blob from the configured filters.
+    let git_args: Vec<_> = ["--no-optional-locks", "-c", "core.fsmonitor=false"]
+        .into_iter()
+        .chain(args.iter().copied())
+        .collect();
     let output = semctx_git_observation::git_object_output(root, &git_args, max_stream_bytes)?;
-    if !output.status.success() || !output.stderr.is_empty() {
+    if !output.status.success() || !conversion_warnings_only(&output.stderr) {
         return Err(io::Error::other(format!(
             "Git verification command failed: {}",
             args[0]
         )));
     }
     Ok(output.stdout)
+}
+
+fn conversion_warnings_only(stderr: &[u8]) -> bool {
+    stderr.is_empty()
+        || std::str::from_utf8(stderr).is_ok_and(|text| {
+            text.lines().all(|line| {
+                let Some(path) = line.strip_prefix("warning: in the working copy of '") else {
+                    return false;
+                };
+                path.strip_suffix("', LF will be replaced by CRLF the next time Git touches it")
+                    .is_some_and(|path| !path.is_empty())
+            })
+        })
 }
 
 fn git(root: &Path, args: &[&str]) -> io::Result<String> {
