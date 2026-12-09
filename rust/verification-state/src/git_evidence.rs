@@ -26,10 +26,20 @@ fn refuse(message: &'static str) -> io::Error {
 }
 
 fn git_bytes(root: &Path, args: &[&str], max_stream_bytes: usize) -> io::Result<Vec<u8>> {
-    let git_args: Vec<_> = ["--no-optional-locks", "-c", "core.fsmonitor=false"]
-        .into_iter()
-        .chain(args.iter().copied())
-        .collect();
+    // Git writes "LF will be replaced by CRLF" to stderr when core.autocrlf is
+    // true (the Git for Windows default). This capture treats any stderr as refusal.
+    let git_args: Vec<_> = [
+        "--no-optional-locks",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.autocrlf=false",
+        "-c",
+        "core.safecrlf=false",
+    ]
+    .into_iter()
+    .chain(args.iter().copied())
+    .collect();
     let output = semctx_git_observation::git_object_output(root, &git_args, max_stream_bytes)?;
     if !output.status.success() || !output.stderr.is_empty() {
         return Err(io::Error::other(format!(
@@ -831,4 +841,54 @@ fn reconstruct_clean_commit_git_state(root: &Path, object: &str) -> io::Result<V
         "indexStateHash": tree_hash,
         "headTreeHash": tree_hash,
     }))
+}
+
+#[cfg(test)]
+mod autocrlf_capture {
+    use std::process::Command;
+
+    use super::capture_recordable_git_observation;
+
+    #[test]
+    fn dirty_verification_capture_survives_autocrlf_conversion_warnings() {
+        let root = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .current_dir(root.path())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", root.path().join("no-global"))
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{args:?} {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&["init", "-q", "-b", "main"]);
+        for (key, value) in [
+            ("user.name", "Semctx Test"),
+            ("user.email", "semctx-test@example.invalid"),
+            ("commit.gpgsign", "false"),
+            ("core.autocrlf", "true"),
+        ] {
+            git(&["config", key, value]);
+        }
+        std::fs::write(
+            root.path().join("greeting.ts"),
+            "export const greeting = 1;\n",
+        )
+        .unwrap();
+        git(&["add", "--", "greeting.ts"]);
+        git(&["commit", "-qm", "base"]);
+        std::fs::write(
+            root.path().join("greeting.ts"),
+            "export const greeting = 2;\n",
+        )
+        .unwrap();
+        let (state, patch) = capture_recordable_git_observation(root.path()).unwrap();
+        assert_eq!(state["headCommit"].as_str().unwrap().len(), 40);
+        assert!(!patch.is_empty());
+    }
 }

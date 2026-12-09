@@ -151,10 +151,19 @@ fn capture(root: &Path, stage: Option<String>) -> io::Result<IndexGitState> {
 }
 
 fn git(root: &Path, args: &[&str]) -> io::Result<std::process::Output> {
-    let args: Vec<_> = ["-c", "core.fsmonitor=false"]
-        .into_iter()
-        .chain(args.iter().copied())
-        .collect();
+    // Git writes "LF will be replaced by CRLF" to stderr when core.autocrlf is
+    // true (the Git for Windows default). This capture treats any stderr as refusal.
+    let args: Vec<_> = [
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.autocrlf=false",
+        "-c",
+        "core.safecrlf=false",
+    ]
+    .into_iter()
+    .chain(args.iter().copied())
+    .collect();
     semctx_git_observation::git_output(root, &args, MAX_CAPTURE_BYTES)
 }
 
@@ -464,6 +473,8 @@ fn invalid(error: impl std::fmt::Display) -> io::Error {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+
     use super::*;
 
     #[test]
@@ -549,5 +560,48 @@ mod tests {
         assert_eq!(budget, 0);
         fs::write(&path, "").unwrap();
         assert!(working_file(&path, "source.ts", true, &mut budget).is_ok());
+    }
+
+    #[test]
+    fn dirty_capture_survives_autocrlf_conversion_warnings() {
+        let root = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .current_dir(root.path())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", root.path().join("no-global"))
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{args:?} {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&["init", "-q", "-b", "main"]);
+        for (key, value) in [
+            ("user.name", "Semctx Test"),
+            ("user.email", "semctx-test@example.invalid"),
+            ("commit.gpgsign", "false"),
+            ("core.autocrlf", "true"),
+        ] {
+            git(&["config", key, value]);
+        }
+        fs::write(
+            root.path().join("greeting.ts"),
+            "export const greeting = 1;\n",
+        )
+        .unwrap();
+        git(&["add", "--", "greeting.ts"]);
+        git(&["commit", "-qm", "base"]);
+        fs::write(
+            root.path().join("greeting.ts"),
+            "export const greeting = 2;\n",
+        )
+        .unwrap();
+        let state = capture_index_git_state(root.path()).unwrap();
+        assert_eq!(state.head_commit.unwrap().len(), 40);
+        assert!(!state.tracked_patch.is_empty());
     }
 }
