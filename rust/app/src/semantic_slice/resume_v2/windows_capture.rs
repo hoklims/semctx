@@ -119,8 +119,11 @@ fn capture_after_observation(
             .read(root, || {
                 let current = state_token::observe_with_local_validation(root, |sql, model| {
                     after_final_git();
-                    semctx_sql_index::revalidate_ordinary_local(root, sql).is_ok()
-                        && super::super::source_tree::capture(root).ok().as_ref() == Some(model)
+                    super::super::handoff_capture_boundary::local_observation_holds(
+                        root,
+                        sql,
+                        super::super::source_tree::capture(root).ok().as_ref() == Some(model),
+                    )
                 });
                 Ok(current.as_deref() == Some(&token))
             })

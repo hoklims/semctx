@@ -22,6 +22,8 @@ pub(crate) mod change_verify_cli;
 pub(crate) mod control_profile;
 #[cfg(all(any(unix, windows), feature = "native-only"))]
 pub(crate) mod format_cli;
+#[cfg(all(any(unix, windows), feature = "native-only"))]
+mod handoff_capture_boundary;
 
 #[cfg(all(
     feature = "native-only",
