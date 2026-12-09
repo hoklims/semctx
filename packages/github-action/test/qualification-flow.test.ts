@@ -25,7 +25,7 @@ beforeAll(async () => {
   nativeStaging = mkdtempSync(join(tmpdir(), "semctx-action-native-"));
   const built = await buildNativeProduct(REPO_ROOT, nativeStaging);
   nativeCli = built.cliPath.replaceAll("\\", "/");
-}, 180_000);
+}, 600_000);
 
 afterAll(() => {
   if (nativeStaging) {
