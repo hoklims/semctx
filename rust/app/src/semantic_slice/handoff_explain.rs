@@ -352,7 +352,11 @@ fn observed_working_diff_hash(root: &Path, identity: &str) -> Option<String> {
     const LIMIT: usize = 256 * 1024 * 1024;
     let run_bytes = |args: &[&str]| -> Option<Vec<u8>> {
         let output = git_object_output(root, args, LIMIT).ok()?;
-        (output.status.success() && output.stderr.is_empty()).then_some(output.stdout)
+        (output.status.success()
+            && semctx_verification_state_native::stderr_is_only_crlf_conversion_warning(
+                &output.stderr,
+            ))
+        .then_some(output.stdout)
     };
     let name_status = run_bytes(&[
         "-c",
@@ -463,6 +467,8 @@ fn observed_working_diff_hash(root: &Path, identity: &str) -> Option<String> {
     });
 
     let tracked_patch = run_bytes(&[
+        "-c",
+        "diff.autoRefreshIndex=false",
         "diff",
         "--binary",
         "--full-index",
@@ -603,4 +609,62 @@ fn refusal(reason: &str) -> Value {
         "schemaVersion":1,"kind":"control_continuation_result","operation":"explain",
         "status":"REFUSED","reasonCode":reason,"report":null,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::process::Command;
+
+    use super::capture_current_git_identity;
+
+    fn git(root: &std::path::Path, args: &[&str]) -> std::process::Output {
+        let output = Command::new("git")
+            .current_dir(root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", root.join("no-global"))
+            .env("LC_ALL", "C")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    }
+
+    #[test]
+    fn autocrlf_conversion_warning_keeps_the_observed_head() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        git(root, &["init", "-q", "-b", "main"]);
+        for (key, value) in [
+            ("user.name", "Semctx Test"),
+            ("user.email", "semctx-test@example.invalid"),
+            ("commit.gpgsign", "false"),
+            ("core.autocrlf", "true"),
+        ] {
+            git(root, &["config", key, value]);
+        }
+        fs::write(root.join("capacity.ts"), "export const capacity = 1;\n").unwrap();
+        git(root, &["add", "--", "capacity.ts"]);
+        git(root, &["commit", "-qm", "base"]);
+        fs::write(root.join("capacity.ts"), "export const capacity = 2;\n").unwrap();
+        let head = String::from_utf8(git(root, &["rev-parse", "--verify", "HEAD"]).stdout).unwrap();
+        let head = head.trim();
+        let Some(first) = capture_current_git_identity(root, "repo:fixture") else {
+            panic!("current git identity");
+        };
+        assert!(super::capture_status(root).is_some());
+        let Some(second) = capture_current_git_identity(root, "repo:fixture") else {
+            panic!("stable git identity");
+        };
+        assert_eq!(first.head_commit, head);
+        assert_eq!(second.head_commit, first.head_commit);
+        assert_eq!(second.working_diff_hash, first.working_diff_hash);
+        assert_eq!(second.repository_state_hash, first.repository_state_hash);
+        assert_eq!(second.index_state_hash, first.index_state_hash);
+    }
 }
