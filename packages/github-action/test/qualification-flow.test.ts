@@ -43,7 +43,7 @@ test("Action default report remains outside qualified inputs and reaches the ada
 test("ordinary Action default report is created and reaches the real adapter", () => {
   const root = mkdtempSync(join(tmpdir(), "semctx-action-ordinary-"));
   try {
-    mkdirSync(join(root, "src")); writeFileSync(join(root, ".gitignore"), ".semctx/\n");
+    mkdirSync(join(root, "src")); writeFileSync(join(root, ".gitignore"), ".semctx/*\n!.semctx/semantic/\n!.semctx/semantic/**\n!.semctx/config.json\n");
     writeFileSync(join(root, "src/main.ts"), "export function main(){return 1;}\n");
     const git = (...args: string[]) => {
       const child = Bun.spawnSync(["git", ...args], { cwd: root, stdout: "pipe", stderr: "pipe" });
@@ -80,7 +80,7 @@ test("ordinary Action default report is created and reaches the real adapter", (
 test("trusted Action qualification requirement rejects a repository-owned config downgrade", () => {
   const root = mkdtempSync(join(tmpdir(), "semctx-action-downgrade-"));
   try {
-    mkdirSync(join(root,"src"));writeFileSync(join(root,".gitignore"),".semctx/\n");
+    mkdirSync(join(root,"src"));writeFileSync(join(root,".gitignore"),".semctx/*\n!.semctx/semantic/\n!.semctx/semantic/**\n!.semctx/config.json\n");
     writeFileSync(join(root,"src/main.ts"),"export function main(){return 1;}\n");
     const policy = join(root,"ci-policy.json");
     writeFileSync(policy,JSON.stringify(toDiskConfig({...createGlobSelectionConfig(root),selectionMode:"qualified-static-v1",analysisProfile:"public-monorepo-static-v1",include:["src/**/*"]})));
