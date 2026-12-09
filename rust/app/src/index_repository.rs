@@ -290,11 +290,29 @@ fn index_with_discovery(
         git.head_commit.as_deref(),
     )
     .map_err(|error| coded("INVALID_TASK_INPUT", error))?;
-    let repository_identity = analysis.workspace["repositoryId"]
-        .as_str()
-        .ok_or("missing repository identity")?;
+    let repository_name = semctx_git_observation::git_output(
+        &root,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        64 * 1024,
+    )
+    .ok()
+    .filter(|output| output.status.success())
+    .and_then(|output| {
+        let raw = std::str::from_utf8(&output.stdout).ok()?.trim();
+        let common = canonical_repository_path(Path::new(raw)).ok()?;
+        let name = common.parent()?.file_name()?.to_str()?;
+        (!name.is_empty()).then(|| name.to_owned())
+    })
+    .or_else(|| {
+        root.file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+    })
+    .ok_or("missing repository identity")?;
+    let repository_identity = format!("repo:{repository_name}");
     let control = prepare_control_publication(
-        repository_identity,
+        &repository_identity,
         captured_at,
         ObservedInputs {
             repository_root: root

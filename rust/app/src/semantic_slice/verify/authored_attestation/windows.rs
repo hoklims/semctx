@@ -103,25 +103,10 @@ impl HeldSource<'_> {
 
 #[test]
 fn windows_step_rejects_late_authority_inputs_after_final_git_and_sqlite() {
-    use std::{fs, process::Command};
+    use std::fs;
 
     let scratch = tempfile::tempdir().unwrap();
-    let witness = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../packages/mcp-server/test/transition-authorization-native-witness.ts");
-    let seed = Command::new("bun")
-        .arg(witness)
-        .arg("--seed-step")
-        .arg(scratch.path())
-        .output()
-        .unwrap();
-    assert!(
-        seed.status.success(),
-        "Bun fixture: {}",
-        String::from_utf8_lossy(&seed.stderr)
-    );
-    let root =
-        semctx_index_publication::canonical_repository_path(&scratch.path().join("bound v2 index"))
-            .unwrap();
+    let root = super::seed_step_fixture(scratch.path());
     fs::write(root.join(".git").join("info").join("exclude"), "late.sql\n").unwrap();
     assert!(
         super::observe(&root).is_some(),

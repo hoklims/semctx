@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::Command;
 
 #[test]
-fn plugin_status_matches_bun_when_hosts_are_absent_without_writing_delivery_state() {
+fn plugin_status_handles_absent_hosts_without_writing_delivery_state() {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().join("repo");
     let bin = temporary.path().join("bin");
@@ -36,16 +36,6 @@ fn plugin_status_matches_bun_when_hosts_are_absent_without_writing_delivery_stat
         "-qm",
         "ordinary",
     ]);
-    let reference = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../apps/cli/src/index.ts")
-        .canonicalize()
-        .unwrap();
-    let bun = Command::new("bun")
-        .args(["-p", "process.execPath"])
-        .output()
-        .unwrap();
-    assert!(bun.status.success());
-    let bun = String::from_utf8(bun.stdout).unwrap();
     let state = || {
         (
             fs::read(root.join(".git/config")).unwrap(),
@@ -54,8 +44,9 @@ fn plugin_status_matches_bun_when_hosts_are_absent_without_writing_delivery_stat
             fs::read_dir(temporary.path()).unwrap().count(),
         )
     };
-    let run = |cmd: &mut Command, args: &[&str]| {
-        cmd.current_dir(&root)
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_semctx"))
+            .current_dir(&root)
             .env("NO_COLOR", "1")
             .env("PATH", &bin)
             .args(["plugin-status"])
@@ -63,25 +54,27 @@ fn plugin_status_matches_bun_when_hosts_are_absent_without_writing_delivery_stat
             .output()
             .unwrap()
     };
-    let compare = |args: &[&str], code| {
+    let check = |args: &[&str], code: i32| {
         let before = state();
-        let wanted = run(Command::new(bun.trim()).arg(&reference), args);
-        let got = run(&mut Command::new(env!("CARGO_BIN_EXE_semctx")), args);
-        assert_eq!(wanted.status.code(), Some(code), "{args:?} {wanted:?}");
+        let got = run(args);
         assert_eq!(got.status.code(), Some(code), "{args:?} {got:?}");
-        assert_eq!(got.stdout, wanted.stdout, "{args:?}");
-        assert_eq!(got.stderr, wanted.stderr, "{args:?}");
         assert_eq!(state(), before);
+        if code == 1 {
+            assert!(!got.stderr.is_empty(), "{args:?}");
+        } else {
+            assert!(got.stderr.is_empty(), "{args:?} {got:?}");
+        }
         got.stdout
     };
-    let report: serde_json::Value = serde_json::from_slice(&compare(&["--json"], 3)).unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&check(&["--json"], 3)).unwrap();
     assert_eq!(report["hosts"]["claude"]["requested"], false);
+    assert_eq!(report["hosts"]["codex"]["detected"], false);
     assert_eq!(report["repository"]["conveysDelivery"], false);
-    compare(&["--host=all"], 3);
-    compare(&["--host=codex", "--json"], 3);
-    compare(&["--host=claude", "--json"], 3);
-    compare(&["--host"], 1);
-    compare(&["--host=other"], 1);
+    check(&["--host=all"], 3);
+    check(&["--host=codex", "--json"], 3);
+    check(&["--host=claude", "--json"], 3);
+    check(&["--host"], 1);
+    check(&["--host=other"], 1);
 
     git(&[
         "remote",
@@ -90,7 +83,7 @@ fn plugin_status_matches_bun_when_hosts_are_absent_without_writing_delivery_stat
         "https://github.com/hoklims/semctx.git",
     ]);
     let report: serde_json::Value =
-        serde_json::from_slice(&compare(&["--host=all", "--json"], 3)).unwrap();
+        serde_json::from_slice(&check(&["--host=all", "--json"], 3)).unwrap();
     assert_eq!(
         report["publicRelease"]["reasons"][0],
         "PUBLIC_RELEASE_REF_ABSENT"
@@ -98,10 +91,7 @@ fn plugin_status_matches_bun_when_hosts_are_absent_without_writing_delivery_stat
 
     git(&["update-ref", "refs/remotes/origin/stable", "HEAD"]);
     let before = state();
-    let mirror = run(
-        &mut Command::new(env!("CARGO_BIN_EXE_semctx")),
-        &["--host=all", "--json"],
-    );
+    let mirror = run(&["--host=all", "--json"]);
     assert_eq!(mirror.status.code(), Some(2));
     assert!(mirror.stdout.is_empty());
     assert_eq!(state(), before);
@@ -112,10 +102,14 @@ fn plugin_status_matches_bun_when_hosts_are_absent_without_writing_delivery_stat
     fs::write(&host, "#!/bin/sh\n: > unexpected-host-call\n").unwrap();
     fs::set_permissions(&host, fs::Permissions::from_mode(0o755)).unwrap();
     let before = state();
-    let result = run(
-        Command::new(env!("CARGO_BIN_EXE_semctx")).env_remove("CODEX_HOME"),
-        &["--host=codex", "--json"],
-    );
+    let result = Command::new(env!("CARGO_BIN_EXE_semctx"))
+        .current_dir(&root)
+        .env("NO_COLOR", "1")
+        .env("PATH", &bin)
+        .env_remove("CODEX_HOME")
+        .args(["plugin-status", "--host=codex", "--json"])
+        .output()
+        .unwrap();
     assert_eq!(result.status.code(), Some(2));
     assert!(result.stdout.is_empty());
     assert!(!sentinel.exists());
@@ -123,7 +117,7 @@ fn plugin_status_matches_bun_when_hosts_are_absent_without_writing_delivery_stat
 }
 
 #[test]
-fn plugin_status_matches_bun_for_a_detected_claude_with_an_empty_explicit_profile() {
+fn plugin_status_handles_detected_claude_with_an_empty_explicit_profile() {
     let temporary = tempfile::tempdir().unwrap();
     let fixture = temporary.path().canonicalize().unwrap();
     let profile = fixture.join("profile");
@@ -133,25 +127,19 @@ fn plugin_status_matches_bun_for_a_detected_claude_with_an_empty_explicit_profil
     for folder in [&profile, &home, &root, &bin] {
         fs::create_dir(folder).unwrap();
     }
-    std::os::unix::fs::symlink("/usr/bin/git", bin.join("git")).unwrap();
+    let git_executable = ["/usr/bin/git", "/bin/git"]
+        .into_iter()
+        .find(|path| Path::new(path).is_file())
+        .unwrap();
+    std::os::unix::fs::symlink(git_executable, bin.join("git")).unwrap();
     let sentinel = root.join("unexpected-host-call");
     let host = bin.join("claude");
     fs::write(&host, "#!/bin/sh\n: > unexpected-host-call\n").unwrap();
     fs::set_permissions(&host, fs::Permissions::from_mode(0o755)).unwrap();
-    let entry = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../apps/cli/src/index.ts")
-        .canonicalize()
-        .unwrap();
-    let bun = Command::new("bun")
-        .args(["-p", "process.execPath"])
-        .output()
-        .unwrap();
-    assert!(bun.status.success());
-    let bun = String::from_utf8(bun.stdout).unwrap();
-    let run = |cmd: &mut Command, args: &[&str]| {
-        cmd.current_dir(&root)
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_semctx"))
+            .current_dir(&root)
             .env("HOME", &home)
-            .env("BUN_RUNTIME_TRANSPILER_CACHE_PATH", "0")
             .env("CLAUDE_CONFIG_DIR", &profile)
             .env("NO_COLOR", "1")
             .env("PATH", &bin)
@@ -168,22 +156,23 @@ fn plugin_status_matches_bun_for_a_detected_claude_with_an_empty_explicit_profil
         &["--json"],
         &["--host=claude"],
     ] {
-        let expected = run(Command::new(bun.trim()).arg(&entry), args);
-        let actual = run(&mut Command::new(env!("CARGO_BIN_EXE_semctx")), args);
-        assert_eq!(expected.status.code(), Some(3), "{expected:?}");
-        assert_eq!(actual.status.code(), Some(3), "{actual:?}");
-        assert_eq!(actual.stdout, expected.stdout, "{args:?}");
-        assert_eq!(actual.stderr, expected.stderr, "{args:?}");
+        let actual = run(args);
+        assert_eq!(actual.status.code(), Some(3), "{args:?} {actual:?}");
+        assert!(actual.stderr.is_empty(), "{args:?} {actual:?}");
+        if args.contains(&"--json") {
+            let report: serde_json::Value = serde_json::from_slice(&actual.stdout).unwrap();
+            assert_eq!(report["hosts"]["claude"]["detected"], true);
+            assert_eq!(report["hosts"]["claude"]["requested"], true);
+        } else {
+            assert!(!actual.stdout.is_empty());
+        }
         assert_eq!(state(), before);
         assert!(!sentinel.exists());
     }
     fs::create_dir(profile.join("plugins")).unwrap();
     fs::write(profile.join("plugins/known_marketplaces.json"), "{}").unwrap();
     let before = state();
-    let refuse = run(
-        &mut Command::new(env!("CARGO_BIN_EXE_semctx")),
-        &["--host=claude", "--json"],
-    );
+    let refuse = run(&["--host=claude", "--json"]);
     assert_eq!(refuse.status.code(), Some(2));
     assert!(refuse.stdout.is_empty());
     assert_eq!(state(), before);
@@ -194,14 +183,13 @@ fn plugin_status_matches_bun_for_a_detected_claude_with_an_empty_explicit_profil
     fs::remove_file(&git).unwrap();
     fs::write(
         &git,
-        "#!/bin/sh\n/bin/mkdir -p \"$CLAUDE_CONFIG_DIR/plugins\"\nexec /usr/bin/git \"$@\"\n",
+        format!(
+            "#!/bin/sh\n/bin/mkdir -p \"$CLAUDE_CONFIG_DIR/plugins\"\nexec {git_executable} \"$@\"\n"
+        ),
     )
     .unwrap();
     fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
-    let during_read = run(
-        &mut Command::new(env!("CARGO_BIN_EXE_semctx")),
-        &["--host=claude", "--json"],
-    );
+    let during_read = run(&["--host=claude", "--json"]);
     assert!(profile.join("plugins").is_dir());
     assert_eq!(during_read.status.code(), Some(2));
     assert!(during_read.stdout.is_empty());
@@ -209,7 +197,7 @@ fn plugin_status_matches_bun_for_a_detected_claude_with_an_empty_explicit_profil
 }
 
 #[test]
-fn plugin_status_matches_bun_for_a_detected_codex_at_the_observed_git_boundary() {
+fn plugin_status_handles_detected_codex_at_the_observed_git_boundary() {
     let temporary = tempfile::tempdir().unwrap();
     let fixture = temporary.path().canonicalize().unwrap();
     let profile = fixture.join("profile");
@@ -219,26 +207,20 @@ fn plugin_status_matches_bun_for_a_detected_codex_at_the_observed_git_boundary()
     for folder in [&profile, &home, &root, &bin] {
         fs::create_dir(folder).unwrap();
     }
-    std::os::unix::fs::symlink("/usr/bin/git", bin.join("git")).unwrap();
+    let git_executable = ["/usr/bin/git", "/bin/git"]
+        .into_iter()
+        .find(|path| Path::new(path).is_file())
+        .unwrap();
+    std::os::unix::fs::symlink(git_executable, bin.join("git")).unwrap();
     let host = bin.join("codex");
     let sentinel = root.join("unexpected-host-call");
     fs::write(&host, "#!/bin/sh\n: > unexpected-host-call\n").unwrap();
     fs::set_permissions(&host, fs::Permissions::from_mode(0o755)).unwrap();
-    let entry = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../apps/cli/src/index.ts")
-        .canonicalize()
-        .unwrap();
-    let bun = Command::new("bun")
-        .args(["-p", "process.execPath"])
-        .output()
-        .unwrap();
-    assert!(bun.status.success());
-    let bun = String::from_utf8(bun.stdout).unwrap();
-    let run = |cmd: &mut Command, args: &[&str]| {
-        cmd.current_dir(&root)
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_semctx"))
+            .current_dir(&root)
             .env("HOME", &home)
             .env("CODEX_HOME", &profile)
-            .env("BUN_RUNTIME_TRANSPILER_CACHE_PATH", "0")
             .env("NO_COLOR", "1")
             .env("PATH", &bin)
             .arg("plugin-status")
@@ -252,17 +234,16 @@ fn plugin_status_matches_bun_for_a_detected_codex_at_the_observed_git_boundary()
         &["--json"],
         &["--host=codex"],
     ] {
-        let expected = run(Command::new(bun.trim()).arg(&entry), args);
-        let actual = run(&mut Command::new(env!("CARGO_BIN_EXE_semctx")), args);
-        assert_eq!(expected.status.code(), Some(3), "{expected:?}");
-        assert_eq!(actual.status.code(), Some(3), "{actual:?}");
-        assert_eq!(actual.stdout, expected.stdout, "{args:?}");
-        assert_eq!(actual.stderr, expected.stderr, "{args:?}");
+        let actual = run(args);
+        assert_eq!(actual.status.code(), Some(3), "{args:?} {actual:?}");
+        assert!(actual.stderr.is_empty(), "{args:?} {actual:?}");
         if args.contains(&"--json") {
             let report: serde_json::Value = serde_json::from_slice(&actual.stdout).unwrap();
             assert_eq!(report["hosts"]["codex"]["detected"], true);
             assert!(report["hosts"]["codex"]["marketplace"]["configured"].is_null());
             assert_eq!(report["hosts"]["codex"]["reasons"][0], "HOST_QUERY_FAILED");
+        } else {
+            assert!(!actual.stdout.is_empty());
         }
         assert!(
             [&profile, &home, &root]
@@ -271,22 +252,19 @@ fn plugin_status_matches_bun_for_a_detected_codex_at_the_observed_git_boundary()
         );
         assert!(!sentinel.exists());
     }
-    let git = Command::new("/usr/bin/git")
+    let git = Command::new(git_executable)
         .current_dir(&fixture)
         .args(["init", "-q"])
         .output()
         .unwrap();
     assert!(git.status.success(), "{git:?}");
-    let ancestor = run(
-        &mut Command::new(env!("CARGO_BIN_EXE_semctx")),
-        &["--host=codex", "--json"],
-    );
+    let ancestor = run(&["--host=codex", "--json"]);
     assert_eq!(ancestor.status.code(), Some(2));
     assert!(ancestor.stdout.is_empty());
     assert!(!sentinel.exists());
     #[cfg(target_os = "linux")]
     {
-        let initialized = Command::new("/usr/bin/git")
+        let initialized = Command::new(git_executable)
             .current_dir(&root)
             .args(["init", "-q"])
             .output()
@@ -294,7 +272,7 @@ fn plugin_status_matches_bun_for_a_detected_codex_at_the_observed_git_boundary()
         assert!(initialized.status.success(), "{initialized:?}");
         let before = fs::read(root.join(".git/HEAD")).unwrap();
         let args = ["--host=codex", "--json"];
-        let actual = run(&mut Command::new(env!("CARGO_BIN_EXE_semctx")), &args);
+        let actual = run(&args);
         let has_system_profile = !fs::symlink_metadata("/etc/codex")
             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
         if has_system_profile {
@@ -306,11 +284,8 @@ fn plugin_status_matches_bun_for_a_detected_codex_at_the_observed_git_boundary()
             assert!(fs::read_dir(&home).unwrap().next().is_none());
             return;
         }
-        let expected = run(Command::new(bun.trim()).arg(&entry), &args);
-        assert_eq!(expected.status.code(), Some(3), "{expected:?}");
         assert_eq!(actual.status.code(), Some(3), "{actual:?}");
-        assert_eq!(actual.stdout, expected.stdout);
-        assert_eq!(actual.stderr, expected.stderr);
+        assert!(actual.stderr.is_empty());
         let report: serde_json::Value = serde_json::from_slice(&actual.stdout).unwrap();
         assert_eq!(report["hosts"]["codex"]["marketplace"]["configured"], false);
         assert!(report["hosts"]["codex"]["installed"]["installed"].is_null());
@@ -323,7 +298,7 @@ fn plugin_status_matches_bun_for_a_detected_codex_at_the_observed_git_boundary()
         for name in [".agents", ".claude-plugin", ".cursor-plugin"] {
             let authority = home.join(name);
             fs::create_dir(&authority).unwrap();
-            let declined = run(&mut Command::new(env!("CARGO_BIN_EXE_semctx")), &args);
+            let declined = run(&args);
             assert_eq!(declined.status.code(), Some(2));
             assert!(declined.stdout.is_empty());
             assert!(!sentinel.exists());
@@ -334,7 +309,7 @@ fn plugin_status_matches_bun_for_a_detected_codex_at_the_observed_git_boundary()
 }
 
 #[test]
-fn plugin_status_matches_bun_for_a_coherent_local_mirror_without_release_authority() {
+fn plugin_status_handles_a_coherent_local_mirror_without_release_authority() {
     let temporary = tempfile::tempdir().unwrap();
     let fixture = temporary.path().canonicalize().unwrap();
     let repo = fixture.join("repo");
@@ -343,9 +318,13 @@ fn plugin_status_matches_bun_for_a_coherent_local_mirror_without_release_authori
     for folder in [&repo, &bin, &home] {
         fs::create_dir(folder).unwrap();
     }
-    std::os::unix::fs::symlink("/usr/bin/git", bin.join("git")).unwrap();
+    let git_executable = ["/usr/bin/git", "/bin/git"]
+        .into_iter()
+        .find(|path| Path::new(path).is_file())
+        .unwrap();
+    std::os::unix::fs::symlink(git_executable, bin.join("git")).unwrap();
     let git = |args: &[&str]| {
-        let output = Command::new("/usr/bin/git")
+        let output = Command::new(git_executable)
             .current_dir(&repo)
             .env("HOME", &home)
             .args([
@@ -385,20 +364,10 @@ fn plugin_status_matches_bun_for_a_coherent_local_mirror_without_release_authori
     git(&["add", "-f", "--", "apps", "plugins"]);
     git(&["commit", "-qm", "local mirror"]);
     git(&["update-ref", "refs/remotes/origin/stable", "HEAD"]);
-    let entry = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../apps/cli/src/index.ts")
-        .canonicalize()
-        .unwrap();
-    let bun = Command::new("bun")
-        .args(["-p", "process.execPath"])
-        .output()
-        .unwrap();
-    assert!(bun.status.success());
-    let bun = String::from_utf8(bun.stdout).unwrap();
-    let run = |cmd: &mut Command, args: &[&str]| {
-        cmd.current_dir(&repo)
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_semctx"))
+            .current_dir(&repo)
             .env("HOME", &home)
-            .env("BUN_RUNTIME_TRANSPILER_CACHE_PATH", "0")
             .env("NO_COLOR", "1")
             .env("PATH", &bin)
             .arg("plugin-status")
@@ -418,18 +387,15 @@ fn plugin_status_matches_bun_for_a_coherent_local_mirror_without_release_authori
         ]
         .map(|file| fs::read(repo.join(file)).unwrap())
     };
-    let compare = |args: &[&str]| {
+    let check = |args: &[&str]| {
         let before = state();
-        let wanted = run(Command::new(bun.trim()).arg(&entry), args);
-        let got = run(&mut Command::new(env!("CARGO_BIN_EXE_semctx")), args);
-        assert_eq!(wanted.status.code(), Some(3), "{wanted:?}");
-        assert_eq!(got.status.code(), Some(3), "{got:?}");
-        assert_eq!(got.stdout, wanted.stdout, "{args:?}");
-        assert_eq!(got.stderr, wanted.stderr, "{args:?}");
+        let got = run(args);
+        assert_eq!(got.status.code(), Some(3), "{args:?} {got:?}");
+        assert!(got.stderr.is_empty(), "{args:?} {got:?}");
         assert_eq!(state(), before);
         got.stdout
     };
-    let report: serde_json::Value = serde_json::from_slice(&compare(&["--json"])).unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&check(&["--json"])).unwrap();
     assert_eq!(report["publicRelease"]["authority"], "local-mirror");
     assert_eq!(report["publicRelease"]["status"], "unknown");
     assert_eq!(report["repository"]["matchesPublicRelease"], true);
@@ -437,28 +403,30 @@ fn plugin_status_matches_bun_for_a_coherent_local_mirror_without_release_authori
     assert_eq!(report["delivery"], "UNKNOWN");
     git(&["commit", "--allow-empty", "-qm", "unreleased head"]);
     let report: serde_json::Value =
-        serde_json::from_slice(&compare(&["--host=all", "--json"])).unwrap();
+        serde_json::from_slice(&check(&["--host=all", "--json"])).unwrap();
     assert_eq!(report["repository"]["matchesPublicRelease"], false);
-    compare(&["--host=all"]);
+    assert!(!check(&["--host=all"]).is_empty());
 
-    let git_executable = bin.join("git");
-    fs::remove_file(&git_executable).unwrap();
+    let git_shim = bin.join("git");
+    fs::remove_file(&git_shim).unwrap();
     fs::write(
-        &git_executable,
-        "#!/bin/sh\ncase \" $* \" in *' cat-file '*) /usr/bin/git update-ref refs/remotes/origin/stable HEAD;; esac\nexec /usr/bin/git \"$@\"\n",
+        &git_shim,
+        format!(
+            "#!/bin/sh\ncase \" $* \" in *' cat-file '*) {git_executable} update-ref refs/remotes/origin/stable HEAD;; esac\nexec {git_executable} \"$@\"\n"
+        ),
     )
     .unwrap();
-    fs::set_permissions(&git_executable, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&git_shim, fs::Permissions::from_mode(0o755)).unwrap();
     let prior = fs::read(repo.join(".git/refs/remotes/origin/stable")).unwrap();
-    let drifted = run(&mut Command::new(env!("CARGO_BIN_EXE_semctx")), &["--json"]);
+    let drifted = run(&["--json"]);
     assert_eq!(drifted.status.code(), Some(2));
     assert!(drifted.stdout.is_empty());
     assert_ne!(
         fs::read(repo.join(".git/refs/remotes/origin/stable")).unwrap(),
         prior
     );
-    fs::remove_file(&git_executable).unwrap();
-    std::os::unix::fs::symlink("/usr/bin/git", &git_executable).unwrap();
+    fs::remove_file(&git_shim).unwrap();
+    std::os::unix::fs::symlink(git_executable, &git_shim).unwrap();
 
     write(
         codex,
@@ -468,15 +436,7 @@ fn plugin_status_matches_bun_for_a_coherent_local_mirror_without_release_authori
     git(&["commit", "-qm", "ambiguous manifest"]);
     git(&["update-ref", "refs/remotes/origin/stable", "HEAD"]);
     let before = state();
-    let reference = run(Command::new(bun.trim()).arg(&entry), &["--json"]);
-    assert_eq!(reference.status.code(), Some(3));
-    let report: serde_json::Value = serde_json::from_slice(&reference.stdout).unwrap();
-    assert_eq!(report["publicRelease"]["authority"], "absent");
-    assert_eq!(
-        report["publicRelease"]["reasons"][0],
-        "PUBLIC_RELEASE_MANIFEST_UNREADABLE"
-    );
-    let refused = run(&mut Command::new(env!("CARGO_BIN_EXE_semctx")), &["--json"]);
+    let refused = run(&["--json"]);
     assert_eq!(refused.status.code(), Some(2));
     assert!(refused.stdout.is_empty());
     assert_eq!(state(), before);

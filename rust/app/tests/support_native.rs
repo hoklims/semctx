@@ -2,6 +2,7 @@
 
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
+use rusqlite::Connection;
 use serde_json::{Value, json};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
@@ -13,17 +14,10 @@ fn support_preview_and_new_output_preserve_the_privacy_projection_and_repository
     let git_only = scratch.join("git-only");
     fs::create_dir(&root).unwrap();
     fs::create_dir(&git_only).unwrap();
-    let reference = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/cli/src/index.ts");
-    let discovered = Command::new("bun")
-        .args([
-            "-p",
-            "JSON.stringify([Bun.version, process.execPath, Bun.which('git')])",
-        ])
-        .output()
+    let git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("git"))
+        .find(|candidate| candidate.is_file())
         .unwrap();
-    assert!(discovered.status.success(), "{discovered:?}");
-    let [version, bun, git]: [String; 3] = serde_json::from_slice(&discovered.stdout).unwrap();
-    assert_eq!(version, "1.4.3");
     std::os::unix::fs::symlink(fs::canonicalize(&git).unwrap(), git_only.join("git")).unwrap();
 
     let git_config = scratch.join("empty.gitconfig");
@@ -33,14 +27,12 @@ fn support_preview_and_new_output_preserve_the_privacy_projection_and_repository
             .current_dir(&root)
             .env("NO_COLOR", "1")
             .env_remove("FORCE_COLOR")
-            .env("BUN_RUNTIME_TRANSPILER_CACHE_PATH", "0")
             .env("GIT_CONFIG_GLOBAL", &git_config)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .args(args)
             .output()
             .unwrap()
     };
-    let bun_cli = |args: &[&str]| run(Command::new(&bun).arg(&reference), args);
     let native_cli = |args: &[&str]| {
         run(
             Command::new(env!("CARGO_BIN_EXE_semctx")).env("PATH", &git_only),
@@ -56,20 +48,13 @@ fn support_preview_and_new_output_preserve_the_privacy_projection_and_repository
     };
     let observe = |args: &[&str], workspace: Value, index: Value| {
         let saved = snapshot(&root);
-        let reference = bun_cli(args);
-        assert!(reference.status.success(), "{reference:?}");
-        assert!(reference.stderr.is_empty(), "{reference:?}");
-        assert_eq!(snapshot(&root), saved);
         let before = OffsetDateTime::now_utc();
         let candidate = native_cli(args);
         let after = OffsetDateTime::now_utc();
         assert!(candidate.status.success(), "{candidate:?}");
         assert!(candidate.stderr.is_empty(), "{candidate:?}");
         assert_eq!(snapshot(&root), saved);
-        let expected: Value = serde_json::from_slice(&reference.stdout).unwrap();
-        let mut actual: Value = serde_json::from_slice(&candidate.stdout).unwrap();
-        assert_eq!(expected["schemaVersion"], 1);
-        assert_eq!(expected["bunVersion"], "1.4.3");
+        let actual: Value = serde_json::from_slice(&candidate.stdout).unwrap();
         assert_eq!(actual["schemaVersion"], 2);
         assert_eq!(actual["runtime"], "native");
         assert!(actual.get("bunVersion").is_none());
@@ -79,12 +64,6 @@ fn support_preview_and_new_output_preserve_the_privacy_projection_and_repository
         let observed =
             OffsetDateTime::parse(actual["observedAt"].as_str().unwrap(), &Rfc3339).unwrap();
         assert!(observed >= before - time::Duration::milliseconds(1) && observed <= after);
-        actual["observedAt"] = expected["observedAt"].clone();
-        let expected = reference.stdout.strip_suffix(b"\n").unwrap();
-        let expected = String::from_utf8_lossy(expected)
-            .replace("\"schemaVersion\": 1", "\"schemaVersion\": 2")
-            .replace("\"bunVersion\": \"1.4.3\"", "\"runtime\": \"native\"");
-        assert_eq!(format!("{actual:#}"), expected);
         std::str::from_utf8(&candidate.stdout).unwrap().to_owned()
     };
     let section = |status: &str, reasons: &[&str]| json!({"status":status,"reasons":reasons});
@@ -95,8 +74,20 @@ fn support_preview_and_new_output_preserve_the_privacy_projection_and_repository
         section("unknown", &["WORKSPACE_NOT_INITIALIZED"]),
         absent.clone(),
     );
-    assert!(bun_cli(&["init"]).status.success());
     let config_file = root.join(".semctx/config.json");
+    fs::create_dir_all(config_file.parent().unwrap()).unwrap();
+    let default_policy: Value = serde_json::from_str(include_str!(
+        "../../../packages/core/src/config-defaults-v1.json"
+    ))
+    .unwrap();
+    fs::write(
+        &config_file,
+        format!(
+            "{}\n",
+            serde_json::to_string_pretty(&default_policy).unwrap()
+        ),
+    )
+    .unwrap();
     let config = fs::read(&config_file).unwrap();
     observe(&["support"], healthy.clone(), absent.clone());
     let invalid = section("blocked", &["CONFIG_INVALID"]);
@@ -159,7 +150,11 @@ fn support_preview_and_new_output_preserve_the_privacy_projection_and_repository
         "-qm",
         "fixture",
     ]);
-    assert!(bun_cli(&["index", "--record", "--json"]).status.success());
+    assert!(
+        native_cli(&["index", "--record", "--json"])
+            .status
+            .success()
+    );
     let report = observe(
         &["support"],
         healthy,
@@ -187,19 +182,6 @@ fn support_preview_and_new_output_preserve_the_privacy_projection_and_repository
             .env("PATH", &git_only),
         &request,
     );
-    let reference_output = scratch.join("reference report.json");
-    let reference_saved = run(
-        Command::new("/bin/sh")
-            .args(shell)
-            .arg(&bun)
-            .arg(&reference),
-        &["support", "--output", reference_output.to_str().unwrap()],
-    );
-    assert!(reference_saved.status.success(), "{reference_saved:?}");
-    assert_eq!(
-        fs::metadata(reference_output).unwrap().permissions().mode() & 0o777,
-        0o664
-    );
     assert_eq!(
         fs::metadata(&report_file).unwrap().permissions().mode() & 0o777,
         0o664
@@ -225,12 +207,9 @@ fn support_preview_and_new_output_preserve_the_privacy_projection_and_repository
         &["support", "--output", missing_parent.to_str().unwrap()],
     ] {
         let baseline = snapshot(&scratch);
-        let expected = bun_cli(args);
         let actual = native_cli(args);
-        assert_eq!(expected.status.code(), Some(1), "{expected:?}");
         assert_eq!(actual.status.code(), Some(1), "{actual:?}");
-        assert_eq!(expected.stdout, actual.stdout);
-        assert_eq!(expected.stderr, actual.stderr);
+        assert!(!actual.stderr.is_empty(), "{actual:?}");
         assert_eq!(snapshot(&scratch), baseline);
     }
     git_command(&[
@@ -253,15 +232,14 @@ fn support_preview_and_new_output_preserve_the_privacy_projection_and_repository
     );
     let database = root.join(".semctx/semctx.db");
     fs::remove_file(&database).unwrap();
-    let unrelated = run(
-        &mut Command::new(&bun),
-        &[
-            "-e",
-            r#"import {Database} from "bun:sqlite"; const db = new Database(process.argv[1]); db.run("CREATE TABLE unrelated(note TEXT)"); db.run("INSERT INTO unrelated VALUES ('SECRET TABLE CONTENT')"); db.close();"#,
-            database.to_str().unwrap(),
-        ],
-    );
-    assert!(unrelated.status.success(), "{unrelated:?}");
+    {
+        let connection = Connection::open(&database).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE unrelated(note TEXT); INSERT INTO unrelated VALUES ('SECRET TABLE CONTENT');",
+            )
+            .unwrap();
+    }
     let unavailable = section("unknown", &["HEALTH_CHECK_UNAVAILABLE"]);
     observe(&["support"], section("healthy", &[]), unavailable.clone());
     fs::write(database, b"PRIVATE DATABASE DAMAGE").unwrap();

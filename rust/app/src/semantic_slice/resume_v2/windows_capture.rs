@@ -247,31 +247,179 @@ fn refused(reason: &str) -> Option<Result<Value, CaptureError>> {
     Some(Ok(capture_result("REFUSED", Some(reason), Value::Null)))
 }
 
+#[cfg(test)]
+fn seed_capture_fixture(
+    scratch: &Path,
+) -> Result<(std::path::PathBuf, Value), Box<dyn std::error::Error>> {
+    use std::{fs, process::Command};
+
+    fs::create_dir_all(scratch)?;
+    let git_config = scratch.join("gitconfig");
+    fs::write(&git_config, "")?;
+    let root = scratch.join("repository");
+    let path = "src/value.sql";
+    fs::create_dir_all(root.join("src"))?;
+    fs::write(root.join(path), "CREATE TABLE account (id integer);\n")?;
+    fs::write(root.join(".gitignore"), ".semctx/\n")?;
+    let workspace = root.join(".semctx");
+    fs::create_dir_all(workspace.join("semantic/changes"))?;
+    fs::create_dir_all(workspace.join("working/handoffs/v2"))?;
+    fs::write(
+        workspace.join("config.json"),
+        include_str!("../../../../../packages/core/src/config-defaults-v1.json"),
+    )?;
+    for file in [
+        "assumptions.sem",
+        "decisions.sem",
+        "evidence.sem",
+        "invariants.sem",
+        "unknowns.sem",
+    ] {
+        fs::write(workspace.join("semantic").join(file), "")?;
+    }
+    fs::write(
+        workspace.join("semantic/goals.sem"),
+        "goal goal.fixture\n  statement: Keep account identity explicit\n  status: declared\n  applies_at_level: 2\n",
+    )?;
+    fs::write(
+        workspace.join("semantic/changes/change.fixture.sem"),
+        "change change.fixture\n  statement: Adjust SQL identity\n  status: draft\n",
+    )?;
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(&root)
+            .env("NO_COLOR", "1")
+            .env("GIT_CONFIG_GLOBAL", &git_config)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z")
+            .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    git(&["config", "core.autocrlf", "false"]);
+    git(&["config", "core.excludesFile", git_config.to_str().unwrap()]);
+    git(&[
+        "add",
+        "-f",
+        ".gitignore",
+        ".semctx/config.json",
+        ".semctx/semantic",
+        "src",
+    ]);
+    git(&["commit", "-qm", "workspace"]);
+
+    let root = semctx_index_publication::canonical_repository_path(&root)?;
+    let capture = semctx_sql_index::capture(&root)?;
+    let prepared = semctx_sql_index::prepare_index(
+        &root,
+        &capture,
+        "2026-03-04T05:06:07.000Z",
+        crate::index_read::tool_version()
+            .ok_or("missing tool version")?
+            .as_str(),
+    )?;
+    let snapshot = semctx_index_write::IndexSnapshot {
+        graph: serde_json::from_value(prepared.rows["graph"].clone())?,
+        evidence: serde_json::from_value(prepared.rows["evidence"].clone())?,
+        claims: serde_json::from_value(prepared.rows["claims"].clone())?,
+        metadata: prepared.metadata,
+    };
+    let db_path = root.join(".semctx/semctx.db");
+    semctx_index_write::write_initial_index(&db_path, &snapshot)?;
+    let generation = semctx_index_write::capture_index_generation(&db_path)?;
+    let frame = json!({
+        "id": "task.fixture",
+        "rawTask": "Adjust SQL identity",
+        "mode": "bugfix",
+        "capabilities": [],
+        "observedBehavior": [],
+        "expectedBehavior": [],
+        "boundedContexts": [],
+        "hardInvariants": [],
+        "softConstraints": [],
+        "acceptanceEvidence": [],
+        "nonGoals": [],
+        "riskSurfaces": [],
+        "hypotheses": [],
+        "createdAt": "2026-03-04T05:06:07.000Z"
+    });
+    semctx_index_write::save_index_task_frame(&db_path, &generation, &frame)?;
+    let command = json!({
+        "schemaVersion": 1,
+        "taskFrameId": "task.fixture",
+        "changeId": "change.fixture",
+        "rollbackDescription": "Restore the account definition",
+        "explicitDiscoveries": [{
+            "coordinateId": format!("repo:mig:{path}"),
+            "repositoryPath": path,
+            "evidenceId": "discovery:account",
+            "evidenceProvenance": "test",
+            "scope": { "kind": "file", "path": path }
+        }],
+        "semanticExpectations": [{
+            "schemaVersion": 1,
+            "expectationId": "expectation.account",
+            "kind": "goal",
+            "level": 2,
+            "required": true,
+            "subjectId": "goal.fixture",
+            "statement": "Preserve account identity",
+            "acceptanceEvidenceIds": []
+        }],
+        "repositoryEditExpectations": [{
+            "schemaVersion": 1,
+            "editId": "edit.account",
+            "kind": "modify",
+            "path": path,
+            "coordinateIds": [format!("repo:mig:{path}")],
+            "required": true,
+            "expectedLiftedExpectationIds": ["expectation.account"],
+            "acceptanceEvidenceIds": []
+        }]
+    });
+    let planning_bundle =
+        crate::semantic_slice::reconciliation::plan_change::report(&root, &command)
+            .ok_or("planning bundle failed")?;
+    assert!(
+        planning_bundle["bundleHash"].is_string(),
+        "{planning_bundle}"
+    );
+    let request = json!({
+        "schemaVersion": 2,
+        "planningBundle": planning_bundle,
+        "progress": {
+            "state": "not_started",
+            "currentCoordinateId": "semantic:goal.fixture"
+        }
+    });
+    Ok((root, request))
+}
+
 #[test]
 fn windows_capture_refuses_source_changes_at_final_observation_boundary()
 -> Result<(), Box<dyn std::error::Error>> {
-    use std::{fs, io::Write, process::Command};
+    use std::{fs, io::Write};
 
     let scratch = tempfile::tempdir()?;
-    let witness = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../packages/mcp-server/test/control-resume-v2-witness.ts");
     for case in ["control", "tracked-source", "ignored-new-source"] {
-        let seed = Command::new("bun")
-            .arg(&witness)
-            .args(["legacy", "seed-capture"])
-            .env(
-                "SEMCTX_CONTROL_RESUME_V2_FIXTURE",
-                scratch.path().join(case),
-            )
-            .output()?;
-        assert!(
-            seed.status.success(),
-            "{case} Bun fixture: {}",
-            String::from_utf8_lossy(&seed.stderr)
-        );
-        let seed: Value = serde_json::from_slice(&seed.stdout)?;
-        let root = Path::new(seed["root"].as_str().ok_or("missing fixture root")?);
-        let request = &seed["request"];
+        let (root_path, request_value) = seed_capture_fixture(&scratch.path().join(case))?;
+        let root = root_path.as_path();
+        let request = &request_value;
         let workspace = root.join(".semctx");
         let destination = DESTINATION
             .iter()

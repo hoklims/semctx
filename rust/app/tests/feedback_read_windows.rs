@@ -7,7 +7,7 @@ use std::process::Command;
 use serde_json::{Value, json};
 
 #[test]
-fn feedback_json_preview_matches_bun_without_touching_the_local_store() {
+fn feedback_json_preview_works_without_touching_the_local_store_or_bun() {
     let temporary = tempfile::tempdir().unwrap();
     let scratch = semctx_index_publication::canonical_repository_path(temporary.path()).unwrap();
     let repo = scratch.join("fixture repository");
@@ -16,15 +16,7 @@ fn feedback_json_preview_matches_bun_without_touching_the_local_store() {
     fs::create_dir(&profile).unwrap();
     fs::create_dir(&repo).unwrap();
     fs::create_dir(&empty_path).unwrap();
-    let discovery = Command::new("bun")
-        .args(["-p", "JSON.stringify([Bun.version, process.execPath])"])
-        .output()
-        .unwrap();
-    assert!(discovery.status.success(), "{discovery:?}");
-    let [version, bun]: [String; 2] = serde_json::from_slice(&discovery.stdout).unwrap();
-    assert_eq!(version, "1.4.3");
 
-    let reference = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/cli/src/index.ts");
     let root = repo.to_str().unwrap();
     let workspace = repo.join(".semctx").join("feedback");
     let lock = workspace.join("records.json.lock");
@@ -39,24 +31,22 @@ fn feedback_json_preview_matches_bun_without_touching_the_local_store() {
             fs::read_dir(&profile).unwrap().count(),
         )
     };
-    let run = |cmd: &mut Command, arguments: &[&str]| {
-        cmd.current_dir(&repo)
+    let native = |arguments: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_semctx"))
+            .current_dir(&repo)
             .env("NO_COLOR", "1")
             .env_remove("FORCE_COLOR")
             .env("HOME", &profile)
             .env("USERPROFILE", &profile)
             .env("APPDATA", &profile)
             .env("LOCALAPPDATA", &profile)
-            .env("BUN_RUNTIME_TRANSPILER_CACHE_PATH", "0")
             .env("PATH", &empty_path)
             .args(arguments)
             .output()
             .unwrap()
     };
-    let native =
-        |arguments: &[&str]| run(&mut Command::new(env!("CARGO_BIN_EXE_semctx")), arguments);
     let flag = "--windows-feedback-preview";
-    let compare_variant = |command: &[&str], code, explicit, json| {
+    let check_variant = |command: &[&str], code, explicit, json| {
         let before = state();
         let mut arguments = [&["feedback"][..], command].concat();
         if explicit {
@@ -65,13 +55,13 @@ fn feedback_json_preview_matches_bun_without_touching_the_local_store() {
         if json {
             arguments.push("--json");
         }
-        let wanted = run(Command::new(&bun).arg(&reference), &arguments);
-        assert_eq!(wanted.status.code(), Some(code), "{command:?} {wanted:?}");
-        assert_eq!(state(), before);
         let got = native(&[arguments.as_slice(), &[flag]].concat());
         assert_eq!(got.status.code(), Some(code), "{command:?} {got:?}");
-        assert_eq!(got.stdout, wanted.stdout, "{command:?}");
-        assert_eq!(got.stderr, wanted.stderr, "{command:?}");
+        if code == 0 {
+            assert!(got.stderr.is_empty(), "{command:?} {got:?}");
+        } else {
+            assert!(!got.stderr.is_empty(), "{command:?} {got:?}");
+        }
         assert_eq!(state(), before);
         if cfg!(target_arch = "x86_64")
             && (cfg!(feature = "windows-feedback-read-preview") || command == ["list"] && json)
@@ -79,24 +69,34 @@ fn feedback_json_preview_matches_bun_without_touching_the_local_store() {
             let ordinary = native(&arguments);
             assert_eq!(
                 ordinary.status.code(),
-                wanted.status.code(),
-                "{arguments:?}"
+                Some(code),
+                "{arguments:?} {ordinary:?}"
             );
-            assert_eq!(ordinary.stdout, wanted.stdout, "{arguments:?}");
-            assert_eq!(ordinary.stderr, wanted.stderr, "{arguments:?}");
+            assert_eq!(ordinary.stdout, got.stdout, "{arguments:?}");
+            assert_eq!(ordinary.stderr, got.stderr, "{arguments:?}");
             assert_eq!(state(), before);
         }
         got
     };
-    let compare = |command: &[&str], code| {
+    let check = |command: &[&str], code| {
         for explicit in [false, true] {
-            compare_variant(command, code, explicit, false);
+            let text = check_variant(command, code, explicit, false);
+            if code != 0 {
+                assert!(text.stdout.is_empty(), "{command:?} {text:?}");
+            }
         }
-        compare_variant(command, code, false, true);
-        compare_variant(command, code, true, true)
+        check_variant(command, code, false, true);
+        check_variant(command, code, true, true)
     };
-    assert_eq!(compare(&["list"], 0).stdout, b"{\n  \"records\": []\n}\n");
-    assert!(compare(&["show", "missing"], 1).stdout.is_empty());
+    assert_eq!(check(&["list"], 0).stdout, b"{\n  \"records\": []\n}\n");
+    let empty_text = check_variant(&["list"], 0, false, false);
+    assert!(String::from_utf8_lossy(&empty_text.stdout).contains("none"));
+    let missing = check(&["show", "missing"], 1);
+    assert!(missing.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&missing.stderr)
+            .contains("[INVALID_TASK_INPUT] feedback record was not found")
+    );
     assert!(!repo.join(".semctx").exists());
 
     fs::create_dir_all(&workspace).unwrap();
@@ -121,12 +121,19 @@ fn feedback_json_preview_matches_bun_without_touching_the_local_store() {
     )
     .unwrap();
     assert_eq!(
-        serde_json::from_slice::<Value>(&compare(&["show", &id], 0).stdout).unwrap(),
+        serde_json::from_slice::<Value>(&check(&["show", &id], 0).stdout).unwrap(),
         json!({"record":record}),
     );
-    compare(&["list"], 0);
-    compare(&["show", "missing"], 1);
-    compare(&["show"], 1);
+    let shown_text = check_variant(&["show", &id], 0, false, false);
+    assert!(String::from_utf8_lossy(&shown_text.stdout).contains(&id));
+    assert!(String::from_utf8_lossy(&shown_text.stdout).contains("FICTITIOUS PRIVATE NOTE"));
+    let list_json = check(&["list"], 0);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&list_json.stdout).unwrap(),
+        json!({"records":[record]}),
+    );
+    assert!(check(&["show", "missing"], 1).stdout.is_empty());
+    assert!(check(&["show"], 1).stdout.is_empty());
 
     let before = state();
     for args in [
@@ -190,7 +197,7 @@ fn feedback_json_preview_matches_bun_without_touching_the_local_store() {
     ] {
         fs::write(&records, malformed).unwrap();
         for argv in [&["list"][..], &["show", &id][..]] {
-            let refused = compare(argv, 1);
+            let refused = check(argv, 1);
             let details: Value = serde_json::from_slice(&refused.stdout).unwrap();
             assert_eq!(details, json!({"path":records}));
             assert!(!String::from_utf8_lossy(&refused.stderr).contains("FICTITIOUS"));

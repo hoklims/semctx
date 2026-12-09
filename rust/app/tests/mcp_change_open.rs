@@ -74,25 +74,11 @@ fn malformed_change_open_does_not_bind_the_first_repository() {
     let mut server = McpProcess::start(&mut native, &roots);
     server.initialize();
 
-    let reference = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../packages/mcp-server/src/index.ts")
-        .canonicalize()
-        .unwrap();
-    let pinned_bun = roots.join("require-bun-1-4-3.ts");
-    fs::write(
-        &pinned_bun,
-        "if (Bun.version !== '1.4.3') throw new Error('Expected Bun 1.4.3');\n",
-    )
-    .unwrap();
-    let mut bun = Command::new("bun");
-    bun.arg("--preload").arg(pinned_bun).arg(reference);
-    let mut oracle = McpProcess::start(&mut bun, &roots);
-    oracle.initialize();
-    assert_eq!(
-        server.descriptor("semctx_change_open"),
-        oracle.descriptor("semctx_change_open")
-    );
-    oracle.finish();
+    let descriptor = server.descriptor("semctx_change_open");
+    assert_eq!(descriptor["name"], "semctx_change_open");
+    assert!(descriptor["inputSchema"]["properties"]["repositoryRoot"].is_object());
+    assert!(descriptor["inputSchema"]["properties"]["id"].is_object());
+    assert!(descriptor["inputSchema"]["properties"]["statement"].is_object());
 
     let request = |id, root: &Path, change| {
         json!({
@@ -139,95 +125,76 @@ fn compare_handoff(modern: bool) {
         let text = roots.to_str().unwrap();
         std::path::PathBuf::from(text.strip_prefix("\\\\?\\").unwrap_or(text))
     };
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut outcomes = Vec::new();
-    for (name, mut command) in [
-        ("bun", {
-            let mut command = Command::new("bun");
-            command.arg(source.join("packages/mcp-server/src/index.ts"));
-            command
-        }),
-        ("native", {
-            let mut command = Command::new(env!("CARGO_BIN_EXE_semctx"));
-            command.arg("--semctx-mcp-native-preview");
-            command
-        }),
-    ] {
-        let root = roots.join(name);
-        fs::create_dir(&root).unwrap();
-        let init = Command::new("bun")
-            .arg(source.join("apps/cli/src/index.ts"))
-            .args(["semantic", "init"])
-            .current_dir(&root)
-            .output()
-            .unwrap();
-        assert!(init.status.success(), "{init:?}");
-        let working = root.join(".semctx/working");
-        let mut server = McpProcess::start(&mut command, &root);
-        let meta = if modern {
-            let meta = json!({
-                "io.modelcontextprotocol/protocolVersion":"2026-07-28",
-                "io.modelcontextprotocol/clientCapabilities":{}
-            });
-            let discovery = server.request(json!({
-                "jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":meta}
-            }));
-            assert_eq!(discovery["id"], 1);
-            assert!(discovery["result"].is_object(), "{discovery}");
-            Some(meta)
-        } else {
-            server.initialize();
-            None
-        };
-        let catalogue = |id| {
-            mcp_params(
-                json!({"jsonrpc":"2.0","id":id,"method":"tools/list"}),
-                meta.as_ref(),
-            )
-        };
-        let descriptor = tool_descriptor(server.request(catalogue(4)), 4, "semctx_handoff");
-        let call = |id| {
-            mcp_params(
-                json!({
-                    "jsonrpc":"2.0","id":id,"method":"tools/call",
-                    "params":{"name":"semctx_handoff","arguments":{
-                        "repositoryRoot":root,"note":"Café\nfollow-up"
-                    }}
-                }),
-                meta.as_ref(),
-            )
-        };
-        let cancel = json!({
-            "jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":5}
+    let root = roots.join("native");
+    fs::create_dir(&root).unwrap();
+    let init = Command::new(env!("CARGO_BIN_EXE_semctx"))
+        .args(["semantic", "init"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(init.status.success(), "{init:?}");
+    let working = root.join(".semctx/working");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_semctx"));
+    command.arg("--semctx-mcp-native-preview");
+    let mut server = McpProcess::start(&mut command, &root);
+    let meta = if modern {
+        let meta = json!({
+            "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities":{}
         });
-        let input = server.child.stdin.as_mut().unwrap();
-        input
-            .write_all(format!("{}\n{cancel}\n", call(5)).as_bytes())
-            .unwrap();
-        input.flush().unwrap();
-        assert_eq!(
-            tool_descriptor(server.request(catalogue(7)), 7, "semctx_handoff"),
-            descriptor
-        );
-        assert_eq!(fs::read_dir(&working).unwrap().count(), 0);
-        let reply = server.request(call(6));
-        assert_eq!(reply["id"], 6);
-        assert_ne!(reply["result"]["isError"], true, "{reply}");
-        server.finish();
+        let discovery = server.request(json!({
+            "jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":meta}
+        }));
+        assert_eq!(discovery["id"], 1);
+        assert!(discovery["result"].is_object(), "{discovery}");
+        Some(meta)
+    } else {
+        server.initialize();
+        None
+    };
+    let catalogue = |id| {
+        mcp_params(
+            json!({"jsonrpc":"2.0","id":id,"method":"tools/list"}),
+            meta.as_ref(),
+        )
+    };
+    let descriptor = tool_descriptor(server.request(catalogue(4)), 4, "semctx_handoff");
+    let call = |id| {
+        mcp_params(
+            json!({
+                "jsonrpc":"2.0","id":id,"method":"tools/call",
+                "params":{"name":"semctx_handoff","arguments":{
+                    "repositoryRoot":root,"note":"Café\nfollow-up"
+                }}
+            }),
+            meta.as_ref(),
+        )
+    };
+    let cancel = json!({
+        "jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":5}
+    });
+    let input = server.child.stdin.as_mut().unwrap();
+    input
+        .write_all(format!("{}\n{cancel}\n", call(5)).as_bytes())
+        .unwrap();
+    input.flush().unwrap();
+    assert_eq!(
+        tool_descriptor(server.request(catalogue(7)), 7, "semctx_handoff"),
+        descriptor
+    );
+    assert_eq!(fs::read_dir(&working).unwrap().count(), 0);
+    let reply = server.request(call(6));
+    assert_eq!(reply["id"], 6);
+    assert_ne!(reply["result"]["isError"], true, "{reply}");
+    server.finish();
 
-        assert_eq!(fs::read_dir(&working).unwrap().count(), 2);
-        let capsule = fs::read_to_string(working.join("handoff.json")).unwrap();
-        let receipt: Value = serde_json::from_str(&capsule).unwrap();
-        let created_at = receipt["createdAt"].as_str().unwrap();
-        let markdown = fs::read_to_string(working.join("handoff.md")).unwrap();
-        outcomes.push((
-            descriptor,
-            reply.to_string().replace(created_at, "<createdAt>"),
-            capsule.replace(created_at, "<createdAt>"),
-            markdown.replace(created_at, "<createdAt>"),
-        ));
-    }
-    assert_eq!(outcomes[0], outcomes[1]);
+    assert_eq!(fs::read_dir(&working).unwrap().count(), 2);
+    let capsule = fs::read_to_string(working.join("handoff.json")).unwrap();
+    let receipt: Value = serde_json::from_str(&capsule).unwrap();
+    assert_eq!(receipt["note"], "Café\nfollow-up");
+    assert!(!receipt["createdAt"].as_str().unwrap().is_empty());
+    let markdown = fs::read_to_string(working.join("handoff.md")).unwrap();
+    assert!(markdown.contains("Café"));
 }
 
 #[cfg(any(

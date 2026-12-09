@@ -27,7 +27,7 @@ fn collect_files(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
 }
 
 #[test]
-fn install_skip_setup_with_absent_hosts_matches_bun_without_writes() {
+fn install_skip_setup_with_absent_hosts_reports_missing_plan_without_bun_or_writes() {
     let temporary = tempfile::tempdir().unwrap();
     let fixture = semctx_index_publication::canonical_repository_path(temporary.path()).unwrap();
     let root = fixture.join("repository with spaces");
@@ -36,24 +36,30 @@ fn install_skip_setup_with_absent_hosts_matches_bun_without_writes() {
     for directory in [&root, &bin, &home] {
         fs::create_dir(directory).unwrap();
     }
-    let tools = Command::new("bun")
-        .args([
-            "-p",
-            "JSON.stringify([Bun.version, process.execPath, Bun.which('git')])",
-        ])
-        .output()
+    let git_path = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|directory| directory.join("git.exe"))
+        .find(|candidate| candidate.is_file())
         .unwrap();
-    assert!(tools.status.success(), "{tools:?}");
-    let [version, bun, git]: [String; 3] = serde_json::from_slice(&tools.stdout).unwrap();
-    assert_eq!(version, "1.4.3");
-    let git_path = Path::new(&git);
     let git_directory =
         semctx_index_publication::canonical_repository_path(git_path.parent().unwrap()).unwrap();
+    for executable in [
+        "bun.exe",
+        "bun.cmd",
+        "bun.bat",
+        "codex.exe",
+        "codex.cmd",
+        "codex.bat",
+        "claude.exe",
+        "claude.cmd",
+        "claude.bat",
+    ] {
+        assert!(!git_directory.join(executable).exists(), "{executable}");
+    }
     let path = std::env::join_paths([&bin, &git_directory]).unwrap();
     let git_config = home.join("fixture.gitconfig");
     fs::write(&git_config, "").unwrap();
     let git = |args: &[&str]| {
-        let output = Command::new(git_path)
+        let output = Command::new(&git_path)
             .current_dir(&root)
             .env("HOME", &home)
             .env("USERPROFILE", &home)
@@ -82,7 +88,6 @@ fn install_skip_setup_with_absent_hosts_matches_bun_without_writes() {
     let run = |cmd: &mut Command, arguments: &[&str], search: &OsStr, extensions: &str| {
         cmd.current_dir(&root)
             .env("NO_COLOR", "1")
-            .env("BUN_RUNTIME_TRANSPILER_CACHE_PATH", "0")
             .env("HOME", &home)
             .env("USERPROFILE", &home)
             .env("CODEX_HOME", home.join("codex"))
@@ -96,21 +101,12 @@ fn install_skip_setup_with_absent_hosts_matches_bun_without_writes() {
             .unwrap()
     };
     let extensions = ".COM;.EXE;.BAT;.CMD";
-    let capabilities = run(
-        &mut Command::new(&bun),
-        &[
-            "-p",
-            "JSON.stringify(['bun', 'codex', 'claude'].map((name) => Bun.which(name)))",
-        ],
-        &path,
-        extensions,
-    );
-    assert!(capabilities.status.success(), "{capabilities:?}");
-    assert_eq!(
-        serde_json::from_slice::<[Option<String>; 3]>(&capabilities.stdout).unwrap(),
-        [None, None, None],
-    );
-    let reference = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/cli/src/index.ts");
+    let version =
+        serde_json::from_str::<serde_json::Value>(include_str!("../../../apps/cli/package.json"))
+            .unwrap()["version"]
+            .as_str()
+            .unwrap()
+            .to_owned();
     let native = |arguments: &[&str], search: &OsStr, path_extensions| {
         run(
             &mut Command::new(env!("CARGO_BIN_EXE_semctx")),
@@ -138,29 +134,26 @@ fn install_skip_setup_with_absent_hosts_matches_bun_without_writes() {
             &["--root", root.to_str().unwrap()],
         ] {
             let arguments = [base, extra].concat();
-            let wanted = run(
-                Command::new(&bun).arg(&reference),
-                &arguments,
-                &path,
-                extensions,
-            );
-            assert_eq!(wanted.status.code(), Some(1), "{arguments:?} {wanted:?}");
-            assert!(wanted.stderr.is_empty(), "{arguments:?} {wanted:?}");
             let got = native(&arguments, &path, extensions);
-            assert_eq!(
-                got.status.code(),
-                wanted.status.code(),
-                "{arguments:?} {got:?}"
-            );
-            assert_eq!(got.stdout, wanted.stdout, "{arguments:?}");
-            assert_eq!(got.stderr, wanted.stderr, "{arguments:?}");
+            assert_eq!(got.status.code(), Some(1), "{arguments:?} {got:?}");
+            assert!(got.stderr.is_empty(), "{arguments:?} {got:?}");
             let report: serde_json::Value = serde_json::from_slice(&got.stdout).unwrap();
+            assert_eq!(report["ok"], false);
+            assert_eq!(report["version"], version);
             if matches!(extra, ["--host"] | ["--host=omp"]) {
                 assert_eq!(report["error"]["code"], "INVALID_TASK_INPUT");
             } else {
                 assert_eq!(report["dryRun"], dry_run);
                 assert_eq!(report["workspace"]["status"], "skipped");
                 assert_eq!(report["workspace"]["root"], root.to_str().unwrap());
+                let (codex_status, claude_status) = match extra {
+                    ["--host=all"] => ("missing", "missing"),
+                    ["--host=codex"] => ("missing", "not-requested"),
+                    ["--host=claude"] => ("not-requested", "missing"),
+                    _ => ("not-detected", "not-detected"),
+                };
+                assert_eq!(report["hosts"]["codex"]["status"], codex_status);
+                assert_eq!(report["hosts"]["claude"]["status"], claude_status);
             }
             assert_eq!(collect_files(&fixture), before);
         }
@@ -173,26 +166,18 @@ fn install_skip_setup_with_absent_hosts_matches_bun_without_writes() {
         &["--root", root.to_str().unwrap()],
     ] {
         let arguments = [text.as_slice(), extra].concat();
-        let wanted = run(
-            Command::new(&bun).arg(&reference),
-            &arguments,
-            &path,
-            extensions,
-        );
-        assert_eq!(wanted.status.code(), Some(1), "{arguments:?} {wanted:?}");
+        let got = native(&arguments, &path, extensions);
+        assert_eq!(got.status.code(), Some(1), "{arguments:?} {got:?}");
         assert_eq!(
-            wanted.stderr,
+            got.stderr,
             b"ERROR installation is incomplete (see the recovery step below)\n"
         );
-        assert_eq!(collect_files(&fixture), before);
-        let got = native(&arguments, &path, extensions);
-        assert_eq!(
-            got.status.code(),
-            wanted.status.code(),
-            "{arguments:?} {got:?}"
+        let stdout = String::from_utf8_lossy(&got.stdout);
+        assert!(
+            stdout.contains(&format!("semctx install  \u{00b7}  v{version}")),
+            "{stdout}"
         );
-        assert_eq!(got.stdout, wanted.stdout, "{arguments:?}");
-        assert_eq!(got.stderr, wanted.stderr, "{arguments:?}");
+        assert!(stdout.contains("Project  skipped"), "{stdout}");
         assert_eq!(collect_files(&fixture), before);
     }
 

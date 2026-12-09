@@ -70,78 +70,106 @@ pub(in super::super) fn seed_verified_change() -> (tempfile::TempDir, std::path:
     let root = semctx_index_publication::canonical_repository_path(&root).unwrap();
     let git_config = temporary.path().join("empty-git-config");
     fs::write(&git_config, "").unwrap();
-    let run = |program: &str, args: &[&str]| {
-        let output = Command::new(program)
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
             .current_dir(&root)
             .env("NO_COLOR", "1")
             .env("GIT_CONFIG_GLOBAL", &git_config)
             .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.test",
+                "-c",
+                "commit.gpgsign=false",
+            ])
             .args(args)
             .output()
             .unwrap();
         assert!(
             output.status.success(),
-            "{program} {args:?}: {}",
+            "git {args:?}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        output.stdout
     };
-    let cli = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/cli/src/index.ts");
-    let bun = |args: &[&str]| {
-        let mut command = vec![cli.to_str().unwrap()];
-        command.extend_from_slice(args);
-        run("bun", &command)
-    };
-    run("git", &["init", "-q"]);
-    run("git", &["config", "core.autocrlf", "false"]);
-    run(
-        "git",
-        &["config", "core.excludesFile", git_config.to_str().unwrap()],
-    );
-    bun(&["init", "--json"]);
+    git(&["init", "-q"]);
+    git(&["config", "core.autocrlf", "false"]);
+    git(&["config", "core.excludesFile", git_config.to_str().unwrap()]);
+    fs::write(
+        root.join(".gitignore"),
+        ".semctx/*\n!.semctx/semantic/\n!.semctx/semantic/**\n!.semctx/config.json\n",
+    )
+    .unwrap();
     fs::create_dir(root.join("migrations")).unwrap();
     fs::write(
         root.join("migrations").join("001.sql"),
         "CREATE TABLE account (id INTEGER PRIMARY KEY);\n",
     )
     .unwrap();
-    bun(&[
-        "change",
-        "open",
-        "fixture",
-        "--statement",
-        "Before",
-        "--requires",
-        "evidence.fixture",
-        "--json",
-    ]);
     let workspace = root.join(".semctx");
+    fs::create_dir_all(workspace.join("semantic/changes")).unwrap();
+    fs::create_dir_all(workspace.join("working")).unwrap();
+    fs::write(
+        workspace.join("config.json"),
+        include_str!("../../../../../packages/core/src/config-defaults-v1.json"),
+    )
+    .unwrap();
+    for file in [
+        "assumptions.sem",
+        "decisions.sem",
+        "goals.sem",
+        "invariants.sem",
+        "unknowns.sem",
+    ] {
+        fs::write(workspace.join("semantic").join(file), "").unwrap();
+    }
     fs::write(
         workspace.join("semantic").join("evidence.sem"),
         "evidence evidence.fixture\n  statement: Query is reviewed\n  status: tested\n",
     )
     .unwrap();
-    run(
-        "git",
-        &["add", "-f", ".semctx/semantic", "migrations/001.sql"],
-    );
-    run("git", &["add", "-A"]);
-    run(
-        "git",
-        &[
-            "-c",
-            "user.name=Fixture",
-            "-c",
-            "user.email=fixture@example.test",
-            "commit",
-            "-qm",
-            "authored change with evidence",
-        ],
-    );
-    bun(&["index", "--record", "--json"]);
-    let expected: Value =
-        serde_json::from_slice(&bun(&["change", "verify", "change.fixture", "--json"])).unwrap();
+    let change = "change change.fixture\n  statement: Before\n  status: active\n  requires_evidence: evidence.fixture\n";
+    fs::write(
+        workspace.join("semantic/changes/change.fixture.sem"),
+        change,
+    )
+    .unwrap();
+    fs::write(workspace.join("working/active-change.sem"), change).unwrap();
+    git(&["add", "-f", ".semctx/semantic", "migrations/001.sql"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "authored change with evidence"]);
+
+    let model = ObservedModel::read(&root).ok().unwrap();
+    let (versioned, _) = super::admitted_semantics(&model, "change.fixture", "active").unwrap();
+    let (git_obs, capture) =
+        super::capture_authored_sql_inputs(&root, &model.inputs, &versioned).unwrap();
+    let recorded_at = "2026-07-19T00:00:00.000Z";
+    let prepared = semctx_sql_index::reconstruct_authored_clean_index(
+        &root,
+        &capture,
+        recorded_at,
+        &super::index_read::tool_version().unwrap(),
+        &versioned,
+    )
+    .unwrap();
+    let snapshot = semctx_index_write::IndexSnapshot {
+        graph: serde_json::from_value(prepared.rows["graph"].clone()).unwrap(),
+        evidence: serde_json::from_value(prepared.rows["evidence"].clone()).unwrap(),
+        claims: serde_json::from_value(prepared.rows["claims"].clone()).unwrap(),
+        metadata: prepared.metadata,
+    };
+    semctx_index_write::write_initial_index(&workspace.join("semctx.db"), &snapshot).unwrap();
+    let expected = super::report(&root, "change.fixture").unwrap();
     assert_eq!(expected["verdict"], "VERIFIED");
+    let baseline = json!({
+        "before": git_obs.0,
+        "after": git_obs.0,
+        "analyzedSourceHash": git_obs.0["analyzedSourceHash"],
+        "verdict": "PASS",
+        "recordedAt": recorded_at,
+    });
+    semctx_verification_state_native::publish_first(&root, &baseline.to_string()).unwrap();
     (temporary, root, expected)
 }
 

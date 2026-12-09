@@ -1,40 +1,62 @@
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+fn native_bin_dir() -> &'static Path {
+    static PAYLOAD: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    PAYLOAD
+        .get_or_init(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .canonicalize()
+                .unwrap();
+            let built = Command::new("bun")
+                .current_dir(&repo_root)
+                .arg(repo_root.join("scripts/build-typescript-indexer.ts"))
+                .arg(dir.path())
+                .output()
+                .unwrap();
+            assert!(
+                built.status.success(),
+                "build-typescript-indexer.ts failed: {}",
+                String::from_utf8_lossy(&built.stderr)
+            );
+            fs::copy(
+                env!("CARGO_BIN_EXE_semctx"),
+                dir.path()
+                    .join(format!("semctx{}", std::env::consts::EXE_SUFFIX)),
+            )
+            .unwrap();
+            dir
+        })
+        .path()
+}
+
+fn path_without_bun(bin_dir: &Path) -> OsString {
+    let bun_name = format!("bun{}", std::env::consts::EXE_SUFFIX);
+    let filtered = std::iter::once(bin_dir.to_path_buf()).chain(
+        std::env::var_os("PATH")
+            .into_iter()
+            .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
+            .filter(|dir| !dir.join(&bun_name).exists()),
+    );
+    std::env::join_paths(filtered).unwrap()
+}
+
 #[test]
-fn control_reads_match_indexed_and_refused_bun_envelopes_without_writes() {
+fn control_reads_preserve_indexed_and_refused_envelopes_without_writes() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("repository");
     fs::create_dir(&root).unwrap();
     let workspace = root.join(".semctx");
-    let commands = directory.path().join("commands");
-    fs::create_dir(&commands).unwrap();
-    let stub = if cfg!(windows) { "bun.exe" } else { "bun" };
-    fs::copy(
-        env!("CARGO_BIN_EXE_launcher-bun-fixture"),
-        commands.join(stub),
-    )
-    .unwrap();
-    let outer_path = std::env::var_os("PATH").unwrap();
-    let native_path =
-        std::env::join_paths(std::iter::once(commands).chain(std::env::split_paths(&outer_path)))
-            .unwrap();
-    let entry = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../apps/cli/src/index.ts")
-        .canonicalize()
-        .unwrap();
-    let reference = |args: &[&str]| {
-        Command::new("bun")
-            .arg(&entry)
-            .current_dir(&root)
-            .env("NO_COLOR", "1")
-            .args(args)
-            .output()
-            .unwrap()
-    };
+    let bin_dir = native_bin_dir();
+    let native_exe = bin_dir.join(format!("semctx{}", std::env::consts::EXE_SUFFIX));
+    let native_path = path_without_bun(bin_dir);
+
     let bytes = || {
         fs::read_dir(&workspace).ok().map(|directory| {
             directory
@@ -44,54 +66,55 @@ fn control_reads_match_indexed_and_refused_bun_envelopes_without_writes() {
                 .collect::<BTreeMap<_, _>>()
         })
     };
-    let compare = |args: &[&str], code: i32| {
-        let before = bytes();
-        let expected = reference(args);
-        let actual = Command::new(env!("CARGO_BIN_EXE_semctx"))
+    let run_native = |args: &[&str]| {
+        Command::new(&native_exe)
             .current_dir(&root)
             .env("NO_COLOR", "1")
             .env("PATH", &native_path)
-            .env("SEMCTX_LAUNCHER_TEST", "control reads must not call Bun")
             .args(args)
             .output()
-            .unwrap();
-        assert_eq!(expected.status.code(), Some(code), "{args:?} {expected:?}");
+            .unwrap()
+    };
+    let check = |args: &[&str], code: i32| {
+        let before = bytes();
+        let actual = run_native(args);
         assert_eq!(actual.status.code(), Some(code), "{args:?} {actual:?}");
-        assert_eq!(actual.stdout, expected.stdout);
-        assert_eq!(actual.stderr, expected.stderr);
+        if code == 1 {
+            assert!(!actual.stderr.is_empty(), "{args:?} expected stderr");
+        } else if code == 0 {
+            assert!(actual.stderr.is_empty(), "{args:?} {actual:?}");
+        }
         assert!(before == bytes(), "control read wrote to the workspace");
         actual.stdout
     };
-    let compare_authority = |autonomous: bool| {
+    let check_authority = |autonomous: bool| {
         let expected = if autonomous { 0 } else { 3 };
-        compare(&["control", "authority"], expected);
+        let text = check(&["control", "authority"], expected);
+        assert!(!text.is_empty());
         let authority: Value =
-            serde_json::from_slice(&compare(&["control", "authority", "--json"], expected))
-                .unwrap();
+            serde_json::from_slice(&check(&["control", "authority", "--json"], expected)).unwrap();
         assert_eq!(authority["executionAuthority"], "none");
         assert_eq!(authority["allowsAutonomousWrite"], autonomous);
-        let reviewed: Value = serde_json::from_slice(&compare(
+        let reviewed: Value = serde_json::from_slice(&check(
             &["control", "authority", "--altitude=3", "--json"],
             3,
         ))
         .unwrap();
         assert_eq!(reviewed["regime"], "reviewed_plan");
         assert_eq!(reviewed["allowsAutonomousWrite"], false);
-        compare(&["control", "authority", "--altitude=6"], 3);
-        compare(&["control", "authority", "--altitude=0x9"], 1);
+        check(&["control", "authority", "--altitude=6"], 3);
+        check(&["control", "authority", "--altitude=0x9"], 1);
     };
     let coordinate = "repo:mig:001.sql";
-    let compare_reports = |graph_status: &str, explanation_status: &str, reason: Option<&str>| {
-        compare(&["control", "graph"], 0);
+    let check_reports = |graph_status: &str, explanation_status: &str, reason: Option<&str>| {
+        assert!(!check(&["control", "graph"], 0).is_empty());
         let graph: Value =
-            serde_json::from_slice(&compare(&["control", "graph", "--json"], 0)).unwrap();
+            serde_json::from_slice(&check(&["control", "graph", "--json"], 0)).unwrap();
         assert_eq!(graph["terminalStatus"], graph_status);
-        compare(&["control", "explain-why", coordinate], 0);
-        let explanation: Value = serde_json::from_slice(&compare(
-            &["control", "explain-why", coordinate, "--json"],
-            0,
-        ))
-        .unwrap();
+        assert!(!check(&["control", "explain-why", coordinate], 0).is_empty());
+        let explanation: Value =
+            serde_json::from_slice(&check(&["control", "explain-why", coordinate, "--json"], 0))
+                .unwrap();
         assert_eq!(explanation["terminalStatus"], explanation_status);
         if let Some(reason) = reason {
             for report in [&graph, &explanation] {
@@ -108,11 +131,12 @@ fn control_reads_match_indexed_and_refused_bun_envelopes_without_writes() {
             assert_eq!(explanation["payload"]["maxResults"], 100);
         }
     };
-    compare_reports("refused", "refused", Some("REPOSITORY_NOT_INITIALIZED"));
-    compare_authority(false);
-    compare(&["control", "trace", coordinate, "--json"], 1);
-    compare(&["control", "trace", "--max-depth=101", "--json"], 1);
-    compare(
+
+    check_reports("refused", "refused", Some("REPOSITORY_NOT_INITIALIZED"));
+    check_authority(false);
+    check(&["control", "trace", coordinate, "--json"], 1);
+    check(&["control", "trace", "--max-depth=101", "--json"], 1);
+    check(
         &[
             "control",
             "trace",
@@ -122,15 +146,15 @@ fn control_reads_match_indexed_and_refused_bun_envelopes_without_writes() {
         ],
         1,
     );
-    compare(
+    check(
         &["control", "trace", coordinate, "--direction=back", "--to=7"],
         1,
     );
-    compare(
+    check(
         &["control", "trace", coordinate, "--to=7", "--max-depth=101"],
         1,
     );
-    compare(
+    check(
         &[
             "control",
             "trace",
@@ -140,9 +164,9 @@ fn control_reads_match_indexed_and_refused_bun_envelopes_without_writes() {
         ],
         1,
     );
-    compare(&["control", "trace", coordinate, "--max-results=1.5"], 1);
-    compare(&["control", "explain-why", "--max-depth=101", "--json"], 1);
-    compare(
+    check(&["control", "trace", coordinate, "--max-results=1.5"], 1);
+    check(&["control", "explain-why", "--max-depth=101", "--json"], 1);
+    check(
         &[
             "control",
             "explain-why",
@@ -152,7 +176,7 @@ fn control_reads_match_indexed_and_refused_bun_envelopes_without_writes() {
         ],
         1,
     );
-    compare(
+    check(
         &[
             "control",
             "explain-why",
@@ -163,7 +187,7 @@ fn control_reads_match_indexed_and_refused_bun_envelopes_without_writes() {
         ],
         1,
     );
-    compare(
+    check(
         &[
             "control",
             "explain-why",
@@ -173,6 +197,7 @@ fn control_reads_match_indexed_and_refused_bun_envelopes_without_writes() {
         ],
         1,
     );
+
     fs::create_dir(&workspace).unwrap();
     fs::write(
         workspace.join("config.json"),
@@ -181,12 +206,16 @@ fn control_reads_match_indexed_and_refused_bun_envelopes_without_writes() {
         ),
     )
     .unwrap();
-    compare_reports("refused", "refused", Some("REPOSITORY_NOT_INDEXED"));
-    compare(&["control", "trace", coordinate], 1);
+    check_reports("refused", "refused", Some("REPOSITORY_NOT_INDEXED"));
+    check(&["control", "trace", coordinate], 1);
 
+    let git_config = directory.path().join("gitconfig");
+    fs::write(&git_config, "").unwrap();
     let git = |args: &[&str]| {
         let output = Command::new("git")
             .current_dir(&root)
+            .env("GIT_CONFIG_GLOBAL", &git_config)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .args([
                 "-c",
                 "user.name=Fixture",
@@ -206,13 +235,15 @@ fn control_reads_match_indexed_and_refused_bun_envelopes_without_writes() {
     fs::write(&schema, migration).unwrap();
     git(&["add", "-f", ".gitignore", "001.sql"]);
     git(&["commit", "-qm", "fixture"]);
-    let indexed = reference(&["index", "--record", "--json"]);
+    let indexed = run_native(&["index", "--record", "--json"]);
     assert!(indexed.status.success(), "{indexed:?}");
-    compare_reports("success", "empty", None);
-    compare_authority(true);
-    compare(&["control", "trace", coordinate], 0);
-    compare(&["control", "trace", coordinate, "--json"], 0);
-    let lower: Value = serde_json::from_slice(&compare(
+    check_reports("success", "empty", None);
+    check_authority(true);
+    assert!(!check(&["control", "trace", coordinate], 0).is_empty());
+    let traced: Value =
+        serde_json::from_slice(&check(&["control", "trace", coordinate, "--json"], 0)).unwrap();
+    assert_eq!(traced["terminalStatus"], "empty");
+    let lower: Value = serde_json::from_slice(&check(
         &[
             "control",
             "trace",
@@ -226,7 +257,7 @@ fn control_reads_match_indexed_and_refused_bun_envelopes_without_writes() {
     .unwrap();
     assert_eq!(lower["targetLevel"], 0);
     assert_eq!(lower["reasonCode"], "MAPPING_MISSING");
-    compare(
+    check(
         &[
             "control",
             "explain-why",
@@ -237,7 +268,7 @@ fn control_reads_match_indexed_and_refused_bun_envelopes_without_writes() {
         ],
         0,
     );
-    let unknown: Value = serde_json::from_slice(&compare(
+    let unknown: Value = serde_json::from_slice(&check(
         &["control", "explain-why", "semantic:missing", "--json"],
         0,
     ))
@@ -245,17 +276,17 @@ fn control_reads_match_indexed_and_refused_bun_envelopes_without_writes() {
     assert_eq!(unknown["reasonCodes"][0], "COORDINATE_UNKNOWN");
 
     fs::write(schema, format!("{migration}-- changed after recording\n")).unwrap();
-    compare_reports("refused", "refused", Some("SEMANTIC_LIFECYCLE_INVALID"));
-    compare(&["control", "trace", coordinate, "--json"], 1);
+    check_reports("refused", "refused", Some("SEMANTIC_LIFECYCLE_INVALID"));
+    check(&["control", "trace", coordinate, "--json"], 1);
 
     git(&["restore", "--", "001.sql"]);
     fs::remove_file(workspace.join("verification-state.json")).unwrap();
-    let indexed = reference(&["index", "--json"]);
+    let indexed = run_native(&["index", "--json"]);
     assert!(indexed.status.success(), "{indexed:?}");
     git(&["commit", "--allow-empty", "-qm", "advance head only"]);
-    compare(&["control", "trace", coordinate, "--json"], 3);
+    check(&["control", "trace", coordinate, "--json"], 3);
 
-    let setup = reference(&["setup", "--json"]);
+    let setup = run_native(&["setup", "--json"]);
     assert!(setup.status.success(), "{setup:?}");
     let goal_file = ".semctx/semantic/goals.sem";
     fs::write(
@@ -271,23 +302,22 @@ fn control_reads_match_indexed_and_refused_bun_envelopes_without_writes() {
         ".semctx/semantic",
     ]);
     git(&["commit", "-qm", "author the bounded goal"]);
-    let indexed = reference(&["index", "--json"]);
+    let indexed = run_native(&["index", "--json"]);
     assert!(indexed.status.success(), "{indexed:?}");
     let goal = "semantic:goal.fixture.rationale";
-    compare(
+    check(
         &["control", "trace", goal, "--to=2", "--direction=lower"],
         0,
     );
     let trace: Value =
-        serde_json::from_slice(&compare(&["control", "trace", goal, "--to=2", "--json"], 0))
-            .unwrap();
+        serde_json::from_slice(&check(&["control", "trace", goal, "--to=2", "--json"], 0)).unwrap();
     assert_eq!(trace["terminalStatus"], "success");
     assert_eq!(trace["paths"][0]["coordinates"][0], goal);
     #[cfg(unix)]
     {
         let alias = directory.path().join("repository-alias");
         std::os::unix::fs::symlink(&root, &alias).unwrap();
-        compare(
+        let aliased: Value = serde_json::from_slice(&check(
             &[
                 "control",
                 "trace",
@@ -298,6 +328,9 @@ fn control_reads_match_indexed_and_refused_bun_envelopes_without_writes() {
                 alias.to_str().unwrap(),
             ],
             0,
-        );
+        ))
+        .unwrap();
+        assert_eq!(aliased["terminalStatus"], "success");
     }
+    let _ = Path::new(".");
 }

@@ -1026,6 +1026,7 @@ dependencies = [
  "base64",
  "getrandom",
  "regex",
+ "rusqlite",
  "rustix",
  "semantic-dsl-native",
  "semctx-canonical",

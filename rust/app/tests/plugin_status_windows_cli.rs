@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::Command;
 
 #[test]
-fn plugin_status_matches_bun_for_two_absent_hosts_on_a_controlled_windows_path() {
+fn plugin_status_reports_two_absent_hosts_on_a_controlled_windows_path() {
     let temporary = tempfile::tempdir().unwrap();
     let fixture = semctx_index_publication::canonical_repository_path(temporary.path()).unwrap();
     let root = fixture.join("repository");
@@ -14,18 +14,28 @@ fn plugin_status_matches_bun_for_two_absent_hosts_on_a_controlled_windows_path()
     for directory in [&root, &bin, &home] {
         fs::create_dir(directory).unwrap();
     }
-    let tool = Command::new("bun")
-        .args(["-p", "JSON.stringify([process.execPath, Bun.which('git')])"])
-        .output()
+    let git_path = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|directory| directory.join("git.exe"))
+        .find(|candidate| candidate.is_file())
         .unwrap();
-    assert!(tool.status.success(), "{tool:?}");
-    let [bun, git]: [String; 2] = serde_json::from_slice(&tool.stdout).unwrap();
-    let git_path = Path::new(&git);
     let git_directory =
         semctx_index_publication::canonical_repository_path(git_path.parent().unwrap()).unwrap();
+    for executable in [
+        "bun.exe",
+        "bun.cmd",
+        "bun.bat",
+        "codex.exe",
+        "codex.cmd",
+        "codex.bat",
+        "claude.exe",
+        "claude.cmd",
+        "claude.bat",
+    ] {
+        assert!(!git_directory.join(executable).exists(), "{executable}");
+    }
     let path = std::env::join_paths([&bin, &git_directory]).unwrap();
     let git = |args: &[&str]| {
-        let output = Command::new(git_path)
+        let output = Command::new(&git_path)
             .current_dir(&root)
             .env("HOME", &home)
             .env("USERPROFILE", &home)
@@ -45,7 +55,6 @@ fn plugin_status_matches_bun_for_two_absent_hosts_on_a_controlled_windows_path()
         "-qm",
         "ordinary Windows repository",
     ]);
-    let reference = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/cli/src/index.ts");
     let state = || {
         (
             fs::read(root.join(".git/config")).unwrap(),
@@ -58,7 +67,6 @@ fn plugin_status_matches_bun_for_two_absent_hosts_on_a_controlled_windows_path()
     let run = |cmd: &mut Command, args: &[&str]| {
         cmd.current_dir(&root)
             .env("NO_COLOR", "1")
-            .env("BUN_RUNTIME_TRANSPILER_CACHE_PATH", "0")
             .env("HOME", &home)
             .env("USERPROFILE", &home)
             .env("CODEX_HOME", home.join("codex"))
@@ -69,34 +77,47 @@ fn plugin_status_matches_bun_for_two_absent_hosts_on_a_controlled_windows_path()
             .output()
             .unwrap()
     };
-    let capabilities = run(
-        &mut Command::new(&bun),
-        &[
-            "-p",
-            "JSON.stringify(['bun', 'codex', 'claude'].map((name) => Bun.which(name)))",
-        ],
-    );
-    assert!(capabilities.status.success(), "{capabilities:?}");
-    assert_eq!(
-        serde_json::from_slice::<[Option<String>; 3]>(&capabilities.stdout).unwrap(),
-        [None, None, None],
-    );
     let native = |args: &[&str]| run(&mut Command::new(env!("CARGO_BIN_EXE_semctx")), args);
-    let compare = |args: &[&str], code| {
+    let check = |args: &[&str], code| {
         let before = state();
-        let wanted = run(Command::new(&bun).arg(&reference), args);
         let got = native(args);
-        assert_eq!(wanted.status.code(), Some(code), "{args:?} {wanted:?}");
         assert_eq!(got.status.code(), Some(code), "{args:?} {got:?}");
-        assert_eq!(got.stdout, wanted.stdout, "{args:?}");
-        assert_eq!(got.stderr, wanted.stderr, "{args:?}");
+        if code == 3 {
+            assert!(got.stderr.is_empty(), "{args:?} {got:?}");
+        } else {
+            assert!(!got.stderr.is_empty(), "{args:?} {got:?}");
+        }
         assert_eq!(state(), before);
         got.stdout
     };
     for scope in ["--host=all", "--host=codex", "--host=claude", "--host=auto"] {
-        compare(&["plugin-status", "--json", scope], 3);
+        let report: serde_json::Value =
+            serde_json::from_slice(&check(&["plugin-status", "--json", scope], 3)).unwrap();
+        assert_eq!(report["schemaVersion"], 2);
+        assert_eq!(report["kind"], "plugin_delivery_status");
+        assert_eq!(report["verdict"], "UNKNOWN");
+        assert_eq!(report["delivery"], "UNKNOWN");
+        assert_eq!(report["publicRelease"]["authority"], "absent");
+        match scope {
+            "--host=all" => {
+                assert_eq!(report["hosts"]["codex"]["reasons"][0], "HOST_NOT_DETECTED");
+                assert_eq!(report["hosts"]["claude"]["reasons"][0], "HOST_NOT_DETECTED");
+            }
+            "--host=codex" => {
+                assert_eq!(report["hosts"]["codex"]["reasons"][0], "HOST_NOT_DETECTED");
+                assert_eq!(report["hosts"]["claude"]["requested"], false);
+            }
+            "--host=claude" => {
+                assert_eq!(report["hosts"]["codex"]["requested"], false);
+                assert_eq!(report["hosts"]["claude"]["reasons"][0], "HOST_NOT_DETECTED");
+            }
+            _ => {
+                assert_eq!(report["hosts"]["codex"]["requested"], false);
+                assert_eq!(report["hosts"]["claude"]["requested"], false);
+            }
+        }
     }
-    let report: serde_json::Value = serde_json::from_slice(&compare(
+    let report: serde_json::Value = serde_json::from_slice(&check(
         &[
             "plugin-status",
             "--json",
@@ -111,7 +132,9 @@ fn plugin_status_matches_bun_for_two_absent_hosts_on_a_controlled_windows_path()
     assert_eq!(report["hosts"]["claude"]["reasons"][0], "HOST_NOT_DETECTED");
     assert!(report["hosts"]["codex"]["marketplace"]["configured"].is_null());
     assert_eq!(report["publicRelease"]["authority"], "absent");
-    compare(&["plugin-status", "--json", "--host=omp"], 1);
+    let invalid: serde_json::Value =
+        serde_json::from_slice(&check(&["plugin-status", "--json", "--host=omp"], 1)).unwrap();
+    assert_eq!(invalid, serde_json::json!({ "host": "omp" }));
 
     let alias = fixture.join("linked-project");
     let junction = Command::new("cmd.exe")

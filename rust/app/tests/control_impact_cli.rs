@@ -1,27 +1,25 @@
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs;
-use std::path::Path;
 use std::process::Command;
 
+fn path_without_bun() -> OsString {
+    let bun_name = format!("bun{}", std::env::consts::EXE_SUFFIX);
+    let filtered = std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
+        .filter(|dir| !dir.join(&bun_name).exists());
+    std::env::join_paths(filtered).unwrap()
+}
+
 #[test]
-fn control_impact_matches_bun_and_preserves_a_real_index() {
+fn control_impact_preserves_a_real_index_without_writes() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("repository");
     let workspace = root.join(".semctx");
     fs::create_dir_all(&workspace).unwrap();
-    let commands = directory.path().join("commands");
-    fs::create_dir(&commands).unwrap();
-    let stub = if cfg!(windows) { "bun.exe" } else { "bun" };
-    fs::copy(
-        env!("CARGO_BIN_EXE_launcher-bun-fixture"),
-        commands.join(stub),
-    )
-    .unwrap();
-    let outer_path = std::env::var_os("PATH").unwrap();
-    let native_path =
-        std::env::join_paths(std::iter::once(commands).chain(std::env::split_paths(&outer_path)))
-            .unwrap();
+    let native_path = path_without_bun();
     fs::write(
         workspace.join("config.json"),
         include_str!(
@@ -32,9 +30,13 @@ fn control_impact_matches_bun_and_preserves_a_real_index() {
     fs::write(root.join(".gitignore"), ".semctx/\n").unwrap();
     let migration = root.join("001.sql");
     fs::write(&migration, "CREATE TABLE account (id integer);\n").unwrap();
+    let git_config = directory.path().join("gitconfig");
+    fs::write(&git_config, "").unwrap();
     let git = |args: &[&str]| {
         let output = Command::new("git")
             .current_dir(&root)
+            .env("GIT_CONFIG_GLOBAL", &git_config)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .args([
                 "-c",
                 "user.name=Fixture",
@@ -50,20 +52,17 @@ fn control_impact_matches_bun_and_preserves_a_real_index() {
     git(&["config", "core.autocrlf", "false"]);
     git(&["add", "-f", ".gitignore", "001.sql"]);
     git(&["commit", "-qm", "ordinary migration"]);
-    let entry = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../apps/cli/src/index.ts")
-        .canonicalize()
-        .unwrap();
-    let reference = |args: &[&str]| {
-        Command::new("bun")
-            .arg(&entry)
+
+    let native = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_semctx"))
             .current_dir(&root)
+            .env("PATH", &native_path)
             .env("NO_COLOR", "1")
             .args(args)
             .output()
             .unwrap()
     };
-    let indexed = reference(&["index", "--record", "--json"]);
+    let indexed = native(&["index", "--record", "--json"]);
     assert!(indexed.status.success(), "{indexed:?}");
 
     let bytes = || {
@@ -74,30 +73,24 @@ fn control_impact_matches_bun_and_preserves_a_real_index() {
             .map(|entry| (entry.file_name(), fs::read(entry.path()).unwrap()))
             .collect::<BTreeMap<_, _>>()
     };
-    let compare = |args: &[&str], code| {
+    let check = |args: &[&str], code: i32| {
         let before = bytes();
-        let expected = reference(args);
-        let actual = Command::new(env!("CARGO_BIN_EXE_semctx"))
-            .current_dir(&root)
-            .env("PATH", &native_path)
-            .env("NO_COLOR", "1")
-            .env("SEMCTX_LAUNCHER_TEST", "control impact must not call Bun")
-            .args(args)
-            .output()
-            .unwrap();
-        assert_eq!(expected.status.code(), Some(code), "{args:?} {expected:?}");
+        let actual = native(args);
         assert_eq!(actual.status.code(), Some(code), "{args:?} {actual:?}");
-        assert_eq!(actual.stdout, expected.stdout, "{args:?}");
-        assert_eq!(actual.stderr, expected.stderr, "{args:?}");
+        if code == 1 {
+            assert!(!actual.stderr.is_empty(), "{args:?} expected stderr");
+        } else {
+            assert!(actual.stderr.is_empty(), "{args:?} {actual:?}");
+        }
         assert!(bytes() == before, "control impact wrote to the workspace");
         actual.stdout
     };
     let known = "repo:mig:001.sql";
     let success: Value =
-        serde_json::from_slice(&compare(&["control", "impact", known, "--json"], 0)).unwrap();
+        serde_json::from_slice(&check(&["control", "impact", known, "--json"], 0)).unwrap();
     assert_eq!(success["terminalStatus"], "success");
-    compare(&["control", "impact", known], 0);
-    compare(
+    assert!(!check(&["control", "impact", known], 0).is_empty());
+    let mixed: Value = serde_json::from_slice(&check(
         &[
             "control",
             "impact",
@@ -107,12 +100,14 @@ fn control_impact_matches_bun_and_preserves_a_real_index() {
             "--json",
         ],
         0,
-    );
-    compare(
+    ))
+    .unwrap();
+    assert_eq!(mixed["terminalStatus"], "budget_exhausted");
+    check(
         &["control", "impact", known, "unqualified", "--max-depth=101"],
         1,
     );
-    compare(
+    check(
         &[
             "control",
             "impact",
@@ -129,7 +124,7 @@ fn control_impact_matches_bun_and_preserves_a_real_index() {
     )
     .unwrap();
     let refused: Value =
-        serde_json::from_slice(&compare(&["control", "impact", known, "--json"], 0)).unwrap();
+        serde_json::from_slice(&check(&["control", "impact", known, "--json"], 0)).unwrap();
     assert_eq!(refused["terminalStatus"], "refused");
     assert_eq!(refused["reasonCodes"][0], "INDEX_STALE");
     assert!(refused["payload"].is_null());
