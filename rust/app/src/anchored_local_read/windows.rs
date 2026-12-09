@@ -1173,15 +1173,27 @@ pub(crate) fn admitted_repository_root(root: &Path) -> Option<std::path::PathBuf
     if !ordinary_directory(root)? {
         return None;
     }
-    let supplied = std::fs::symlink_metadata(root).ok()?;
-    let resolved = std::fs::symlink_metadata(&canonical).ok()?;
-    if supplied.file_index() == 0
-        || supplied.file_index() != resolved.file_index()
-        || supplied.volume_serial_number() != resolved.volume_serial_number()
-    {
+    if directory_identity(root)? != directory_identity(&canonical)? {
         return None;
     }
     Some(canonical)
+}
+
+fn directory_identity(path: &Path) -> Option<(u32, u64)> {
+    let file = open_directory_anchor(path).ok()?;
+    let mut information = BY_HANDLE_FILE_INFORMATION::default();
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut information) } == 0 {
+        return None;
+    }
+    if information.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return None;
+    }
+    let index =
+        (u64::from(information.nFileIndexHigh) << 32) | u64::from(information.nFileIndexLow);
+    if index == 0 {
+        return None;
+    }
+    Some((information.dwVolumeSerialNumber, index))
 }
 
 fn ordinary_directory(root: &Path) -> Option<bool> {
