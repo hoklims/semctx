@@ -572,7 +572,11 @@ impl Fixture {
 #[test]
 fn context_prepare_matches_reference_output_storage_and_partial_failures() {
     let fixture = Fixture::new();
-    fs::write(fixture.root.join(".gitignore"), ".semctx/\n").unwrap();
+    fs::write(
+        fixture.root.join(".gitignore"),
+        ".semctx/*\n!.semctx/semantic/\n!.semctx/semantic/**\n!.semctx/config.json\n",
+    )
+    .unwrap();
     fs::write(fixture.root.join("caller-directory"), "").unwrap();
     fs::write(
         fixture.root.join("001.sql"),
