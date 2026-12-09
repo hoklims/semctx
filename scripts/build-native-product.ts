@@ -1,6 +1,7 @@
 import {
   chmodSync,
   copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -121,6 +122,12 @@ export async function buildNativeProduct(
   copyExecutable(compiledCli, mcpPath);
 
   const indexer = await buildTypeScriptIndexer(root, binDir);
+  const cargoDir = resolve(root, "rust/app/target/release");
+  const cargoIndexer = resolve(cargoDir, `semctx-typescript-indexer${EXE}`);
+  copyFileSync(indexer.executablePath, cargoIndexer);
+  if (process.platform !== "win32") chmodSync(cargoIndexer, 0o755);
+  rmSync(resolve(cargoDir, "typescript-lib"), { recursive: true, force: true });
+  cpSync(indexer.libDir, resolve(cargoDir, "typescript-lib"), { recursive: true });
 
   let manifestPath: string | null = null;
   if (options.planPath !== undefined) {

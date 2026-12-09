@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { TaskFrame } from "@semantic-context/core";
@@ -14,6 +14,11 @@ import { controlHandoffExplainTool } from "../src/control-continuation-tools";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { createSemctxServer } from "../src/server";
+import { buildNativeProduct } from "../../../scripts/build-native-product";
+import { buildTypeScriptIndexer } from "../../../scripts/build-typescript-indexer";
+
+const repoRoot = resolve(import.meta.dir, "../../..");
+const exeSuffix = process.platform === "win32" ? ".exe" : "";
 
 const roots: string[] = [];
 const GIT_ENV = {
@@ -27,6 +32,27 @@ const GIT_ENV = {
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
+
+function nativeRuntimeReady(directory: string, executable: string): boolean {
+  return existsSync(join(directory, `${executable}${exeSuffix}`))
+    && existsSync(join(directory, `semctx-typescript-indexer${exeSuffix}`))
+    && existsSync(join(directory, "typescript-lib"));
+}
+
+async function ensurePackagedNativeRuntime(): Promise<void> {
+  const candidates = [
+    [resolve(repoRoot, "plugins/semctx-control/dist/bin"), "semctx-mcp"],
+    [resolve(repoRoot, "plugins/semctx-control/dist"), "semctx-mcp"],
+    [resolve(repoRoot, "apps/cli/dist/bin"), "semctx-mcp"],
+    [resolve(repoRoot, "rust/app/target/release"), "semctx"],
+  ] as const;
+  for (const [directory, executable] of candidates) {
+    if (!existsSync(join(directory, `${executable}${exeSuffix}`))) continue;
+    if (!nativeRuntimeReady(directory, executable)) await buildTypeScriptIndexer(repoRoot, directory);
+    return;
+  }
+  await buildNativeProduct(repoRoot, resolve(repoRoot, "apps/cli/dist"));
+}
 
 describe("semctx_control_handoff_explain MCP tool", () => {
   it.each(["memory", "packaged"] as const)("registers the %s transport and rejects undeclared inputs and relative roots", async (mode) => {
@@ -45,6 +71,7 @@ describe("semctx_control_handoff_explain MCP tool", () => {
         await server.connect(serverTransport);
         await client.connect(clientTransport);
       } else {
+        await ensurePackagedNativeRuntime();
         await client.connect(new StdioClientTransport({
           command: "node",
           args: [resolve(import.meta.dir, "../../../plugins/semctx-control/dist/semctx-mcp.js")],
@@ -75,7 +102,7 @@ describe("semctx_control_handoff_explain MCP tool", () => {
       await client.close();
       await server?.close();
     }
-  });
+  }, 180_000);
 
   it("projects the same deterministic facts as the CLI/application-service transport", () => {
     const fixture = preparedRepository();
