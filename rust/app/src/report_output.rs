@@ -1457,8 +1457,12 @@ mod platform {
             .rand_bytes(18)
             .suffix(".tmp")
             .make_in(parent, |path| {
+                use windows_sys::Win32::Foundation::GENERIC_WRITE;
+                use windows_sys::Win32::Storage::FileSystem::DELETE;
+
                 OpenOptions::new()
                     .write(true)
+                    .access_mode(GENERIC_WRITE | DELETE)
                     .create_new(true)
                     .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
                     .open(path)
@@ -1469,8 +1473,56 @@ mod platform {
         }
         temporary.write_all(contents)?;
         no_link(target)?;
-        temporary.persist(target).map_err(|persist| persist.error)?;
+        // MoveFileEx(MOVEFILE_REPLACE_EXISTING) returns ERROR_ACCESS_DENIED (5) when the destination is open. FileRenameInfoEx with POSIX semantics replaces it and leaves that handle on the old bytes.
+        publish_over_open_reader(temporary.as_file(), temporary.path(), target)?;
         Ok(())
+    }
+
+    fn publish_over_open_reader(file: &File, source: &Path, target: &Path) -> io::Result<()> {
+        use std::mem::{offset_of, size_of};
+        use std::os::windows::ffi::OsStrExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_RENAME_INFO, FileRenameInfoEx, SetFileAttributesW, SetFileInformationByHandle,
+        };
+
+        const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
+        const FILE_RENAME_REPLACE_IF_EXISTS: u32 = 0x0000_0001;
+        const FILE_RENAME_POSIX_SEMANTICS: u32 = 0x0000_0002;
+        let source_wide: Vec<u16> = source.as_os_str().encode_wide().chain([0]).collect();
+        if unsafe { SetFileAttributesW(source_wide.as_ptr(), FILE_ATTRIBUTE_NORMAL) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let wide: Vec<u16> = target.as_os_str().encode_wide().chain([0]).collect();
+        let name_bytes =
+            u32::try_from((wide.len() - 1) * size_of::<u16>()).map_err(io::Error::other)?;
+        let name_offset = offset_of!(FILE_RENAME_INFO, FileName);
+        let count = name_offset + wide.len() * size_of::<u16>();
+        let buffer_length = u32::try_from(count).map_err(io::Error::other)?;
+        let mut buffer = vec![0usize; count.div_ceil(size_of::<usize>())];
+        let storage = buffer.as_mut_ptr().cast::<u8>();
+        let info = storage.cast::<FILE_RENAME_INFO>();
+        let renamed = unsafe {
+            (*info).Anonymous.Flags = FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS;
+            (*info).RootDirectory = std::ptr::null_mut();
+            (*info).FileNameLength = name_bytes;
+            std::ptr::copy_nonoverlapping(
+                wide.as_ptr(),
+                storage.add(name_offset).cast::<u16>(),
+                wide.len(),
+            );
+            SetFileInformationByHandle(
+                file.as_raw_handle(),
+                FileRenameInfoEx,
+                info.cast(),
+                buffer_length,
+            )
+        };
+        if renamed == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
     }
 
     fn ordinary(path: &Path) -> bool {
