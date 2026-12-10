@@ -226,9 +226,7 @@ impl Fixture {
                         ValueRef::Null => "null".to_owned(),
                         ValueRef::Integer(v) => format!("i:{v}"),
                         ValueRef::Real(v) => format!("r:{v}"),
-                        ValueRef::Text(v) => {
-                            format!("t:{}", String::from_utf8_lossy(v))
-                        }
+                        ValueRef::Text(v) => format!("t:{}", String::from_utf8_lossy(v)),
                         ValueRef::Blob(v) => format!("b:{}", v.len()),
                     };
                     values.push(rendered);

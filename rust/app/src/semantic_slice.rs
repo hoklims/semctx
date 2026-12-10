@@ -22,7 +22,13 @@ pub(crate) mod change_verify_cli;
 pub(crate) mod control_profile;
 #[cfg(all(any(unix, windows), feature = "native-only"))]
 pub(crate) mod format_cli;
-#[cfg(all(any(unix, windows), feature = "native-only"))]
+#[cfg(all(
+    feature = "native-only",
+    any(
+        all(test, any(unix, windows)),
+        all(windows, feature = "windows-control-handoff-capture-proof")
+    )
+))]
 mod handoff_capture_boundary;
 
 #[cfg(all(

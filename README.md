@@ -564,9 +564,10 @@ The [documentation index](docs/README.md) lists every guide. Start with
 [architecture overview](docs/architecture/overview.md) and the [design decisions](docs/adr/) explain
 how the pieces fit.
 
-To run the demo from a checkout: `bun install --frozen-lockfile`, then
-`bun scripts/first-use-demo.ts --cli apps/cli/src/index.ts --out demo-evidence` (a new directory),
-then open `demo-evidence/report.md`.
+To run the demo from a checkout, install dependencies with `bun install --frozen-lockfile`
+and build the CLI with `bun run cli:build`. Run
+`bun scripts/first-use-demo.ts --cli apps/cli/dist/index.js --out demo-evidence` (a new directory)
+and open `demo-evidence/report.md`.
 
 Contributors start with the [first contributor check](docs/contributing/first-check.md) and
 [CONTRIBUTING.md](CONTRIBUTING.md). Questions and bug reports go through [SUPPORT.md](SUPPORT.md),

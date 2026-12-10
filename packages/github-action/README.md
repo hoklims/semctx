@@ -10,10 +10,10 @@ contracts, declared invariants and relevant tests, and gate the PR on a **PASS /
 verdict. `WARN` never fails the check by default; `BLOCK` does. **No PR comments, no secrets, no
 write token, read-only.**
 
-> This is a **composite** action that sets up Bun and runs the semctx CLI, because the verify
-> engine depends on `bun:sqlite` and cannot run under plain Node (ADR 0006). The annotation /
-> summary / outputs / exit-code logic is a small Node adapter (`src/adapter.mjs`) that consumes
-> the CLI's stable JSON report (ADR 0008).
+This composite action uses Bun to build the native binaries and the TypeScript indexer.
+The Rust CLI runs the analysis and writes the stable JSON report (ADR 0008).
+The Node adapter (`src/adapter.mjs`) reads that report to emit GitHub annotations, a job
+summary and action outputs, then applies the exit policy.
 
 ## Usage
 

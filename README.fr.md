@@ -561,9 +561,10 @@ tous les guides. Commencez par [getting started](docs/getting-started.md) ou par
 [vue d’ensemble de l’architecture](docs/architecture/overview.md) et les
 [décisions de conception](docs/adr/) expliquent comment les pièces s’assemblent.
 
-Pour lancer la démo depuis un clone du dépôt : `bun install --frozen-lockfile`, puis
-`bun scripts/first-use-demo.ts --cli apps/cli/src/index.ts --out demo-evidence` (un dossier qui
-n’existe pas encore), puis ouvrez `demo-evidence/report.md`.
+Pour lancer la démo depuis un clone du dépôt, installez les dépendances avec
+`bun install --frozen-lockfile` et compilez le CLI avec `bun run cli:build`. Exécutez
+`bun scripts/first-use-demo.ts --cli apps/cli/dist/index.js --out demo-evidence` (un nouveau
+dossier), puis ouvrez `demo-evidence/report.md`.
 
 Pour contribuer, commencez par la [première vérification du contributeur](docs/contributing/first-check.md)
 et [CONTRIBUTING.md](CONTRIBUTING.md). Les questions et les rapports de bug passent par

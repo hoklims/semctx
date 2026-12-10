@@ -57,11 +57,12 @@ from the reviewed change.
 
 ### Analyze this repository with HEAD
 
-For repository dogfooding and project-configuration evidence, run the CLI source from this
-checkout. The root `semctx` script runs `bun apps/cli/src/index.ts`; it does not resolve a
-published package or a global binary. From the repository root:
+For repository dogfooding and project-configuration evidence, build the CLI from this checkout.
+The root `semctx` script uses Node to launch the Rust binary through `apps/cli/dist/index.js`.
+From the repository root, rebuild after changing CLI or indexer code.
 
 ```bash
+bun run cli:build
 bun run semctx index
 bun run semctx status --json
 bun run semctx index-health --json
@@ -74,7 +75,7 @@ Fetch `upstream/main` first, or use the actual integration base ref of your chec
 rebase invalidates recorded verification evidence, use `bun run semctx index --record` to
 rebuild and verify the working tree. Report freshness, coverage and verification verdicts
 separately; a successful index is not evidence of complete coverage or passing runtime tests.
-Use this same source entrypoint for any project-managed hook that analyzes this repository.
+Use this same checkout launcher for any project-managed hook that analyzes this repository.
 Published npm packages and pinned consumer Actions remain appropriate for installation,
 release-delivery checks and demos that exercise the packaged consumer journey.
 

@@ -133,80 +133,54 @@ pub struct Artifact {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Runtime {
-    Bun { identity: Artifact, version: String },
     Native { cli: Artifact, mcp: Artifact },
 }
 
 impl Runtime {
     pub fn select(value: &Path, cli: &Path, mcp: &Path) -> Result<Self, String> {
-        if value == Path::new("native") {
-            for binary in [cli, mcp] {
-                if !binary.is_absolute() {
-                    return Err("native artifacts must be absolute".into());
-                }
-                let bytes = fs::read(binary).map_err(|e| e.to_string())?;
-                let magic = bytes
-                    .get(..4)
-                    .ok_or("native artifact lacks executable header")?;
-                if !bytes.starts_with(b"MZ")
-                    && magic != b"\x7fELF"
-                    && ![
-                        b"\xfe\xed\xfa\xce",
-                        b"\xce\xfa\xed\xfe",
-                        b"\xfe\xed\xfa\xcf",
-                        b"\xcf\xfa\xed\xfe",
-                        b"\xca\xfe\xba\xbe",
-                        b"\xbe\xba\xfe\xca",
-                    ]
-                    .iter()
-                    .any(|header| header.as_slice() == magic)
-                {
-                    return Err(
-                        "native mode requires native binaries, not interpreter entrypoints".into(),
-                    );
-                }
-            }
-            Ok(Self::Native {
-                cli: artifact(cli)?,
-                mcp: artifact(mcp)?,
-            })
-        } else {
-            if !value.is_absolute() {
-                return Err("runtime must be native or an absolute Bun binary".into());
-            }
-            Ok(Self::Bun {
-                identity: artifact(value)?,
-                version: "1.4.3".into(),
-            })
+        if value != Path::new("native") {
+            return Err("runtime must be native".into());
         }
-    }
-    pub fn kind(&self) -> &'static str {
-        match self {
-            Self::Bun { .. } => "bun",
-            Self::Native { .. } => "native",
+        for binary in [cli, mcp] {
+            if !binary.is_absolute() {
+                return Err("native artifacts must be absolute".into());
+            }
+            let bytes = fs::read(binary).map_err(|e| e.to_string())?;
+            let magic = bytes
+                .get(..4)
+                .ok_or("native artifact lacks executable header")?;
+            if !bytes.starts_with(b"MZ")
+                && magic != b"\x7fELF"
+                && ![
+                    b"\xfe\xed\xfa\xce",
+                    b"\xce\xfa\xed\xfe",
+                    b"\xfe\xed\xfa\xcf",
+                    b"\xcf\xfa\xed\xfe",
+                    b"\xca\xfe\xba\xbe",
+                    b"\xbe\xba\xfe\xca",
+                ]
+                .iter()
+                .any(|header| header.as_slice() == magic)
+            {
+                return Err(
+                    "native mode requires native binaries, not interpreter entrypoints".into(),
+                );
+            }
         }
+        Ok(Self::Native {
+            cli: artifact(cli)?,
+            mcp: artifact(mcp)?,
+        })
     }
     pub fn adapter(&self) -> &'static str {
-        match self {
-            Self::Bun { .. } => "bun-legacy-explicit-1.4.3",
-            Self::Native { .. } => "native-explicit-v1",
-        }
+        "native-explicit-v1"
     }
     pub fn command(&self, entrypoint: &Path) -> std::process::Command {
-        match self {
-            Self::Bun { identity, .. } => {
-                let mut command = std::process::Command::new(&identity.path);
-                command.arg(entrypoint);
-                command
-            }
-            Self::Native { .. } => std::process::Command::new(entrypoint),
-        }
+        std::process::Command::new(entrypoint)
     }
-    pub fn identities(&self) -> Vec<&Artifact> {
-        match self {
-            Self::Bun { identity, .. } => vec![identity],
-            Self::Native { cli, mcp } => vec![cli, mcp],
-        }
+    pub fn identities(&self) -> [&Artifact; 2] {
+        let Self::Native { cli, mcp } = self;
+        [cli, mcp]
     }
 }
 
@@ -313,7 +287,7 @@ pub fn validate_report(report: &Report) -> Result<(), String> {
         || actual != CASES.iter().copied().collect()
         || actual.len() != report.cases.len()
         || report.host_activation != "not_observed"
-        || report.artifacts.len() < if report.runtime.kind() == "bun" { 3 } else { 2 }
+        || report.artifacts.len() < 2
         || report.artifacts.iter().any(|a| a.sha256.len() != 64)
         || report.cases.iter().any(|c| {
             c.obligations.is_empty()
@@ -323,11 +297,6 @@ pub fn validate_report(report: &Report) -> Result<(), String> {
         })
     {
         return Err("report missing obligations, identities or required cases".into());
-    }
-    if let Runtime::Bun { version, .. } = &report.runtime
-        && version != "1.4.3"
-    {
-        return Err("unqualified Bun runtime version".into());
     }
     for identity in report.runtime.identities() {
         if !report
@@ -587,12 +556,15 @@ mod tests {
             host_os: "test".into(),
             host_arch: "test".into(),
             adapter: "test".into(),
-            runtime: Runtime::Bun {
-                identity: Artifact {
-                    path: PathBuf::from("/bun"),
+            runtime: Runtime::Native {
+                cli: Artifact {
+                    path: PathBuf::from("/semctx"),
                     sha256: "a".repeat(64),
                 },
-                version: "1.4.3".into(),
+                mcp: Artifact {
+                    path: PathBuf::from("/semctx-mcp"),
+                    sha256: "b".repeat(64),
+                },
             },
             artifacts: vec![],
             cases: vec![],
@@ -698,20 +670,9 @@ mod tests {
         assert!(encoded.get("version").is_none());
     }
     #[test]
-    fn bun_adapter_preserves_explicit_interpreter_prefix() {
+    fn native_adapter_rejects_an_absolute_interpreter_path() {
         let fixture = std::env::current_exe().unwrap();
-        let bun = Runtime::select(&fixture, &fixture, &fixture).unwrap();
-        let entry = Path::new("product-entry.js");
-        let mut command = bun.command(entry);
-        command.arg("--json");
-        assert_eq!(
-            command.get_args().collect::<Vec<_>>(),
-            vec![entry.as_os_str(), std::ffi::OsStr::new("--json")]
-        );
-        let Runtime::Bun { identity, .. } = bun else {
-            panic!("expected Bun")
-        };
-        assert_eq!(command.get_program(), identity.path.as_os_str());
+        assert!(Runtime::select(&fixture, &fixture, &fixture).is_err());
     }
     #[test]
     fn native_adapter_rejects_script_and_relative_runtime_modes() {

@@ -9,15 +9,17 @@
 #   4. DIAGNOSTICS           (a malformed .sem: check reports file:line:col, never crashes)
 #   5. DETERMINISM           (change verify --format json is byte-identical across runs)
 #
-# Runs in Git Bash (the semctx CLI runs under Bun). Usage:
-#   bash scripts/semantic-stress-test.sh            # uses this repo's CLI source
-#   SEMCTX_SRC=/abs/apps/cli/src/index.ts bash scripts/semantic-stress-test.sh
+# Build the native CLI with bun run cli:build, then run bash scripts/semantic-stress-test.sh.
 set -u
 
-# --- locate the semctx CLI (source; always current) ------------------------------------------------
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SEMCTX_SRC="${SEMCTX_SRC:-$SCRIPT_DIR/../apps/cli/src/index.ts}"
-semctx() { bun "$SEMCTX_SRC" "$@"; }
+SEMCTX_CLI="${SEMCTX_CLI:-$SCRIPT_DIR/../apps/cli/dist/index.js}"
+if [ ! -f "$SEMCTX_CLI" ]; then
+  printf 'CLI launcher not found at %s. Run bun run cli:build first.\n' "$SEMCTX_CLI" >&2
+  exit 1
+fi
+SEMCTX_CLI="$(cd "$(dirname "$SEMCTX_CLI")" && pwd)/$(basename "$SEMCTX_CLI")"
+semctx() { node "$SEMCTX_CLI" "$@"; }
 
 # --- pretty pass/fail -----------------------------------------------------------------------------
 PASS=0; FAIL=0

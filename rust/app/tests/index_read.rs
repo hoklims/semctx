@@ -599,7 +599,7 @@ fn compare_impact_output(root: &Path, workspace: &Path, temp_root: &Path, native
         Command::new(&native_path_exe)
             .current_dir(root)
             .env("NO_COLOR", "1")
-            .env("GIT_CONFIG_GLOBAL", &git_config)
+            .env("GIT_CONFIG_GLOBAL", git_config)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("PATH", native_path)
             .args(args)
@@ -609,10 +609,9 @@ fn compare_impact_output(root: &Path, workspace: &Path, temp_root: &Path, native
     let expected = run(&["impact", "diff", "--root", root.to_str().unwrap(), "--json"]);
     assert!(expected.status.success());
 
-    let relative_outside = format!("../report destination/impact.json");
     for (argument, destination) in [
         (relative_file.to_str().unwrap(), file.as_path()),
-        (relative_outside.as_str(), outside_file.as_path()),
+        ("../report destination/impact.json", outside_file.as_path()),
     ] {
         let before = workspace_bytes(workspace, &["impact report.json"]);
         fs::write(destination, "prior durable report").unwrap();
