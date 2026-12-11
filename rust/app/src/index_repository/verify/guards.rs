@@ -31,6 +31,24 @@ pub(super) fn apply_lost_guards(
 
     let temp = tempfile::tempdir().map_err(|error| coded("GIT_ERROR", error))?;
     materialize_commit_tree(root, merge_base, temp.path())?;
+    if config.get("analysisProfile").and_then(Value::as_str) == Some("public-monorepo-static-v1") {
+        let init = git_object_output(temp.path(), &["init", "--template=", "-q"], 64 * 1024)
+            .map_err(|error| coded("GIT_ERROR", error))?;
+        if !init.status.success() {
+            return Err(coded(
+                "GIT_ERROR",
+                "failed to initialize base snapshot git index",
+            ));
+        }
+        let add = git_object_output(temp.path(), &["add", "-A", "--", "."], 64 * 1024)
+            .map_err(|error| coded("GIT_ERROR", error))?;
+        if !add.status.success() {
+            return Err(coded(
+                "GIT_ERROR",
+                "failed to register base snapshot tracked files",
+            ));
+        }
+    }
     let base_root = canonical_repository_path(temp.path())?;
     let mut base_config = config.clone();
     base_config["repositoryRoot"] = json!(base_root);

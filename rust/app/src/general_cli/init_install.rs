@@ -43,6 +43,10 @@ const DEVCONTAINER_SNIPPET: &str = r#"{
 "#;
 
 pub(super) fn run_init(args: &ParsedArgs<'_>) -> Option<i32> {
+    run_init_inner(args, false)
+}
+
+fn run_init_inner(args: &ParsedArgs<'_>, allow_plain: bool) -> Option<i32> {
     let dry_run = args.flag_bool("dry-run");
     let force = args.flag_bool("force");
     let polyglot = args.flag_bool("polyglot");
@@ -50,7 +54,8 @@ pub(super) fn run_init(args: &ParsedArgs<'_>) -> Option<i32> {
     let with_gha = args.flag_bool("with-github-action");
     let with_claude = args.flag_bool("with-claude-code");
     let with_devcontainer = args.flag_bool("with-devcontainer");
-    if !dry_run
+    if !allow_plain
+        && !dry_run
         && !force
         && !polyglot
         && preset.is_none()
@@ -224,7 +229,11 @@ pub(super) fn run_init(args: &ParsedArgs<'_>) -> Option<i32> {
 }
 
 pub(super) fn run_setup(args: &ParsedArgs<'_>) -> Option<i32> {
-    let init_code = run_init(args)?;
+    run_setup_inner(args, false)
+}
+
+fn run_setup_inner(args: &ParsedArgs<'_>, allow_plain: bool) -> Option<i32> {
+    let init_code = run_init_inner(args, allow_plain)?;
     if init_code != 0 || args.flag_bool("dry-run") {
         return Some(init_code);
     }
@@ -447,7 +456,7 @@ pub(super) fn run_install(args: &ParsedArgs<'_>) -> Option<i32> {
 
     let mut setup_status = "skipped";
     if !skip_setup && !dry_run {
-        if let Some(0) = run_setup(args) {
+        if let Some(0) = run_setup_inner(args, true) {
             setup_status = "ok";
         } else {
             setup_status = "failed";

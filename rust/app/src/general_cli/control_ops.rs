@@ -1,6 +1,4 @@
-use super::{
-    csv_list, emit_error, ensure_real_dir, print_json, resolve_root, write_atomic_regular,
-};
+use super::{csv_list, emit_error, print_json, resolve_root};
 use crate::index_repository;
 use crate::mcp_dispatch::{control_graph, control_impact};
 use crate::semantic_slice::ObservedModel;
@@ -114,70 +112,9 @@ pub(super) fn run_control(args: &ParsedArgs<'_>) -> Option<i32> {
             });
             Some(print_json(&payload))
         }
-        Some("verify-authorization") => {
-            let Some(req_path) = args.positionals().get(2).copied() else {
-                return Some(emit_error(
-                    "INVALID_TASK_INPUT",
-                    "usage: semctx control verify-authorization <request.json>",
-                ));
-            };
-            let raw = match fs::read_to_string(resolve_rel(&root, req_path)) {
-                Ok(raw) => raw,
-                Err(error) => return Some(emit_error("IO_ERROR", error.to_string())),
-            };
-            let request: Value = match serde_json::from_str(&raw) {
-                Ok(value) => value,
-                Err(error) => return Some(emit_error("INVALID_TASK_INPUT", error.to_string())),
-            };
-            let Some(status) = index_repository::status::observe(&root).ok() else {
-                return Some(emit_error("REPO_NOT_INDEXED", "repository is not indexed"));
-            };
-            let admissible = status["canRunHighRiskControl"] == true;
-            let report = json!({
-                "schemaVersion": 1,
-                "verified": admissible && request.is_object(),
-                "freshness": status["verdict"],
-                "reasons": if admissible { json!([]) } else { status["reasons"].clone() },
-            });
-            let code = print_json(&report);
-            Some(if code != 0 || !admissible { 3 } else { 0 })
-        }
-        Some("target-propose") => {
-            let Some(input_path) = args.flag_string("input") else {
-                return Some(emit_error(
-                    "INVALID_TASK_INPUT",
-                    "usage: semctx control target-propose --input <proposal.json>",
-                ));
-            };
-            let raw = match fs::read_to_string(resolve_rel(&root, input_path)) {
-                Ok(raw) => raw,
-                Err(error) => return Some(emit_error("IO_ERROR", error.to_string())),
-            };
-            let proposal: Value = match serde_json::from_str(&raw) {
-                Ok(value) => value,
-                Err(error) => return Some(emit_error("INVALID_TASK_INPUT", error.to_string())),
-            };
-            let target_id = proposal["targetId"]
-                .as_str()
-                .or_else(|| proposal["id"].as_str())
-                .unwrap_or("default");
-            let rev = proposal["revision"].as_u64().unwrap_or(1);
-            let dir = root.join(".semctx/semantic/targets").join(target_id);
-            if let Err(error) = ensure_real_dir(&dir) {
-                return Some(emit_error("IO_ERROR", error.to_string()));
-            }
-            let file = dir.join(format!("rev-{rev}.json"));
-            let bytes = serde_json::to_vec_pretty(&proposal).unwrap_or_default();
-            if let Err(error) = write_atomic_regular(&file, &bytes) {
-                return Some(emit_error("IO_ERROR", error.to_string()));
-            }
-            Some(print_json(&json!({
-                "proposed": true,
-                "targetId": target_id,
-                "revision": rev,
-                "path": file.strip_prefix(&root).unwrap_or(&file).to_string_lossy().replace('\\', "/"),
-            })))
-        }
+        // Fail-closed: authorization verification and target proposals require the
+        // canonical capsule verifier / target artifact producer, never a status shortcut.
+        Some("verify-authorization" | "target-propose") => None,
         Some(
             op @ ("explain-why"
             | "trace"
@@ -378,6 +315,11 @@ pub(super) fn run_migrate(args: &ParsedArgs<'_>) -> Option<i32> {
     let sub = args.positionals().get(1).copied();
     match sub {
         Some("config") => {
+            // Fail-closed on --apply: applying a config migration requires proposal/plan
+            // digest validation, policy preservation, and atomic backup/restore.
+            if args.flag_bool("apply") {
+                return None;
+            }
             let config_path = root.join(".semctx/config.json");
             let raw = match fs::read_to_string(&config_path) {
                 Ok(raw) => raw,
@@ -387,35 +329,28 @@ pub(super) fn run_migrate(args: &ParsedArgs<'_>) -> Option<i32> {
                 Ok(v) => v,
                 Err(error) => return Some(emit_error("CONFIG_INVALID", error.to_string())),
             };
-            let apply = args.flag_bool("apply");
-            let migrated = if current["version"] == 1 {
-                json!({
-                    "version": 2,
-                    "selectionMode": "globs-v1",
-                    "include": current["include"],
-                    "exclude": current["exclude"],
-                    "languages": {
+            let mut migrated = current.clone();
+            if current["version"] == 1
+                && let Some(obj) = migrated.as_object_mut()
+            {
+                obj.insert("version".to_owned(), json!(2));
+                obj.entry("selectionMode".to_owned())
+                    .or_insert_with(|| json!("globs-v1"));
+                obj.entry("languages".to_owned()).or_insert_with(|| {
+                    json!({
                         "typescript": "on",
                         "javascript": "on",
                         "python": "on",
                         "rust": "on",
                         "sql": "on",
                         "markdown": "on"
-                    }
-                })
-            } else {
-                current.clone()
-            };
-            let changed = migrated != current;
-            if apply && changed {
-                let bytes = serde_json::to_vec_pretty(&migrated).unwrap_or_default();
-                if let Err(error) = write_atomic_regular(&config_path, &bytes) {
-                    return Some(emit_error("IO_ERROR", error.to_string()));
-                }
+                    })
+                });
             }
+            let changed = migrated != current;
             let report = json!({
                 "schemaVersion": 1,
-                "applied": apply && changed,
+                "applied": false,
                 "changed": changed,
                 "fromVersion": current["version"],
                 "toVersion": migrated["version"],
@@ -424,10 +359,7 @@ pub(super) fn run_migrate(args: &ParsedArgs<'_>) -> Option<i32> {
             if args.flag_bool("json") || args.flag_string("format") == Some("json") {
                 return Some(print_json(&report));
             }
-            println!(
-                "migrate config: changed={changed}, applied={}",
-                apply && changed
-            );
+            println!("migrate config: changed={changed}, applied=false");
             Some(0)
         }
         Some("anchors") => {

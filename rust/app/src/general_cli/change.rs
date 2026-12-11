@@ -166,6 +166,17 @@ fn run_open(args: &ParsedArgs<'_>) -> i32 {
     if let Err(error) = write_atomic_regular(&file_path, rendered.as_bytes()) {
         return emit_error("IO_ERROR", error.to_string());
     }
+    let pointer = root.join(".semctx/working/active-change.sem");
+    if let Ok(content) = fs::read_to_string(&pointer)
+        && content.lines().any(|line| {
+            line.trim()
+                .strip_prefix("change ")
+                .is_some_and(|rest| rest.trim() == id)
+        })
+        && let Err(error) = write_atomic_regular(&pointer, rendered.as_bytes())
+    {
+        return emit_error("IO_ERROR", error.to_string());
+    }
     if args.flag_bool("json") {
         return print_json(&json!({
             "opened": id,
@@ -188,13 +199,19 @@ fn run_update(args: &ParsedArgs<'_>) -> i32 {
         Err(error) => return emit_error("INVALID_TASK_INPUT", error),
     };
     let id = normalize_change_id(raw_id);
-    if let Some(status) = args.flag_string("status")
-        && !VALID_LIFECYCLES.contains(&status)
-    {
-        return emit_error(
-            "INVALID_TASK_INPUT",
-            format!("--status must be a change lifecycle, got \"{status}\""),
-        );
+    if let Some(status) = args.flag_string("status") {
+        if status == "verified" {
+            return emit_error(
+                "INVALID_TASK_INPUT",
+                "cannot set --status verified directly; use 'semctx change close' after composed verification",
+            );
+        }
+        if !VALID_LIFECYCLES.contains(&status) {
+            return emit_error(
+                "INVALID_TASK_INPUT",
+                format!("--status must be a change lifecycle, got \"{status}\""),
+            );
+        }
     }
     let observed = match ObservedModel::read(&root) {
         Ok(model) => model,
@@ -225,6 +242,31 @@ fn run_update(args: &ParsedArgs<'_>) -> i32 {
 
     let resolved_unknowns = csv_list(args, "resolve-unknown");
     if !resolved_unknowns.is_empty() {
+        for unk_id in &resolved_unknowns {
+            let proven = observed.model.nodes.get(unk_id).is_some_and(|node| {
+                node["kind"] == "unknown"
+                    && node["relations"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|relation| relation["kind"] == "proved_by")
+                        .filter_map(|relation| observed.model.nodes.get(relation["to"].as_str()?))
+                        .any(|ev| {
+                            ev["kind"] == "evidence"
+                                && ev["status"]
+                                    .as_str()
+                                    .is_some_and(|s| PROVEN_STATUSES.contains(&s))
+                        })
+            });
+            if !proven {
+                return emit_error(
+                    "INVALID_TASK_INPUT",
+                    format!(
+                        "cannot resolve unknown \"{unk_id}\" without a proved_by relation to proved evidence"
+                    ),
+                );
+            }
+        }
         unknowns.retain(|item| !resolved_unknowns.contains(item));
     }
 
@@ -254,6 +296,17 @@ fn run_update(args: &ParsedArgs<'_>) -> i32 {
     let file_path = change_file_path(&root, &id);
     let rendered = render_change_sem(&updated);
     if let Err(error) = write_atomic_regular(&file_path, rendered.as_bytes()) {
+        return emit_error("IO_ERROR", error.to_string());
+    }
+    let pointer = root.join(".semctx/working/active-change.sem");
+    if let Ok(content) = fs::read_to_string(&pointer)
+        && content.lines().any(|line| {
+            line.trim()
+                .strip_prefix("change ")
+                .is_some_and(|rest| rest.trim() == id)
+        })
+        && let Err(error) = write_atomic_regular(&pointer, rendered.as_bytes())
+    {
         return emit_error("IO_ERROR", error.to_string());
     }
     if args.flag_bool("json") {

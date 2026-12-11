@@ -156,12 +156,3 @@ pub(super) fn normalize_change_id(raw: &str) -> String {
         format!("change.{raw}")
     }
 }
-
-pub(super) fn now_iso() -> String {
-    const FMT: &[time::format_description::BorrowedFormatItem<'static>] = time::macros::format_description!(
-        "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
-    );
-    time::OffsetDateTime::now_utc()
-        .format(FMT)
-        .unwrap_or_else(|_| "1970-01-01T00:00:00.000Z".to_owned())
-}

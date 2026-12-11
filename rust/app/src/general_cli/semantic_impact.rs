@@ -1,19 +1,12 @@
-use super::{emit_error, ensure_real_dir, now_iso, print_json, resolve_root, write_atomic_regular};
-use crate::index_repository;
+use super::{emit_error, print_json, resolve_root};
 use crate::semantic_slice::{ObservedModel, Scope};
 use semctx_cli_args::ParsedArgs;
-use semctx_index_snapshot::{
-    decode_markdown_relation_facts, decode_repository_facts, decode_sql_facts,
-    read_checkpointed_index_health_snapshot,
-};
 use serde_json::{Value, json};
-use std::path::Path;
 
 pub(super) fn run_semantic(args: &ParsedArgs<'_>) -> Option<i32> {
     match args.positionals().get(1).copied() {
-        Some("init" | "format") => None,
+        Some("init" | "format" | "handoff") => None,
         Some("slice") => Some(run_semantic_slice(args)),
-        Some("handoff") => Some(run_semantic_handoff(args)),
         Some("inspect") => Some(run_semantic_inspect(args)),
         Some("check") => Some(run_semantic_check(args)),
         None => {
@@ -94,47 +87,6 @@ fn run_semantic_slice(args: &ParsedArgs<'_>) -> i32 {
     0
 }
 
-fn run_semantic_handoff(args: &ParsedArgs<'_>) -> i32 {
-    let root = match resolve_root(args) {
-        Ok(root) => root,
-        Err(error) => return emit_error("INVALID_TASK_INPUT", error),
-    };
-    let note = args.flag_string("note").unwrap_or("");
-    let observed = match ObservedModel::read(&root) {
-        Ok(model) => model,
-        Err(error) => return emit_error("SEMANTIC_MODEL_INVALID", format!("{error:?}")),
-    };
-    let active_change = observed
-        .model
-        .changes
-        .values()
-        .find(|c| c["lifecycle"] == "active")
-        .and_then(|c| c["id"].as_str())
-        .map(str::to_owned);
-    let handoff = json!({
-        "schemaVersion": 1,
-        "createdAt": now_iso(),
-        "note": note,
-        "activeChange": active_change,
-        "nodeCount": observed.model.nodes.len(),
-        "changeCount": observed.model.changes.len(),
-    });
-    let working = root.join(".semctx/working");
-    if let Err(error) = ensure_real_dir(&working) {
-        return emit_error("IO_ERROR", error.to_string());
-    }
-    let path = working.join("handoff.json");
-    let bytes = serde_json::to_vec_pretty(&handoff).unwrap_or_default();
-    if let Err(error) = write_atomic_regular(&path, &bytes) {
-        return emit_error("IO_ERROR", error.to_string());
-    }
-    if args.flag_bool("json") {
-        return print_json(&handoff);
-    }
-    println!("OK wrote semantic handoff -> .semctx/working/handoff.json");
-    0
-}
-
 fn run_semantic_inspect(args: &ParsedArgs<'_>) -> i32 {
     let Some(id) = args.positionals().get(2).copied() else {
         return emit_error("INVALID_TASK_INPUT", "usage: semctx semantic inspect <id>");
@@ -193,83 +145,8 @@ fn run_semantic_check(args: &ParsedArgs<'_>) -> i32 {
     }
 }
 
-pub(super) fn run_impact(args: &ParsedArgs<'_>) -> Option<i32> {
-    if args.positionals().get(1).copied() != Some("diff") {
-        return None;
-    }
-    if args.flag_bool("staged")
-        && (args.flag_string("base").is_some() || args.flag_string("output").is_some())
-    {
-        return None;
-    }
-    let root = match resolve_root(args) {
-        Ok(root) => root,
-        Err(error) => return Some(emit_error("INVALID_TASK_INPUT", error)),
-    };
-    let Ok(snapshot) = read_checkpointed_index_health_snapshot(&root) else {
-        return None;
-    };
-    if decode_sql_facts(snapshot.clone()).is_ok()
-        || decode_markdown_relation_facts(snapshot).is_ok()
-    {
-        return None;
-    }
-    let report = match index_repository::verify::verify_diff_for_command(
-        &root,
-        args.flag_string("base"),
-        args.flag_string("head"),
-        args.flag_bool("staged"),
-        args.flag_string("from-file"),
-        None,
-    ) {
-        Ok(report) => report,
-        Err(error) => return Some(emit_error("VERIFY_ERROR", error.to_string())),
-    };
-    let snapshot = read_checkpointed_index_health_snapshot(&root).ok();
-    let facts = snapshot.and_then(|s| decode_repository_facts(s).ok());
-    let total_nodes = facts
-        .as_ref()
-        .and_then(|f| f["graph"]["nodes"].as_array().map(Vec::len))
-        .unwrap_or(0);
-    let impact_payload = json!({
-        "schemaVersion": 1,
-        "base": report["base"],
-        "head": report["head"],
-        "mergeBase": report["mergeBase"],
-        "range": report["range"],
-        "verdict": report["verdict"],
-        "changedFiles": report["changedFiles"],
-        "changedSymbols": report["changedSymbols"],
-        "recommendedTests": report["recommendedTests"],
-        "findings": report["findings"],
-        "summary": report["summary"],
-        "indexedNodes": total_nodes,
-    });
-    if let Some(output_path) = args.flag_string("output") {
-        let target = if Path::new(output_path).is_absolute() {
-            std::path::PathBuf::from(output_path)
-        } else {
-            root.join(output_path)
-        };
-        let bytes = serde_json::to_vec_pretty(&impact_payload).unwrap_or_default();
-        if let Err(error) = write_atomic_regular(&target, &bytes) {
-            return Some(emit_error("IO_ERROR", error.to_string()));
-        }
-    }
-    if args.flag_bool("json") || args.flag_string("format") == Some("json") {
-        return Some(print_json(&impact_payload));
-    }
-    let changed_syms = impact_payload["changedSymbols"]
-        .as_array()
-        .map_or(0, Vec::len);
-    let rec_tests = impact_payload["recommendedTests"]
-        .as_array()
-        .map_or(0, Vec::len);
-    println!(
-        "Impact diff: verdict={}, changedSymbols={}, recommendedTests={}",
-        impact_payload["verdict"].as_str().unwrap_or("PASS"),
-        changed_syms,
-        rec_tests
-    );
-    Some(0)
+pub(super) fn run_impact(_args: &ParsedArgs<'_>) -> Option<i32> {
+    // Fail-closed: impact diff must emit a canonical ChangeImpactReportSchema,
+    // never a relabeled verify-diff report.
+    None
 }
