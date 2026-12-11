@@ -166,6 +166,9 @@ fn serve_messages<R>(
             send(&reply)?;
         }
         frame.clear();
+        if frame.capacity() > 64 * 1024 {
+            frame.shrink_to(64 * 1024);
+        }
     }
 }
 

@@ -126,7 +126,7 @@ pub(super) fn outcome_with_binding(
     {
         return None;
     }
-    let edit_id = edit["editId"].as_str().filter(|text| !text.is_empty())?;
+    let _edit_id = edit["editId"].as_str().filter(|text| !text.is_empty())?;
     if edit["path"] != binding["repositoryPath"]
         || edit["coordinateIds"] != json!([binding["coordinateId"]])
     {

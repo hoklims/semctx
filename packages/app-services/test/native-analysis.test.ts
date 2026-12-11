@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "bun:test";
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDefaultConfig, createGlobSelectionConfig } from "@semantic-context/core";
@@ -150,13 +150,16 @@ it("keeps excluded and failed discovery candidates without requiring their sourc
   expect(JSON.parse(result.stdout).discoveryLedger).toContainEqual(expect.objectContaining({ candidateIdentity: "typescript:unreadable.ts", analysisOutcome: "failed" }));
 });
 
-it("refuses Rust sources before launching their worker or navigation process", async () => {
+it("extracts Rust sources through the packaged Rust analyzer", async () => {
   const input = request();
   const root = input.config.repositoryRoot;
-  writeFileSync(join(root, "entry.rs"), "pub fn value() {}\n");
-  const config = { ...createGlobSelectionConfig(root), include: ["**/*"], exclude: [], languages: { rust: "on" as const } };
+  writeFileSync(join(root, "Cargo.toml"), '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2021"\n');
+  mkdirSync(join(root, "src"), { recursive: true });
+  writeFileSync(join(root, "src", "lib.rs"), "pub fn value() {}\n");
+  const config = { ...createGlobSelectionConfig(root), include: ["**/*.rs"], exclude: [], languages: { rust: "on" as const } };
   const result = await extract({ ...input, config, discovery: discoverRepository(config) });
-  expect(result.code).toBe(1);
-  expect(result.stdout).toBe("");
-  expect(JSON.parse(result.stderr).error.message).toBe("Rust sources require the native Rust analyzer");
+  expect(result.code).toBe(0);
+  expect(result.stderr).toBe("");
+  const parsed = JSON.parse(result.stdout) as { analysis: { graph: { nodes: { name: string; filePath?: string }[] } } };
+  expect(parsed.analysis.graph.nodes).toContainEqual(expect.objectContaining({ name: "value", filePath: "src/lib.rs" }));
 });

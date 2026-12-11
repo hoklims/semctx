@@ -2623,83 +2623,6 @@ pub(crate) fn index_health(status: &Value, plane: &Value) -> Result<Value, Failu
     index_health_projection(status, plane, HealthProducer::Standard)
 }
 
-#[cfg(any(
-    all(
-        feature = "legacy-typescript-index-preview",
-        any(target_os = "macos", target_os = "linux")
-    ),
-    all(
-        windows,
-        target_arch = "x86_64",
-        feature = "typescript-v8-windows-flat-test-read-preview"
-    )
-))]
-pub(crate) fn legacy_typescript_index_health(
-    status: &Value,
-    plane: &Value,
-) -> Result<Value, Failure> {
-    index_health_projection(status, plane, HealthProducer::LegacyTypescript)
-}
-
-#[cfg(all(
-    feature = "legacy-typescript-index-preview",
-    any(target_os = "macos", target_os = "linux")
-))]
-pub(crate) fn legacy_typescript_root_adr_index_health(
-    status: &Value,
-    plane: &Value,
-) -> Result<Value, Failure> {
-    index_health_projection(status, plane, HealthProducer::LegacyTypescriptRootAdr)
-}
-
-#[cfg(all(
-    feature = "legacy-typescript-index-preview",
-    any(target_os = "macos", target_os = "linux")
-))]
-pub(crate) fn legacy_typescript_single_migration_index_health(
-    status: &Value,
-    plane: &Value,
-    path: &str,
-) -> Result<Value, Failure> {
-    let ledger = plane["sidecar"]["discoveryLedger"]
-        .as_array()
-        .ok_or("missing TypeScript and SQL discovery ledger")?;
-    let mut migrations = ledger
-        .iter()
-        .filter(|entry| entry["scope"]["language"] == "sql");
-    let migration = migrations.next().ok_or("missing SQL health candidate")?;
-    if status["verdict"] != "FRESH"
-        || status["canRunHighRiskControl"] != true
-        || migrations.next().is_some()
-        || migration["scope"]["selectedPaths"] != json!([path])
-        || migration["candidateIdentity"] != format!("sql:{path}")
-        || migration["selectionDecision"] != "selected"
-    {
-        return Err("unsupported TypeScript and SQL health scope".into());
-    }
-    index_health_projection(
-        status,
-        plane,
-        HealthProducer::LegacyTypescriptSingleMigration,
-    )
-}
-
-#[cfg(all(unix, feature = "typescript-python-ordinary-first-record-preview"))]
-pub(crate) fn typescript_python_index_health(
-    status: &Value,
-    plane: &Value,
-) -> Result<Value, Failure> {
-    index_health_projection(status, plane, HealthProducer::RecordedTypeScriptPython)
-}
-
-#[cfg(all(unix, feature = "legacy-typescript-dirty-worktree-preview"))]
-pub(crate) fn dirty_legacy_typescript_index_health(
-    status: &Value,
-    plane: &Value,
-) -> Result<Value, Failure> {
-    index_health_projection(status, plane, HealthProducer::DirtyLegacyTypescript)
-}
-
 #[cfg(all(unix, feature = "rust-index-preview"))]
 pub(crate) fn rust_index_health(status: &Value, plane: &Value) -> Result<Value, Failure> {
     index_health_projection(status, plane, HealthProducer::Rust)
@@ -2738,32 +2661,6 @@ enum HealthProducer {
     Rust,
     #[cfg(all(unix, feature = "rust-ordinary-record-preview"))]
     RecordedRust,
-    #[cfg(any(
-        all(
-            feature = "legacy-typescript-index-preview",
-            any(target_os = "macos", target_os = "linux")
-        ),
-        all(
-            windows,
-            target_arch = "x86_64",
-            feature = "typescript-v8-windows-flat-test-read-preview"
-        )
-    ))]
-    LegacyTypescript,
-    #[cfg(all(
-        feature = "legacy-typescript-index-preview",
-        any(target_os = "macos", target_os = "linux")
-    ))]
-    LegacyTypescriptRootAdr,
-    #[cfg(all(
-        feature = "legacy-typescript-index-preview",
-        any(target_os = "macos", target_os = "linux")
-    ))]
-    LegacyTypescriptSingleMigration,
-    #[cfg(all(unix, feature = "typescript-python-ordinary-first-record-preview"))]
-    RecordedTypeScriptPython,
-    #[cfg(all(unix, feature = "legacy-typescript-dirty-worktree-preview"))]
-    DirtyLegacyTypescript,
 }
 
 fn index_health_projection(
@@ -2798,36 +2695,11 @@ fn index_health_projection(
             )
         ))]
         HealthProducer::PythonWorkspace => (false, false, true),
-        #[cfg(all(
-            feature = "legacy-typescript-index-preview",
-            any(target_os = "macos", target_os = "linux")
-        ))]
-        HealthProducer::LegacyTypescriptRootAdr
-        | HealthProducer::LegacyTypescriptSingleMigration => (true, false, false),
-        #[cfg(any(
-            all(
-                feature = "legacy-typescript-index-preview",
-                any(target_os = "macos", target_os = "linux")
-            ),
-            all(
-                windows,
-                target_arch = "x86_64",
-                feature = "typescript-v8-windows-flat-test-read-preview"
-            )
-        ))]
-        HealthProducer::LegacyTypescript => (true, false, false),
-        #[cfg(all(unix, feature = "typescript-python-ordinary-first-record-preview"))]
-        HealthProducer::RecordedTypeScriptPython => (true, false, false),
-        #[cfg(all(unix, feature = "legacy-typescript-dirty-worktree-preview"))]
-        HealthProducer::DirtyLegacyTypescript => (true, false, false),
     };
     #[cfg(all(unix, feature = "rust-ordinary-record-preview"))]
     let recorded_rust = producer == HealthProducer::RecordedRust;
     #[cfg(not(all(unix, feature = "rust-ordinary-record-preview")))]
     let recorded_rust = false;
-    #[cfg(all(unix, feature = "legacy-typescript-dirty-worktree-preview"))]
-    let dirty_typescript = producer == HealthProducer::DirtyLegacyTypescript;
-    #[cfg(not(all(unix, feature = "legacy-typescript-dirty-worktree-preview")))]
     let dirty_typescript = false;
     let control_runnable = status["canRunHighRiskControl"] == true;
     if legacy_typescript {
@@ -2885,10 +2757,6 @@ fn index_health_projection(
                                 ]))
                 }
                 Some("python") => {
-                    #[cfg(all(unix, feature = "typescript-python-ordinary-first-record-preview"))]
-                    if producer == HealthProducer::RecordedTypeScriptPython {
-                        return entry["analysisOutcome"] != "analyzed";
-                    }
                     #[cfg(any(
                         all(unix, feature = "sql-python-first-record-preview"),
                         all(
@@ -3147,9 +3015,6 @@ fn validate_legacy_typescript_health_kind(
     fresh: bool,
     _producer: HealthProducer,
 ) -> Result<(), Failure> {
-    #[cfg(all(unix, feature = "typescript-python-ordinary-first-record-preview"))]
-    let mixed = _producer == HealthProducer::RecordedTypeScriptPython;
-    #[cfg(not(all(unix, feature = "typescript-python-ordinary-first-record-preview")))]
     let mixed = false;
     let scope = &entry["scope"];
     let structural_python = mixed && scope["language"] == "python";
@@ -3169,18 +3034,6 @@ fn validate_legacy_typescript_health_kind(
     }
     let digest = digest_canonical(&schema)?;
     let structural_markdown = scope["language"] == "markdown";
-    #[cfg(all(
-        feature = "legacy-typescript-index-preview",
-        any(target_os = "macos", target_os = "linux")
-    ))]
-    let (root_adr, structural_sql) = (
-        _producer == HealthProducer::LegacyTypescriptRootAdr,
-        _producer == HealthProducer::LegacyTypescriptSingleMigration && scope["language"] == "sql",
-    );
-    #[cfg(not(all(
-        feature = "legacy-typescript-index-preview",
-        any(target_os = "macos", target_os = "linux")
-    )))]
     let (root_adr, structural_sql) = (false, false);
     let resolution_semantics = if structural_python {
         if !fresh

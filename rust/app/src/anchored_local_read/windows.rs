@@ -574,8 +574,7 @@ fn read_bounded_with_drive_query(
             feature = "windows-change-close-verification-proof",
             feature = "windows-mcp-target-propose-proof",
             feature = "windows-rust-ordinary-first-record-preview",
-            feature = "windows-sql-verify-output-preview",
-            feature = "legacy-typescript-windows-ordinary-first-record-preview"
+            feature = "windows-sql-verify-output-preview"
         )
     )
 ))]
@@ -596,8 +595,7 @@ pub(crate) struct HeldRegular {
             feature = "windows-change-close-verification-proof",
             feature = "windows-mcp-target-propose-proof",
             feature = "windows-rust-ordinary-first-record-preview",
-            feature = "windows-sql-verify-output-preview",
-            feature = "legacy-typescript-windows-ordinary-first-record-preview"
+            feature = "windows-sql-verify-output-preview"
         )
     )
 ))]

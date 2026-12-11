@@ -140,7 +140,22 @@ fn publish_first_mode(
         return Err(unsupported_at("config-schema", ()));
     }
     let preflight = || {
-        if read(&[], ".gitignore", POLICY.len() as u64).as_deref() != Some(POLICY)
+        let gitignore_ok = match read(&[], ".gitignore", 1024 * 1024) {
+            Some(bytes) => {
+                bytes == POLICY
+                    || std::str::from_utf8(&bytes).is_ok_and(|text| {
+                        text.lines().any(|line| {
+                            let trimmed = line.trim();
+                            trimmed == ".semctx/"
+                                || trimmed == ".semctx"
+                                || trimmed == ".semctx/semctx.db"
+                                || trimmed == ".semctx/working/"
+                        })
+                    })
+            }
+            None => false,
+        };
+        if !gitignore_ok
             || read(&[".semctx"], "config.json", 1024 * 1024).as_deref() != Some(&config)
         {
             return Err(unsupported_at("config-or-gitignore-policy", ()));

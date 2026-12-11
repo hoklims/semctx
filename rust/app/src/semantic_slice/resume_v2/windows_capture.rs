@@ -271,10 +271,10 @@ fn ensure_handoff_directory(root: &Path) -> Option<std::path::PathBuf> {
         match std::fs::symlink_metadata(&current) {
             Ok(metadata) if metadata.file_attributes() & 0x400 == 0 && metadata.is_dir() => {}
             Err(error) if index != 0 && error.kind() == io::ErrorKind::NotFound => {
-                if let Err(create) = std::fs::create_dir(&current) {
-                    if create.kind() != io::ErrorKind::AlreadyExists {
-                        return None;
-                    }
+                if let Err(create) = std::fs::create_dir(&current)
+                    && create.kind() != io::ErrorKind::AlreadyExists
+                {
+                    return None;
                 }
                 let metadata = std::fs::symlink_metadata(&current).ok()?;
                 if metadata.file_attributes() & 0x400 != 0 || !metadata.is_dir() {

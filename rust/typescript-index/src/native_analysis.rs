@@ -93,7 +93,7 @@ pub fn capture_native_analysis_inputs(
         .map_err(|error| format!("invalid input capture response: {error}"))?;
     let inputs = response.analysis_inputs;
     let expected_domain = if request["config"]["version"] == 2
-        && request["config"]["analysisProfile"] == "public-monorepo-static-v1"
+        && request["config"]["selectionMode"] == "qualified-static-v1"
     {
         "qualified-analysis-input-v1"
     } else {

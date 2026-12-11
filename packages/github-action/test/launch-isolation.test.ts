@@ -118,4 +118,24 @@ describe("action.yml runs native semctx and never runs Bun inside the analysed c
     expect(result.exitCode).toBe(0);
     expect(existsSync(checkout.marker)).toBe(false);
   }, 180_000);
+
+  it("native semctx index in a hostile checkout ignores bunfig.toml in semctx-typescript-indexer", async () => {
+    const { buildNativeProduct } = await import("../../../scripts/build-native-product");
+    const staged = mkdtempSync(join(tmpdir(), "semctx-launch-isolation-native-"));
+    try {
+      const built = await buildNativeProduct(REPO_ROOT, staged);
+      const checkout = hostileCheckout();
+      writeFileSync(join(checkout.root, "index.ts"), "export function ok(): number { return 1; }\n");
+      const git = (args: string[]) => Bun.spawnSync(["git", ...args], { cwd: checkout.root, stdout: "pipe", stderr: "pipe" });
+      expect(git(["init", "-q"]).exitCode).toBe(0);
+      expect(git(["add", "."]).exitCode).toBe(0);
+      expect(git(["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "init"]).exitCode).toBe(0);
+      expect(Bun.spawnSync([built.cliPath, "init"], { cwd: checkout.root, stdout: "pipe", stderr: "pipe" }).exitCode).toBe(0);
+      const indexed = Bun.spawnSync([built.cliPath, "index", "--json"], { cwd: checkout.root, stdout: "pipe", stderr: "pipe" });
+      expect(indexed.exitCode, indexed.stderr.toString()).toBe(0);
+      expect(existsSync(checkout.marker)).toBe(false);
+    } finally {
+      rmSync(staged, { recursive: true, force: true });
+    }
+  }, 300_000);
 });

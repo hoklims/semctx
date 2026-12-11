@@ -20,7 +20,7 @@ task?"* — it answers *"given this change, what did it put at risk, and is it p
 
 ## Install
 
-Requires [Node](https://nodejs.org) ≥ 22.12.0. The CLI ships platform native binaries without external JS bundle dependencies.
+Requires [Node](https://nodejs.org) ≥ 22.12.0. The npm launcher resolves or fetches the SHA-256-verified native binary bundle for your OS and architecture (Linux x64/arm64, macOS arm64, Windows x64) with no Bun installation required.
 
 ```bash
 npx semctx@latest install   # detected agent plugins + this Git repository

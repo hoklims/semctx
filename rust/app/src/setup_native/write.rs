@@ -651,11 +651,46 @@ fn smart_config_policy(canonical_root: &Path, polyglot: bool) -> Option<String> 
     Some(format!("{policy:#}\n"))
 }
 
+fn open_create_new_nofollow(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    options.open(path)
+}
+
+fn write_atomic_regular(parent: &Path, target: &Path, contents: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let mut temp = tempfile::Builder::new()
+        .prefix(".semctx-setup-")
+        .suffix(".tmp")
+        .tempfile_in(parent)?;
+    temp.write_all(contents)?;
+    temp.as_file().sync_all()?;
+    let meta = fs::symlink_metadata(target)?;
+    if meta.is_symlink() || !meta.is_file() {
+        return Err(io::Error::other("target must be a regular file"));
+    }
+    temp.persist(target).map_err(|error| error.error)?;
+    Ok(())
+}
+
 fn ensure_initialized_scaffold(
     root: &Path,
     templates: &[(String, String)],
 ) -> io::Result<(usize, &'static str)> {
     let workspace = root.join(".semctx");
+    match fs::symlink_metadata(&workspace) {
+        Ok(meta) if meta.is_symlink() || !meta.is_dir() => {
+            return Err(io::Error::other(".semctx must be a regular directory"));
+        }
+        Ok(_) => (),
+        Err(error) => return Err(error),
+    }
     for dir in ["context-packs", "working", "semantic"] {
         let target = workspace.join(dir);
         match fs::symlink_metadata(&target) {
@@ -688,10 +723,7 @@ fn ensure_initialized_scaffold(
             Ok(_) => (),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 use std::io::Write;
-                let mut file = fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&target)?;
+                let mut file = open_create_new_nofollow(&target)?;
                 file.write_all(contents.as_bytes())?;
                 created += 1;
             }
@@ -707,7 +739,7 @@ fn ensure_initialized_scaffold(
             let existing = read_regular(&gitignore_path, 1024 * 1024)?;
             let (next, changed) = gitignore::compute_gitignore(&existing);
             if changed {
-                fs::write(&gitignore_path, next)?;
+                write_atomic_regular(root, &gitignore_path, next.as_bytes())?;
                 "update"
             } else {
                 "present"
@@ -716,10 +748,7 @@ fn ensure_initialized_scaffold(
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             let (next, _) = gitignore::compute_gitignore("");
             use std::io::Write;
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&gitignore_path)?;
+            let mut file = open_create_new_nofollow(&gitignore_path)?;
             file.write_all(next.as_bytes())?;
             "create"
         }

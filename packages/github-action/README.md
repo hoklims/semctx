@@ -38,7 +38,7 @@ jobs:
           fail-on: block
 ```
 
-`hoklims/semctx` is the repository that hosts this action, pinned here at `v0.4.2`.
+`hoklims/semctx` is the repository that hosts this action, pinned here at `v0.4.5`. Tagged releases download the SHA-256-verified prebuilt native bundle for the runner OS/arch; untagged branch references fall back to building from source.
 
 ## Inputs
 

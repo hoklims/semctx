@@ -48,7 +48,6 @@ tempfile = "=3.27.0"
 
 [target.'cfg(windows)'.dependencies]
 semctx-rust-markdown-observe = { path = "../rust-extract/sealed-reader", optional = true, features = ["sealed-first-index"] }
-semctx-legacy-ts-observe = { path = "../legacy-typescript-preview", optional = true, features = ["windows-observation-witness"] }
 tempfile = "=3.27.0"
 windows-sys = { version = "=0.61.2", optional = true, features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_WindowsProgramming"] }
 
@@ -61,9 +60,6 @@ tempfile = "=3.27.0"
 
 [workspace]
 
-[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
-semctx-legacy-ts-observe = { path = "../legacy-typescript-preview", optional = true, features = ["embedded-legacy-typescript"] }
-
 [features]
 default = ["native-only"]
 rust-index-preview = ["dep:semctx-rust-markdown-observe"]
@@ -71,36 +67,10 @@ rust-ordinary-record-preview = ["rust-index-preview", "native-only"]
 windows-rust-ordinary-first-record-preview = ["rust-index-preview", "native-only"]
 windows-rust-ordinary-repeat-record-preview = ["windows-rust-ordinary-first-record-preview"]
 windows-rust-ordinary-status-preview = ["windows-rust-ordinary-first-record-preview"]
-legacy-typescript-index-preview = ["dep:semctx-legacy-ts-observe"]
-typescript-v8-overlay-shadow-witness = ["native-only", "legacy-typescript-index-preview", "semctx-legacy-ts-observe/v8-overlay-shadow-witness"]
-typescript-v8-dependency-free-record-preview = ["typescript-v8-overlay-shadow-witness"]
-typescript-v8-darwin-closed-claimless-record-preview = ["typescript-v8-overlay-shadow-witness", "semctx-legacy-ts-observe/macos-closed-v8-worker"]
-typescript-v8-linux-arm64-flat-test-ordinary-record-preview = ["typescript-v8-linux-arm64-flat-test-record-preview"]
-typescript-v8-linux-arm64-flat-test-read-preview = ["typescript-v8-linux-arm64-flat-test-record-preview"]
-typescript-v8-linux-arm64-flat-test-record-preview = ["typescript-v8-overlay-shadow-witness", "semctx-legacy-ts-observe/linux-arm64-flat-v8-test-witness", "dep:semctx-markdown-index"]
-typescript-v8-linux-x64-flat-test-ordinary-record-preview = ["typescript-v8-linux-x64-flat-test-record-preview"]
-typescript-v8-linux-x64-flat-test-read-preview = ["typescript-v8-linux-x64-flat-test-record-preview"]
-typescript-v8-linux-x64-flat-test-record-preview = ["typescript-v8-linux-x64-flat-record-preview", "semctx-legacy-ts-observe/linux-x64-flat-v8-test-record-preview", "dep:semctx-markdown-index"]
-typescript-v8-linux-x64-flat-record-preview = ["native-only", "legacy-typescript-index-preview", "semctx-legacy-ts-observe/linux-x64-flat-v8-record-preview"]
-typescript-v8-darwin-flat-test-ordinary-record-preview = ["typescript-v8-darwin-flat-test-record-preview"]
-typescript-v8-darwin-flat-test-record-preview = ["typescript-v8-darwin-flat-record-preview", "dep:semctx-markdown-index"]
-typescript-v8-darwin-flat-test-repeat-preview = ["typescript-v8-darwin-flat-test-record-preview"]
-typescript-v8-darwin-flat-record-preview = ["typescript-v8-darwin-closed-claimless-record-preview"]
-typescript-v8-darwin-closed-ordinary-record-preview = ["typescript-v8-darwin-closed-claimless-record-preview"]
-legacy-typescript-ordinary-record-preview = ["native-only", "legacy-typescript-index-preview"]
-typescript-python-ordinary-first-record-preview = ["legacy-typescript-ordinary-record-preview", "semctx-legacy-ts-observe/typescript-python-observation-witness", "semctx-python-extract/mixed-source-proof-witness"]
-legacy-typescript-dirty-worktree-preview = ["native-only", "legacy-typescript-index-preview", "semctx-legacy-ts-observe/dirty-worktree-witness"]
 sql-v2-ordinary-record-preview = ["native-only", "semctx-sql-index/extended-clean-v2-discovery"]
 sql-v2-windows-first-record-proof = ["native-only"]
 sql-v2-windows-ordinary-first-record-preview = ["sql-v2-windows-first-record-proof"]
 sql-v2-windows-ordinary-repeat-record-preview = ["sql-v2-windows-ordinary-first-record-preview"]
-legacy-typescript-windows-first-preview = ["dep:semctx-legacy-ts-observe"]
-legacy-typescript-windows-status-preview = ["dep:semctx-legacy-ts-observe"]
-legacy-typescript-windows-verify-preview = ["legacy-typescript-windows-status-preview"]
-legacy-typescript-windows-ordinary-first-record-preview = ["native-only", "legacy-typescript-windows-first-preview", "legacy-typescript-windows-verify-preview"]
-typescript-v8-windows-direct-record-preview = ["legacy-typescript-windows-ordinary-first-record-preview", "semctx-legacy-ts-observe/windows-v8-publication-preview"]
-typescript-v8-windows-flat-test-record-preview = ["typescript-v8-windows-direct-record-preview", "dep:semctx-markdown-index"]
-typescript-v8-windows-flat-test-read-preview = ["typescript-v8-windows-flat-test-record-preview"]
 native-only = ["semctx-index-write/anchored-first", "dep:windows-sys", "dep:semctx-observed-diff"]
 claude-first-install-proof = ["native-only"]
 codex-first-install-proof = ["native-only", "dep:toml"]

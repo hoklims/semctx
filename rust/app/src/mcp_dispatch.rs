@@ -1172,28 +1172,6 @@ fn call(
     if provided_diff.is_some() && !cfg!(all(feature = "native-only", any(unix, windows))) {
         return error_result("UNSUPPORTED", "Operation is unsupported");
     }
-    let typescript_flat_preflight = cfg!(any(
-        all(
-            target_os = "macos",
-            target_arch = "aarch64",
-            feature = "typescript-v8-darwin-flat-test-record-preview"
-        ),
-        all(
-            target_os = "linux",
-            target_arch = "aarch64",
-            feature = "typescript-v8-linux-arm64-flat-test-read-preview"
-        ),
-        all(
-            target_os = "linux",
-            target_arch = "x86_64",
-            feature = "typescript-v8-linux-x64-flat-test-read-preview"
-        ),
-        all(
-            windows,
-            target_arch = "x86_64",
-            feature = "typescript-v8-windows-flat-test-read-preview"
-        )
-    ));
     let (operation, request) = if tool == Tool::IndexHealth {
         let request: serde_json::Map<String, Value> = ["section", "cursor", "limit"]
             .into_iter()
@@ -1203,19 +1181,12 @@ fn call(
                     .map(|value| (key.to_owned(), value.clone()))
             })
             .collect();
-        let operation = if typescript_flat_preflight {
-            "preview_index_health_typescript"
-        } else {
-            "preview_index_health"
-        };
-        (operation, Value::Object(request))
+        ("preview_index_health", Value::Object(request))
     } else if tool == Tool::VerifyChange {
         let request = provided_diff.map_or_else(|| json!({}), |diff| json!({"gitDiff":diff}));
         ("preview_verify_change", request)
     } else if tool == Tool::CliCompatibility {
         ("preview_cli_compatibility", json!({}))
-    } else if tool == Tool::ControlStatus && typescript_flat_preflight {
-        ("preview_control_status_typescript", json!({}))
     } else {
         ("preview_control_status", json!({}))
     };
@@ -1334,21 +1305,6 @@ fn bounded_report(
     command
         .args(["--semctx-mcp-native-worker", operation])
         .arg(root);
-    #[cfg(all(
-        target_os = "macos",
-        target_arch = "aarch64",
-        feature = "typescript-v8-darwin-flat-test-record-preview"
-    ))]
-    let worker_temp = if matches!(
-        operation,
-        "preview_control_status_typescript" | "preview_index_health_typescript"
-    ) {
-        let temp = tempfile::tempdir()?;
-        command.env("TMPDIR", temp.path().canonicalize()?);
-        Some(temp)
-    } else {
-        None
-    };
     let payload = request.to_string();
     let timeout = Duration::from_millis(budget);
     let stream_request = reconcile
@@ -1374,15 +1330,6 @@ fn bounded_report(
             cap,
             || cancellation.is_cancelled(),
         )
-    };
-    #[cfg(all(
-        target_os = "macos",
-        target_arch = "aarch64",
-        feature = "typescript-v8-darwin-flat-test-record-preview"
-    ))]
-    let output = {
-        let cleanup = worker_temp.map_or(Ok(()), tempfile::TempDir::close);
-        output.and_then(|output| cleanup.map(|()| output))
     };
     if let (Some(started), Err(error)) = (diagnostic, &output) {
         eprintln!(

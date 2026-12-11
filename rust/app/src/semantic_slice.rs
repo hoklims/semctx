@@ -154,6 +154,7 @@ pub(crate) fn mcp_slice(root: &Path, arguments: &Value) -> Option<Value> {
         .then(|| json!({"slice": slice, "capsule": capsule}))
 }
 
+#[derive(Debug)]
 pub(crate) enum ModelError {
     Unsupported,
     InvalidActive,

@@ -1440,17 +1440,22 @@ mod platform {
         Ok(())
     }
 
-    pub(super) fn replace(_: &Path, target: &Path, contents: &[u8]) -> Result<(), OutputError> {
+    pub(super) fn replace(root: &Path, target: &Path, contents: &[u8]) -> Result<(), OutputError> {
         if !ordinary(target) {
             return Err(unsupported_path());
         }
         let parent = target.parent().ok_or_else(unsupported_path)?;
-        let ancestors: Vec<_> = parent.ancestors().collect();
-        let _anchors = ancestors
-            .into_iter()
-            .rev()
-            .map(open_directory)
-            .collect::<Result<Vec<_>, _>>()?;
+        let _anchors = if let Ok(inside) = parent.strip_prefix(root) {
+            let mut checked = Vec::new();
+            let mut current = root.to_path_buf();
+            for entry in inside {
+                current.push(entry);
+                checked.push(open_directory(&current)?);
+            }
+            checked
+        } else {
+            vec![open_directory(parent)?]
+        };
         no_link(target)?;
         let mut temporary = tempfile::Builder::new()
             .prefix(".semctx-report-")

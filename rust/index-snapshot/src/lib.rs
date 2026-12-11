@@ -281,7 +281,10 @@ pub fn read_held_immutable_index<T>(
 }
 
 fn open_immutable_index(root: &Path) -> Result<Connection, ReadinessError> {
-    open_immutable_index_path(&checkpointed_database_path(root)?, OpenFlags::empty())
+    open_immutable_index_path(
+        &checkpointed_database_path(root)?,
+        OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
 }
 
 fn open_immutable_index_path(path: &Path, flags: OpenFlags) -> Result<Connection, ReadinessError> {

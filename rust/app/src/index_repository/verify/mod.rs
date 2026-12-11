@@ -155,6 +155,73 @@ pub(crate) fn run(raw_args: &[OsString]) -> Option<i32> {
     })
 }
 
+pub(crate) fn run_pre_commit_record(root: &Path, reason: &str) -> Result<i32, Failure> {
+    let canonical_root = canonical_repository_path(root)?;
+    let ctx = record::capture_before(&canonical_root)?;
+    let outcome = execute_verify(&canonical_root, source::SourceSpec::WorkingTree, true)?;
+    let verdict = outcome.report["verdict"].as_str().unwrap_or("BLOCK");
+    let recorded_path = record::publish_baseline(
+        &canonical_root,
+        &ctx,
+        &outcome.head_sha,
+        &outcome.diff_bytes,
+        verdict,
+        &outcome.seal,
+    )?;
+    println!(
+        "\npre-commit: {reason} — recorded a new verification of the tree about to be committed"
+    );
+    if let Some((stdout, stderr)) = render_text_source(
+        &outcome.report,
+        outcome.impacted_nodes,
+        index_read::color_enabled(),
+        &outcome.source_label,
+    ) {
+        println!("{stdout}");
+        if let Some(stderr) = stderr {
+            eprintln!("{stderr}");
+        }
+    }
+    println!("recorded verification state -> {recorded_path}");
+    Ok(verification_exit(verdict, "block"))
+}
+
+pub(crate) fn verify_diff_for_command(
+    root: &Path,
+    base: Option<&str>,
+    head: Option<&str>,
+    staged: bool,
+    from_file: Option<&str>,
+    provided_diff: Option<&str>,
+) -> Result<Value, Failure> {
+    let spec = if let Some(diff) = provided_diff {
+        source::SourceSpec::Provided {
+            diff: diff.to_owned(),
+        }
+    } else if let Some(file) = from_file {
+        source::SourceSpec::FromFile {
+            path: PathBuf::from(file),
+            head: head.map(str::to_owned),
+        }
+    } else if staged {
+        source::SourceSpec::Staged
+    } else if let Some(base) = base {
+        source::SourceSpec::Range {
+            base: base.to_owned(),
+            head: head.unwrap_or("HEAD").to_owned(),
+        }
+    } else if let Some(head) = head {
+        source::SourceSpec::Range {
+            base: format!("{head}~1"),
+            head: head.to_owned(),
+        }
+    } else {
+        source::SourceSpec::WorkingTree
+    };
+    let outcome = execute_verify(root, spec, true)?;
+    Ok(outcome.report)
+}
+
 pub(crate) fn mcp_report(root: &Path, request: &Value) -> Value {
     let spec = match request["gitDiff"].as_str() {
         Some(diff) => source::SourceSpec::Provided {

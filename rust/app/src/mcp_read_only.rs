@@ -137,40 +137,6 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
                     let observed = crate::index_rust_first::observe_ordinary_recorded_reads(root)?;
                     crate::index_read::status_report(observed.seal).ok()
                 });
-                #[cfg(any(
-                    all(
-                        target_os = "macos",
-                        target_arch = "aarch64",
-                        feature = "typescript-v8-darwin-flat-test-record-preview"
-                    ),
-                    all(
-                        target_os = "linux",
-                        target_arch = "aarch64",
-                        feature = "typescript-v8-linux-arm64-flat-test-read-preview"
-                    ),
-                    all(
-                        target_os = "linux",
-                        target_arch = "x86_64",
-                        feature = "typescript-v8-linux-x64-flat-test-read-preview"
-                    )
-                ))]
-                let status = status.or_else(|| {
-                    if operation != "preview_control_status_typescript" {
-                        return None;
-                    }
-                    crate::index_typescript_status::flat_test::mcp_status(root)
-                });
-                #[cfg(all(
-                    windows,
-                    target_arch = "x86_64",
-                    feature = "typescript-v8-windows-flat-test-read-preview"
-                ))]
-                let status = status.or_else(|| {
-                    if operation != "preview_control_status_typescript" {
-                        return None;
-                    }
-                    crate::index_typescript_status::windows_flat::mcp_status(root)
-                });
                 #[cfg(all(feature = "native-only", any(unix, windows)))]
                 let status = status.or_else(|| Some(crate::index_repository::mcp_status(root)));
                 status
@@ -203,40 +169,6 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
                     let observed = crate::index_rust_first::observe_ordinary_recorded_reads(root)?;
                     let status = crate::index_read::status_report(observed.seal).ok()?;
                     crate::index_read::ordinary_rust_index_health(&status, &observed.plane).ok()
-                });
-                #[cfg(any(
-                    all(
-                        target_os = "macos",
-                        target_arch = "aarch64",
-                        feature = "typescript-v8-darwin-flat-test-record-preview"
-                    ),
-                    all(
-                        target_os = "linux",
-                        target_arch = "aarch64",
-                        feature = "typescript-v8-linux-arm64-flat-test-read-preview"
-                    ),
-                    all(
-                        target_os = "linux",
-                        target_arch = "x86_64",
-                        feature = "typescript-v8-linux-x64-flat-test-read-preview"
-                    )
-                ))]
-                let health = health.or_else(|| {
-                    if operation != "preview_index_health_typescript" {
-                        return None;
-                    }
-                    crate::index_typescript_status::flat_test::mcp_index_health(root)
-                });
-                #[cfg(all(
-                    windows,
-                    target_arch = "x86_64",
-                    feature = "typescript-v8-windows-flat-test-read-preview"
-                ))]
-                let health = health.or_else(|| {
-                    if operation != "preview_index_health_typescript" {
-                        return None;
-                    }
-                    crate::index_typescript_status::windows_flat::mcp_index_health(root)
                 });
                 match health {
                     Some(health) => {

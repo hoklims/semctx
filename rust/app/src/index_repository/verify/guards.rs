@@ -1,5 +1,5 @@
 use super::super::{EXTRACTOR_TIMEOUT, Failure, coded, extractor};
-use semctx_git_observation::{command_output_with_raw_request, git_object_output};
+use semctx_git_observation::{git_object_output, git_object_output_with_stdin};
 use semctx_index_publication::canonical_repository_path;
 use semctx_observed_diff::{DiffStatus, ParsedDiffChanges};
 use semctx_typescript_index::{capture_native_analysis_inputs, extract_native_analysis};
@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Component, Path};
 
 const TREE_CAPTURE_LIMIT: usize = 64 * 1024 * 1024;
 const BLOB_SIZE_LIMIT: usize = 16 * 1024 * 1024;
@@ -76,21 +76,60 @@ fn materialize_commit_tree(repo: &Path, commit: &str, dest: &Path) -> Result<(),
     if entries.is_empty() {
         return Ok(());
     }
-    let mut command = std::process::Command::new("git");
-    command
-        .current_dir(repo)
-        .args(["--no-optional-locks", "cat-file", "--batch"]);
-    let objects = command_output_with_raw_request(
-        &mut command,
+    let objects = git_object_output_with_stdin(
+        repo,
+        &["cat-file", "--batch"],
+        batch_input,
         std::time::Duration::from_secs(30),
         TREE_CAPTURE_LIMIT,
-        batch_input,
     )
     .map_err(|error| coded("GIT_ERROR", error))?;
     if !objects.status.success() {
         return Err(coded("GIT_ERROR", "failed to read base commit blobs"));
     }
     write_batch_blobs(dest, &entries, &objects.stdout)
+}
+
+fn is_windows_reserved_name(segment: &str) -> bool {
+    let stem = segment.split('.').next().unwrap_or(segment);
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+fn is_safe_tree_segment(part: &str) -> bool {
+    if matches!(part, "" | "." | ".." | ".git")
+        || part.contains(['\\', ':', '\0', '\u{feff}'])
+        || part.chars().any(|ch| ch.is_control())
+        || part.ends_with(['.', ' '])
+        || is_windows_reserved_name(part)
+    {
+        return false;
+    }
+    let mut components = Path::new(part).components();
+    matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
 }
 
 fn parse_tree_record(record: &[u8]) -> Result<Option<(String, String)>, Failure> {
@@ -109,16 +148,16 @@ fn parse_tree_record(record: &[u8]) -> Result<Option<(String, String)>, Failure>
     }
     let path = std::str::from_utf8(&record[tab + 1..])
         .map_err(|_| coded("GIT_ERROR", "non-UTF8 repository path in base tree"))?;
-    if path
-        .split('/')
-        .any(|part| matches!(part, "" | "." | ".." | ".git"))
-    {
+    if path.split('/').any(|part| !is_safe_tree_segment(part)) {
         return Err(coded("GIT_ERROR", format!("unsafe base path: {path}")));
     }
     Ok(Some((oid.to_owned(), path.to_owned())))
 }
 
 fn write_batch_blobs(dest: &Path, paths: &[String], stream: &[u8]) -> Result<(), Failure> {
+    let canonical_dest = dest
+        .canonicalize()
+        .map_err(|error| coded("GIT_ERROR", error))?;
     let mut cursor = stream;
     for path in paths {
         let newline = cursor
@@ -143,12 +182,24 @@ fn write_batch_blobs(dest: &Path, paths: &[String], stream: &[u8]) -> Result<(),
         }
         let content = &cursor[..size];
         cursor = &cursor[size + 1..];
-        let mut out_path = dest.to_path_buf();
+        let mut out_path = canonical_dest.clone();
         for segment in path.split('/') {
+            if !is_safe_tree_segment(segment) {
+                return Err(coded("GIT_ERROR", format!("unsafe base path: {path}")));
+            }
             out_path.push(segment);
         }
         if let Some(parent) = out_path.parent() {
             fs::create_dir_all(parent).map_err(|error| coded("GIT_ERROR", error))?;
+            let canonical_parent = parent
+                .canonicalize()
+                .map_err(|error| coded("GIT_ERROR", error))?;
+            if !canonical_parent.starts_with(&canonical_dest) {
+                return Err(coded(
+                    "GIT_ERROR",
+                    format!("base path escapes staging directory: {path}"),
+                ));
+            }
         }
         fs::write(&out_path, content).map_err(|error| coded("GIT_ERROR", error))?;
     }
@@ -242,4 +293,39 @@ fn symbol_key(rule: &str, node: &Value) -> (String, String, String, String) {
         node["kind"].as_str().unwrap_or("").to_owned(),
         node["name"].as_str().unwrap_or("").to_owned(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_tree_record_rejects_windows_traversal_and_reserved_names() {
+        let cases = [
+            b"100644 blob aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\t..\\..\\escape.txt".as_slice(),
+            b"100644 blob aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\tC:\\Users\\evil.txt".as_slice(),
+            b"100644 blob aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\tsrc/foo\\bar.ts".as_slice(),
+            b"100644 blob aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\tsrc/foo:bar.ts".as_slice(),
+            b"100644 blob aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\tsrc/CON.ts".as_slice(),
+            b"100644 blob aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\tsrc/trailing.".as_slice(),
+            b"100644 blob aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\tsrc/../escape.ts".as_slice(),
+            b"100644 blob aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\t.git/config".as_slice(),
+        ];
+        for record in cases {
+            assert!(
+                parse_tree_record(record).is_err(),
+                "expected rejection for {:?}",
+                String::from_utf8_lossy(record)
+            );
+        }
+        let valid = b"100644 blob aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\tsrc/app/service.ts";
+        let parsed = parse_tree_record(valid).expect("valid tree record");
+        assert_eq!(
+            parsed,
+            Some((
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+                "src/app/service.ts".to_owned(),
+            ))
+        );
+    }
 }

@@ -22,8 +22,8 @@ use crate::semantic_slice::indexing::IndexingSemantics;
 mod attestations;
 pub(crate) mod health;
 mod record;
-mod status;
-mod verify;
+pub(crate) mod status;
+pub(crate) mod verify;
 
 pub(crate) use health::{mcp_report as mcp_health, run as run_health};
 pub(crate) use status::mcp_report as mcp_status;
@@ -166,13 +166,22 @@ pub(crate) fn has_extractor() -> bool {
 
 fn extractor() -> Result<Command, Failure> {
     let executable = std::env::current_exe()?;
+    let executable = std::fs::canonicalize(&executable).unwrap_or(executable);
     let directory = executable
         .parent()
         .ok_or("cannot locate the TypeScript indexer")?;
-    Ok(Command::new(directory.join(format!(
+    let mut command = Command::new(directory.join(format!(
         "semctx-typescript-indexer{}",
         std::env::consts::EXE_SUFFIX
-    ))))
+    )));
+    command.current_dir(directory);
+    for (name, _) in std::env::vars_os() {
+        let upper = name.to_string_lossy().to_ascii_uppercase();
+        if upper == "NODE_OPTIONS" || upper == "BUN_CONFIG_FILE" || upper.starts_with("BUN_") {
+            command.env_remove(name);
+        }
+    }
+    Ok(command)
 }
 
 fn fallback_language(rel_path: &str) -> &'static str {

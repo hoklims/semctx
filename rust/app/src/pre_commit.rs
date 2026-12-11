@@ -1,11 +1,11 @@
-use crate::{index_record::Baseline, verify_clean};
+use crate::{index_record::Baseline, index_repository, verify_clean};
 use semctx_git_observation::git_output;
 use semctx_verification_state_native::{capture_pre_commit_git_state, capture_staged_git_state};
 use serde_json::Value;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, IsTerminal};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let tokens = args
@@ -28,10 +28,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     if !uses_default_index(root) {
         return refusal("cannot establish the effective Git index");
     }
-    if root.components().any(|part| part == Component::ParentDir) {
-        return None;
-    }
-    let root = root.canonicalize().ok()?;
+    let root = semctx_index_publication::canonical_repository_path(root).ok()?;
     match ordinary_index_entries(&root) {
         Some(true) => (),
         Some(false) => {
@@ -56,53 +53,83 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         );
     };
     if before["indexStateHash"] != before["repositoryStateHash"] {
-        return None;
+        return refusal(
+            "[PARTIAL_INDEX] the index does not materialize the working tree, so the commit would record content the proof does not cover; stage the complete state (or drop the unstaged edits) and retry",
+        );
     }
-    let baseline = Baseline::capture(&root)?;
+    let baseline = Baseline::capture_replaceable(&root).or_else(|| Baseline::capture(&root));
     let reason = match &baseline {
-        Baseline::Absent => "NO_PROOF",
-        Baseline::Existing(prior) => {
-            let state: Value = serde_json::from_slice(prior.bytes()).ok()?;
-            if before["contentStateHash"] != state["contentStateHash"]
-                || before["repositoryStateHash"] != state["repositoryStateHash"]
-            {
-                return None;
-            }
-            let verdict = state["verdict"].as_str()?;
-            match verdict {
-                "PASS" | "WARN" => {
-                    let color = if verdict == "PASS" { 32 } else { 33 };
-                    if capture_staged_git_state(&root).ok()? != before
-                        || !baseline.still_matches(&root)
-                        || ordinary_index_entries(&root) != Some(true)
-                    {
-                        return None;
+        None => "PROOF_UNREADABLE",
+        Some(Baseline::Absent) => "NO_PROOF",
+        Some(Baseline::Existing(prior)) => match serde_json::from_slice::<Value>(prior.bytes()) {
+            Err(_) => "PROOF_UNREADABLE",
+            Ok(state) => {
+                let content_hash = state["contentStateHash"].as_str();
+                let repo_hash = state["repositoryStateHash"].as_str();
+                let verdict = state["verdict"].as_str();
+                let recorded_at = state["recordedAt"].as_str();
+                if content_hash.is_none()
+                    || repo_hash.is_none()
+                    || verdict.is_none()
+                    || recorded_at.is_none()
+                {
+                    "PROOF_UNREADABLE"
+                } else if before["contentStateHash"] != state["contentStateHash"]
+                    || before["repositoryStateHash"] != state["repositoryStateHash"]
+                {
+                    "PROOF_STALE"
+                } else {
+                    match verdict.unwrap_or("") {
+                        "PASS" | "WARN" => {
+                            let verdict = verdict.unwrap_or("PASS");
+                            let color = if verdict == "PASS" { 32 } else { 33 };
+                            if capture_staged_git_state(&root).ok()? != before
+                                || baseline
+                                    .as_ref()
+                                    .is_none_or(|base| !base.still_matches(&root))
+                                || ordinary_index_entries(&root) != Some(true)
+                            {
+                                return refusal(
+                                    "working tree or verification state changed during pre-commit check",
+                                );
+                            }
+                            let recorded_at = recorded_at.unwrap_or("");
+                            println!(
+                                "{} pre-commit: recorded verification is current ({}, recorded {recorded_at}); no analysis run",
+                                paint("OK", 32),
+                                paint(verdict, color)
+                            );
+                            return Some(0);
+                        }
+                        "BLOCK" => "PROOF_BLOCK",
+                        _ => "PROOF_UNREADABLE",
                     }
-                    let recorded_at = state["recordedAt"].as_str()?;
-                    println!(
-                        "{} pre-commit: recorded verification is current ({}, recorded {recorded_at}); no analysis run",
-                        paint("OK", 32),
-                        paint(verdict, color)
-                    );
-                    return Some(0);
                 }
-                "BLOCK" => "PROOF_BLOCK",
-                _ => return None,
             }
-        }
+        },
     };
-    if before["headTreeHash"] != before["indexStateHash"] {
-        return None;
-    }
-    let prepared =
-        verify_clean::prepare_pre_commit_record(&root, &displayed_root, &before, reason)?;
-    if capture_staged_git_state(&root).ok()? != before
-        || !baseline.still_matches(&root)
-        || ordinary_index_entries(&root) != Some(true)
+    // Preserve exact clean-tree SQL witness path when applicable.
+    if before["headTreeHash"] == before["indexStateHash"]
+        && let Some(ref baseline) = baseline
+        && let Some(prepared) =
+            verify_clean::prepare_pre_commit_record(&root, &displayed_root, &before, reason)
+        && capture_staged_git_state(&root).ok()? == before
+        && baseline.still_matches(&root)
+        && ordinary_index_entries(&root) == Some(true)
+        && let Some(published) = prepared.publish(&root, baseline)
     {
+        return Some(published.write());
+    }
+    if !index_repository::has_extractor() {
         return None;
     }
-    Some(prepared.publish(&root, &baseline)?.write())
+    match index_repository::verify::run_pre_commit_record(&root, reason) {
+        Ok(code) => Some(code),
+        Err(error) => {
+            eprintln!("{} pre-commit: {error}", paint("ERROR", 31));
+            Some(1)
+        }
+    }
 }
 
 fn refusal(message: &str) -> Option<i32> {
@@ -122,6 +149,8 @@ fn uses_default_index(root: &Path) -> bool {
     if std::env::vars_os().any(|(name, _)| {
         let name = name.to_string_lossy().to_ascii_uppercase();
         (name == "GIT" || name.starts_with("GIT_"))
+            && !name.starts_with("GIT_CONFIG_KEY_")
+            && !name.starts_with("GIT_CONFIG_VALUE_")
             && !matches!(
                 name.as_str(),
                 "GIT_INDEX_FILE"
@@ -131,10 +160,20 @@ fn uses_default_index(root: &Path) -> bool {
                     | "GIT_COMMITTER_DATE"
                     | "GIT_COMMITTER_EMAIL"
                     | "GIT_COMMITTER_NAME"
+                    | "GIT_COMMON_DIR"
+                    | "GIT_CONFIG_COUNT"
+                    | "GIT_CONFIG_PARAMETERS"
+                    | "GIT_DIR"
                     | "GIT_EDITOR"
                     | "GIT_EXEC_PATH"
+                    | "GIT_OBJECT_DIRECTORY"
+                    | "GIT_OPTIONAL_LOCKS"
                     | "GIT_PAGER"
                     | "GIT_PREFIX"
+                    | "GIT_SSH_COMMAND"
+                    | "GIT_TERMINAL_PROMPT"
+                    | "GIT_WORK_TREE"
+                    | "GIT_ALTERNATE_OBJECT_DIRECTORIES"
             )
     }) {
         return false;

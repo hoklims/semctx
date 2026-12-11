@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createGlobSelectionConfig } from "@semantic-context/core";
@@ -18,11 +18,9 @@ function run(root: string, args: string[], expectedExitCode = 0): string {
   return new TextDecoder().decode(result.stdout);
 }
 
-test("packaged native CLI and plugin continue refusing .rs through the TypeScript indexer", () => {
-  run(repository, [process.execPath, "scripts/build-cli-package.ts"]);
-
-  const root = mkdtempSync(join(tmpdir(), "semctx-native-rust-refusal-"));
-  const pluginCopy = mkdtempSync(join(tmpdir(), "semctx-native-plugin-rust-refusal-"));
+function expectPackagedRustIndex(entrypoint: string): void {
+  const root = mkdtempSync(join(tmpdir(), "semctx-rust-package-"));
+  const node = Bun.which("node") ?? "node";
   try {
     cpSync(SAMPLE_RUST_REPO, root, { recursive: true });
     writeFileSync(join(root, ".gitignore"), ".semctx/\ntarget/\n");
@@ -30,32 +28,42 @@ test("packaged native CLI and plugin continue refusing .rs through the TypeScrip
     run(root, ["git", "add", "."]);
     run(root, ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"]);
     initWorkspace(root, { ...createGlobSelectionConfig(root), include: ["**/*.rs"], languages: { rust: "on" } });
-
-    const node = Bun.which("node") ?? "node";
-    for (const entrypoint of [
-      join(repository, "apps/cli/dist/index.js"),
-      join(repository, "plugins/claude-code/dist/semctx.js"),
-    ]) {
-      const refused = Bun.spawnSync([node, entrypoint, "index", "--json"], {
-        cwd: root,
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      expect(refused.exitCode).toBe(1);
-      expect(new TextDecoder().decode(refused.stderr)).toContain("Rust sources require the native Rust analyzer");
-    }
-
-    cpSync(join(repository, "apps/cli/dist"), join(pluginCopy, "dist"), { recursive: true });
-    const exe = process.platform === "win32" ? ".exe" : "";
-    rmSync(join(pluginCopy, "dist", "bin", `semctx${exe}`));
-    const missingCli = Bun.spawnSync([node, join(pluginCopy, "dist", "index.js"), "--version"], {
-      cwd: root,
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    expect(missingCli.exitCode).not.toBe(0);
+    const command = [node, entrypoint];
+    const index = JSON.parse(run(root, [...command, "index", "--json"]));
+    expect(index.indexed).toBe(true);
+    expect(index.nodeKinds["function"] > 0).toBe(true);
+    const health = JSON.parse(run(root, [...command, "index-health", "--json"], 2));
+    expect(health).toMatchObject({ binding: { status: "valid" }, freshness: { verdict: "FRESH" }, coverage: { status: "partial" } });
+    const rust = health.candidates.filter((candidate: { language: string }) => candidate.language === "rust");
+    expect(rust.length).toBeGreaterThan(0);
+    expect(rust.every((candidate: { analysisOutcome: string }) => candidate.analysisOutcome === "analyzed")).toBe(true);
+    const inspection = JSON.parse(run(root, [...command, "inspect", "symbol", "confirm", "--json"]));
+    expect(inspection.matchedNodes).toContainEqual(expect.objectContaining({ name: "confirm", filePath: "domain/src/reservation.rs" }));
+    const sourcePath = join(root, "domain/src/reservation.rs");
+    writeFileSync(sourcePath, readFileSync(sourcePath, "utf8").replace("> 0", ">= 0"));
+    run(root, [...command, "index", "--json"]);
+    const verification = JSON.parse(run(root, [...command, "verify", "diff", "--format", "json"], 3));
+    expect(verification.verdict).toBe("BLOCK");
+    expect(verification.findings).toContainEqual(expect.objectContaining({ rule: "invariant_touched_without_test" }));
   } finally {
     rmSync(root, { recursive: true, force: true });
-    rmSync(pluginCopy, { recursive: true, force: true });
+  }
+}
+
+test("packaged native CLI and plugin index Rust with colocated WASM", () => {
+  run(repository, [process.execPath, "scripts/build-cli-package.ts"]);
+  for (const entrypoint of ["apps/cli/dist/index.js", "plugins/claude-code/dist/semctx.js"]) {
+    expectPackagedRustIndex(join(repository, entrypoint));
+  }
+}, 240_000);
+
+test("the package smoke rejects a bundle whose Rust WASM parser is absent", () => {
+  const copy = mkdtempSync(join(tmpdir(), "semctx-rust-package-artifacts-"));
+  try {
+    cpSync(join(repository, "apps/cli/dist"), join(copy, "dist"), { recursive: true });
+    rmSync(join(copy, "dist", "bin", "rust-parser"), { recursive: true, force: true });
+    expect(() => expectPackagedRustIndex(join(copy, "dist", "index.js"))).toThrow();
+  } finally {
+    rmSync(copy, { recursive: true, force: true });
   }
 }, 180_000);

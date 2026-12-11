@@ -90,7 +90,26 @@ fn read_comments(path: &Path) -> Result<Vec<u8>, SealError> {
     if !allowed(&before) {
         return Err(SealError::UnsupportedEvidence);
     }
-    let file = File::open(path).map_err(unsupported)?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(
+            rustix::fs::OFlags::NOFOLLOW.bits() as i32 | rustix::fs::OFlags::NONBLOCK.bits() as i32,
+        );
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file: File = options.open(path).map_err(unsupported)?;
+    let held = file.metadata().map_err(unsupported)?;
+    if !allowed(&held) {
+        return Err(SealError::UnsupportedEvidence);
+    }
     let mut bytes = Vec::new();
     file.take(MAX_FILE_BYTES + 1)
         .read_to_end(&mut bytes)

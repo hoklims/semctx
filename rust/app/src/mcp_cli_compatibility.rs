@@ -73,8 +73,8 @@ fn observe_version(path: &std::path::Path) -> Value {
 fn find_cli(path: &OsStr) -> io::Result<Option<PathBuf>> {
     use rustix::fs::{Access, access};
 
-    for directory in std::env::split_paths(path).filter(|path| !path.as_os_str().is_empty()) {
-        let candidate = std::path::absolute(directory)?.join("semctx");
+    for directory in std::env::split_paths(path).filter(|path| path.is_absolute()) {
+        let candidate = directory.join("semctx");
         if candidate.is_file() && access(&candidate, Access::EXEC_OK).is_ok() {
             return Ok(Some(candidate));
         }
@@ -88,11 +88,12 @@ fn find_cli(path: &OsStr) -> io::Result<Option<PathBuf>> {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
 
     let units: Vec<_> = path.encode_wide().collect();
-    let directories = units
+    let directories: Vec<PathBuf> = units
         .split(|unit| *unit == u16::from(b';'))
         .filter(|part| !part.is_empty())
-        .map(|part| std::path::absolute(OsString::from_wide(part)))
-        .collect::<io::Result<Vec<_>>>()?;
+        .map(|part| PathBuf::from(OsString::from_wide(part)))
+        .filter(|directory| directory.is_absolute())
+        .collect();
     for names in [
         &["semctx.exe", "semctx.cmd", "semctx.bat"][..],
         &["semctx.com"][..],

@@ -21,15 +21,24 @@ pub(crate) fn report(root: &Path) -> Option<Value> {
                 (freshness, Value::Null)
             } else {
                 let graph = match status["verdict"].as_str()? {
-                    "FRESH" => project(&stable_sql_facts(root, &status)?, None)?,
+                    "FRESH" => {
+                        if let Some(rows) = stable_sql_facts(root, &status) {
+                            project(&rows, None)?
+                        } else {
+                            project_general_repository(root)?
+                        }
+                    }
                     #[cfg(unix)]
-                    "DIRTY_KNOWN" => dirty_sql_graph(root, &status)?,
+                    "DIRTY_KNOWN" => dirty_sql_graph(root, &status)
+                        .or_else(|| project_general_repository(root))?,
+                    #[cfg(not(unix))]
+                    "DIRTY_KNOWN" => project_general_repository(root)?,
                     _ => return None,
                 };
                 (freshness, graph)
             }
         }
-        None => authored(root)?,
+        None => authored(root).or_else(|| general_control_graph(root))?,
     };
     let refused = payload.is_null();
     Some(json!({
@@ -38,6 +47,34 @@ pub(crate) fn report(root: &Path) -> Option<Value> {
         "reasonCodes":if refused { vec!["INDEX_STALE"] } else { vec![] },
         "payload":payload,
     }))
+}
+
+fn project_general_repository(root: &Path) -> Option<Value> {
+    let snapshot = semctx_index_snapshot::read_checkpointed_index_health_snapshot(root).ok()?;
+    let rows = semctx_index_snapshot::decode_repository_facts(snapshot).ok()?;
+    project(&rows, None)
+}
+
+fn general_control_graph(root: &Path) -> Option<(Value, Value)> {
+    #[cfg(all(feature = "native-only", any(unix, windows)))]
+    {
+        let status = crate::index_repository::status::observe(root).ok()?;
+        let freshness = json!({
+            "verdict": status["verdict"],
+            "reasons": status["reasons"],
+            "seal": query_seal(&status["freshnessSeal"])?,
+        });
+        if status["canRunHighRiskControl"] != true {
+            return Some((freshness, Value::Null));
+        }
+        let graph = project_general_repository(root)?;
+        Some((freshness, graph))
+    }
+    #[cfg(not(all(feature = "native-only", any(unix, windows))))]
+    {
+        let _ = root;
+        None
+    }
 }
 
 #[cfg(unix)]

@@ -54,6 +54,8 @@ mod control_traversal_cli;
 mod doctor;
 #[cfg(all(any(unix, windows), feature = "native-only"))]
 mod feedback_read;
+#[cfg(all(any(unix, windows), feature = "native-only"))]
+mod general_cli;
 mod impact_clean;
 #[cfg(all(any(unix, windows), feature = "python-index-preview"))]
 mod index_python;
@@ -67,29 +69,6 @@ mod index_repository;
     feature = "rust-index-preview"
 ))]
 mod index_rust_first;
-#[cfg(all(
-    feature = "native-only",
-    any(
-        all(feature = "legacy-typescript-windows-first-preview", windows),
-        all(
-            feature = "legacy-typescript-index-preview",
-            any(target_os = "macos", target_os = "linux")
-        )
-    )
-))]
-mod index_typescript_first;
-#[cfg(any(
-    all(
-        feature = "native-only",
-        feature = "legacy-typescript-windows-status-preview",
-        windows
-    ),
-    all(
-        feature = "legacy-typescript-index-preview",
-        any(target_os = "macos", target_os = "linux")
-    )
-))]
-mod index_typescript_status;
 #[cfg(any(unix, windows))]
 mod init;
 mod inspect_sql;
@@ -126,18 +105,6 @@ mod support_native;
 mod task_create;
 mod verify_clean;
 mod verify_preflight;
-#[cfg(all(
-    feature = "native-only",
-    feature = "legacy-typescript-index-preview",
-    any(target_os = "macos", target_os = "linux")
-))]
-mod verify_typescript_clean;
-#[cfg(all(
-    feature = "native-only",
-    feature = "legacy-typescript-windows-verify-preview",
-    windows
-))]
-mod verify_typescript_windows;
 
 use std::path::Path;
 use std::process;
@@ -206,59 +173,6 @@ fn main() {
 
     #[cfg(all(feature = "native-only", any(unix, windows)))]
     if let Some(code) = doctor::run(&args) {
-        process::exit(code);
-    }
-
-    #[cfg(any(
-        all(
-            feature = "native-only",
-            feature = "legacy-typescript-windows-status-preview",
-            windows
-        ),
-        all(
-            feature = "legacy-typescript-index-preview",
-            any(target_os = "macos", target_os = "linux")
-        )
-    ))]
-    if let Some((report, warning, exit_code)) = index_typescript_status::run(&args) {
-        if !report.is_empty() {
-            println!("{report}");
-        }
-        if let Some(warning) = warning {
-            eprintln!("{warning}");
-        }
-        process::exit(exit_code);
-    }
-
-    #[cfg(all(
-        feature = "native-only",
-        any(
-            all(feature = "legacy-typescript-windows-first-preview", windows),
-            all(
-                feature = "legacy-typescript-index-preview",
-                any(target_os = "macos", target_os = "linux")
-            )
-        )
-    ))]
-    if let Some(code) = index_typescript_first::run(&args) {
-        process::exit(code);
-    }
-
-    #[cfg(all(
-        feature = "native-only",
-        feature = "legacy-typescript-index-preview",
-        any(target_os = "macos", target_os = "linux")
-    ))]
-    if let Some(code) = verify_typescript_clean::run(&args) {
-        process::exit(code);
-    }
-
-    #[cfg(all(
-        feature = "native-only",
-        feature = "legacy-typescript-windows-verify-preview",
-        windows
-    ))]
-    if let Some(code) = verify_typescript_windows::run(&args) {
         process::exit(code);
     }
 
@@ -514,6 +428,11 @@ fn main() {
     #[cfg(any(unix, windows))]
     if let Some(outcome) = init::run(&args) {
         process::exit(outcome.write());
+    }
+
+    #[cfg(all(any(unix, windows), feature = "native-only"))]
+    if let Some(code) = general_cli::run(&args) {
+        process::exit(code);
     }
 
     eprintln!("{NATIVE_SCOPE_REFUSAL}");

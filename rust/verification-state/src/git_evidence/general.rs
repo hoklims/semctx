@@ -1,12 +1,12 @@
 use super::{BlobContent, MAX_CAPTURE_BYTES, blob_id, finish, frame, framed, refuse};
-use semctx_git_observation::{command_output_with_raw_request, git_output};
+use semctx_git_observation::{git_object_output_with_stdin, git_output};
 use serde_json::{Value, json};
 use sha2::Sha256;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, Metadata};
 use std::io;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 use std::time::Duration;
 
 const ATTRIBUTES: [&str; 3] = ["filter", "ident", "working-tree-encoding"];
@@ -201,24 +201,13 @@ fn attributes(root: &Path, paths: &[String]) -> io::Result<BTreeMap<String, Attr
 }
 
 fn hash_object(root: &Path, path: &str, payload: &[u8]) -> io::Result<String> {
-    let mut command = Command::new("git");
-    command
-        .current_dir(root)
-        .args(["--no-optional-locks", "hash-object"])
-        .arg(format!("--path={path}"))
-        .arg("--stdin");
-    for (name, _) in std::env::vars_os() {
-        let uppercase = name.to_string_lossy().to_ascii_uppercase();
-        if uppercase == "GIT" || uppercase.starts_with("GIT_") || uppercase.starts_with("GCM_") {
-            command.env_remove(name);
-        }
-    }
-    command.env("LC_ALL", "C").env("GIT_ALLOW_PROTOCOL", "");
-    let output = command_output_with_raw_request(
-        &mut command,
+    let path_arg = format!("--path={path}");
+    let output = git_object_output_with_stdin(
+        root,
+        &["hash-object", &path_arg, "--stdin"],
+        payload.to_vec(),
         Duration::from_secs(5),
         MAX_CAPTURE_BYTES as usize,
-        payload.to_vec(),
     )?;
     if !output.status.success() {
         return Err(io::Error::other(format!(

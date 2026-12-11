@@ -66,11 +66,42 @@ runs:
       with:
         bun-version: "1.4.3"
 
-    - name: Build native semctx binaries and TypeScript indexer
+    - name: Acquire or build native semctx binaries and TypeScript indexer
       shell: bash
       working-directory: ${{ github.action_path }}/../..
+      env:
+        SEMCTX_ACTION_REF: ${{ github.action_ref }}
+        SEMCTX_ACTION_REPO: ${{ github.action_repository }}
       run: |
         set -euo pipefail
+        target=""
+        ext="tar.gz"
+        case "${RUNNER_OS:-}:${RUNNER_ARCH:-}" in
+          Linux:X64) target="linux-x64" ;;
+          Linux:ARM64) target="linux-arm64" ;;
+          macOS:ARM64) target="darwin-arm64" ;;
+          Windows:X64) target="win32-x64"; ext="zip" ;;
+        esac
+        if [[ -n "$target" && "$SEMCTX_ACTION_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$ ]]; then
+          repo="${SEMCTX_ACTION_REPO:-hoklims/semctx}"
+          asset="semctx-$SEMCTX_ACTION_REF-$target.$ext"
+          base_url="https://github.com/$repo/releases/download/$SEMCTX_ACTION_REF"
+          dl="$RUNNER_TEMP/semctx-action-download"
+          mkdir -p "$dl" "$RUNNER_TEMP/semctx-action-native"
+          if curl -fsSL "$base_url/checksums.sha256" -o "$dl/checksums.sha256" \
+            && curl -fsSL "$base_url/$asset" -o "$dl/$asset"; then
+            expected="$(awk -v f="$asset" '{gsub(/^\*/,"",$2); if ($2==f) print $1}' "$dl/checksums.sha256")"
+            test -n "$expected"
+            actual="$(sha256sum "$dl/$asset" | awk '{print $1}')"
+            test "$actual" = "$expected"
+            if [[ "$ext" == "zip" ]]; then
+              tar -xf "$dl/$asset" -C "$RUNNER_TEMP/semctx-action-native"
+            else
+              tar -xzf "$dl/$asset" -C "$RUNNER_TEMP/semctx-action-native"
+            fi
+            exit 0
+          fi
+        fi
         rustup toolchain install 1.95.0 --profile minimal
         bun install --frozen-lockfile
         bun scripts/build-native-product.ts "$RUNNER_TEMP/semctx-action-native"

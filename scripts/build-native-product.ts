@@ -35,11 +35,20 @@ const WINDOWS_MCP_FEATURES = [
   "windows-handoff-explain-preview",
   "resume-v2-preview",
   "windows-resume-v2-read-proof",
+  "windows-change-open-preview",
   "windows-mcp-change-open-proof",
   "windows-mcp-change-update-proof",
+  "windows-change-verify-preview",
   "windows-mcp-change-close-proof",
   "windows-mcp-target-propose-proof",
+  "windows-control-architecture-preview",
+  "windows-control-plan-preview",
   "windows-control-handoff-capture-cli-preview",
+  "windows-support-preview",
+  "windows-feedback-read-preview",
+  "windows-feedback-remove-preview",
+  "windows-feedback-update-preview",
+  "windows-feedback-external-export-preview",
   "mcp-verify-authorization-proof",
   "windows-mcp-transition-authorization-proof",
   "windows-mcp-step-authorization-proof",
@@ -128,6 +137,8 @@ export async function buildNativeProduct(
   if (process.platform !== "win32") chmodSync(cargoIndexer, 0o755);
   rmSync(resolve(cargoDir, "typescript-lib"), { recursive: true, force: true });
   cpSync(indexer.libDir, resolve(cargoDir, "typescript-lib"), { recursive: true });
+  rmSync(resolve(cargoDir, "rust-parser"), { recursive: true, force: true });
+  cpSync(indexer.rustParserDir, resolve(cargoDir, "rust-parser"), { recursive: true });
 
   let manifestPath: string | null = null;
   if (options.planPath !== undefined) {

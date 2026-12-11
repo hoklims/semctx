@@ -19,6 +19,7 @@ export interface TypeScriptIndexerArtifacts {
   readonly executablePath: string;
   readonly libDir: string;
   readonly libFiles: readonly string[];
+  readonly rustParserDir: string;
 }
 
 function rewriteTypeScriptPrelude(
@@ -89,6 +90,8 @@ export async function buildTypeScriptIndexer(
         process.execPath,
         "build",
         "--compile",
+        "--no-compile-autoload-bunfig",
+        "--no-compile-autoload-dotenv",
         resolve(staging, "native-analysis.js"),
         resolve(staging, "semctx-index-worker.js"),
         "--outfile",
@@ -112,7 +115,18 @@ export async function buildTypeScriptIndexer(
       copyFileSync(resolve(typescriptLibSource, lib), resolve(libDir, lib));
     }
 
-    return { executablePath, libDir, libFiles: typescriptLibs };
+    const rustParserDir = resolve(destination, "rust-parser");
+    rmSync(rustParserDir, { recursive: true, force: true });
+    mkdirSync(rustParserDir, { recursive: true });
+    const webTreeSitterWasm = Bun.resolveSync(
+      "web-tree-sitter/web-tree-sitter.wasm",
+      resolve(root, "packages/rust-analyzer"),
+    );
+    const rustGrammarWasm = resolve(root, "packages/rust-analyzer/vendor/tree-sitter-rust.wasm");
+    copyFileSync(webTreeSitterWasm, resolve(rustParserDir, "web-tree-sitter.wasm"));
+    copyFileSync(rustGrammarWasm, resolve(rustParserDir, "tree-sitter-rust.wasm"));
+
+    return { executablePath, libDir, libFiles: typescriptLibs, rustParserDir };
   } finally {
     rmSync(staging, { recursive: true, force: true });
   }

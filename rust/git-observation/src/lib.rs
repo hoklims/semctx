@@ -96,7 +96,13 @@ fn git_command(root: &Path, args: &[&str]) -> Command {
     let mut command = Command::new("git");
     command
         .current_dir(root)
-        .arg("--no-optional-locks")
+        .args([
+            "--no-optional-locks",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.pager=cat",
+        ])
         .args(args);
     for (name, _) in std::env::vars_os() {
         let uppercase = name.to_string_lossy().to_ascii_uppercase();
@@ -118,6 +124,71 @@ pub fn git_object_output(
         .chain(args.iter().copied())
         .collect();
     git_output(root, &args, max_stream_bytes)
+}
+
+pub fn git_object_output_with_stdin(
+    root: &Path,
+    args: &[&str],
+    request: Vec<u8>,
+    timeout: Duration,
+    max_stream_bytes: usize,
+) -> io::Result<Output> {
+    let offline: Vec<_> = ["--no-lazy-fetch", "--no-replace-objects"]
+        .into_iter()
+        .chain(args.iter().copied())
+        .collect();
+    let output = command_output_with_raw_request(
+        &mut git_command(root, &offline),
+        timeout,
+        max_stream_bytes.max(4096),
+        request.clone(),
+    )?;
+    let unsupported = output.status.code() == Some(129)
+        && output.stdout.is_empty()
+        && [
+            b"unknown option: --no-lazy-fetch\n".as_slice(),
+            b"unknown option: --no-lazy-fetch\r\n",
+        ]
+        .iter()
+        .any(|prefix| output.stderr.starts_with(prefix));
+    if !unsupported {
+        if output.stdout.len() >= max_stream_bytes || output.stderr.len() >= max_stream_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "Git reached its capture limit",
+            ));
+        }
+        return Ok(output);
+    }
+    let config = command_output(
+        &mut git_command(
+            root,
+            &[
+                "config",
+                "--includes",
+                "--name-only",
+                "--get-regexp",
+                r"^(extensions[.]partialclone|remote[.].*[.]promisor)$",
+            ],
+        ),
+        GIT_TIMEOUT,
+        4096,
+    )?;
+    if config.status.code() != Some(1) || !config.stdout.is_empty() || !config.stderr.is_empty() {
+        return Err(io::Error::other(
+            "cannot establish local-only Git observation without --no-lazy-fetch",
+        ));
+    }
+    let fallback: Vec<_> = ["--no-replace-objects"]
+        .into_iter()
+        .chain(args.iter().copied())
+        .collect();
+    command_output_with_raw_request(
+        &mut git_command(root, &fallback),
+        timeout,
+        max_stream_bytes,
+        request,
+    )
 }
 
 pub fn read_local_git_blob(

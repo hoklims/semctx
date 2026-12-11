@@ -1,4 +1,5 @@
 import { SemctxConfigSchema, SemctxError } from "@semantic-context/core";
+import { runRustWorker } from "@semantic-context/rust-analyzer";
 import { DISCOVERY_CANDIDATE_REASONS, discoverRepository, sourceLanguage } from "@semantic-context/ts-analyzer";
 import { isAbsolute, relative, resolve } from "node:path";
 import { z } from "zod";
@@ -63,9 +64,6 @@ export async function extractNativeAnalysis(input: unknown) {
     && candidate.analysisOutcome === undefined && !paths.has(candidate.relPath))) {
     throw new SemctxError("INVALID_TASK_INPUT", "native analysis source and candidate ledger disagree");
   }
-  if (discovery.files.some(file => (file.language ?? sourceLanguage(file.relPath)) === "rust")) {
-    throw new SemctxError("INVALID_TASK_INPUT", "Rust sources require the native Rust analyzer");
-  }
   const retained = compilerInputs === undefined ? undefined : new Map(compilerInputs);
   if (retained !== undefined && (retained.size !== compilerInputs!.length
     || [...retained.keys()].some(path => !isAbsolute(path) || !canonicalRelativePath(relative(root, path).replaceAll("\\", "/"))))) {
@@ -81,13 +79,7 @@ export function captureNativeAnalysisInputs(input: unknown) {
     throw new SemctxError("INVALID_TASK_INPUT", "invalid native capture request", { issues: parsed.error.issues });
   }
   const { config, workers } = parsed.data;
-  if (config.version === 2 && config.rust !== undefined) {
-    throw new SemctxError("INVALID_TASK_INPUT", "Rust navigation requires the native Rust analyzer");
-  }
   const discovery = discoverRepository(config);
-  if (discovery.files.some(file => (file.language ?? sourceLanguage(file.relPath)) === "rust")) {
-    throw new SemctxError("INVALID_TASK_INPUT", "Rust sources require the native Rust analyzer");
-  }
   const qualified = config.version === 2 && config.selectionMode === "qualified-static-v1"
     ? captureQualifiedCompilerInputs(config) : undefined;
   const compilerInputs = qualified?.files.map((file): [string, string] => [resolve(config.repositoryRoot, file.path), Buffer.from(file.bytes).toString("utf8")]);
@@ -109,16 +101,20 @@ function canonicalRelativePath(path: string): boolean {
 }
 
 if (import.meta.main) {
-  try {
-    const input: unknown = JSON.parse(await Bun.stdin.text());
-    const capture = typeof input === "object" && input !== null && "operation" in input && input.operation === "capture";
-    const result = capture ? captureNativeAnalysisInputs(input) : await extractNativeAnalysis(input);
-    process.stdout.write(`${JSON.stringify(result)}\n`);
-  } catch (error) {
-    const failure = error instanceof SemctxError ? error.toJSON()
-      : error instanceof Error ? { ...error, name: error.name, message: error.message }
-        : { name: "Error", message: String(error) };
-    process.stderr.write(`${JSON.stringify({ schemaVersion: 1, error: failure })}\n`);
-    process.exitCode = 1;
+  if (process.argv[2] === "--semctx-rust-worker") {
+    await runRustWorker(process.argv.slice(3));
+  } else {
+    try {
+      const input: unknown = JSON.parse(await Bun.stdin.text());
+      const capture = typeof input === "object" && input !== null && "operation" in input && input.operation === "capture";
+      const result = capture ? captureNativeAnalysisInputs(input) : await extractNativeAnalysis(input);
+      process.stdout.write(`${JSON.stringify(result)}\n`);
+    } catch (error) {
+      const failure = error instanceof SemctxError ? error.toJSON()
+        : error instanceof Error ? { ...error, name: error.name, message: error.message }
+          : { name: "Error", message: String(error) };
+      process.stderr.write(`${JSON.stringify({ schemaVersion: 1, error: failure })}\n`);
+      process.exitCode = 1;
+    }
   }
 }

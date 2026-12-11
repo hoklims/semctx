@@ -583,7 +583,7 @@ class Gateway:
         elif self.semctx.suffix.lower() == ".py":
             command = [str(self.python), str(self.semctx), *args]
         else:
-            node = shutil.which("node") or shutil.which("node.exe") or os.environ.get("INDEX_CONTROL_GATEWAY_NODE") or "node"
+            node = os.environ.get("INDEX_CONTROL_GATEWAY_NODE") or shutil.which("node") or shutil.which("node.exe") or "node"
             command = [node, str(self.semctx), *args]
         try:
             completed = _run(command, cwd=root, timeout=SEMCTX_INTENT_CALL_TIMEOUT_SECONDS)

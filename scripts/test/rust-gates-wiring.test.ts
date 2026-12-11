@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 type Step = { name?: string; uses?: string; run?: string; if?: string; shell?: string; "continue-on-error"?: boolean; "working-directory"?: string; with?: Record<string, unknown>; env?: Record<string, string> };
-type Job = { needs?: string | string[]; if?: string; "continue-on-error"?: boolean; steps?: Step[]; strategy?: { matrix?: { os?: string[] } }; env?: Record<string, string>; defaults?: { run?: { shell?: string } } };
+type Job = { needs?: string | string[]; if?: string; "continue-on-error"?: boolean; "timeout-minutes"?: number | string; steps?: Step[]; strategy?: { matrix?: { os?: string[] } }; env?: Record<string, string>; defaults?: { run?: { shell?: string } } };
 type Workflow = { jobs: Record<string, Job> };
 
 const source = readFileSync(join(import.meta.dir, "../../.github/workflows/ci.yml"), "utf8");
@@ -52,6 +52,9 @@ function wiringProblems(text: string): string[] {
   }
   for (const [name, job] of Object.entries({ native, product })) {
     if (job.defaults?.run?.shell !== "bash") problems.push(`${name}: default shell must be bash on every OS`);
+    if (job["timeout-minutes"] !== "${{ matrix.os == 'windows-latest' && 90 || matrix.os == 'macos-15' && 85 || 60 }}") {
+      problems.push(`${name}: native per-OS timeout budget changed`);
+    }
     if (JSON.stringify([...(job.strategy?.matrix?.os ?? [])].sort()) !== JSON.stringify(["macos-15", "ubuntu-latest", "windows-latest"])) problems.push(`${name}: OS coverage is incomplete`);
     enforceStep(job, "Require the tested source to remain unchanged", ["git diff --exit-code HEAD"]);
   }

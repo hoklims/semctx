@@ -74,7 +74,7 @@ pub(super) struct ObservedStatus {
     pub(super) semantic_input_hash: Option<String>,
 }
 
-pub(super) fn observe(root: &Path) -> Result<Value, Failure> {
+pub(crate) fn observe(root: &Path) -> Result<Value, Failure> {
     observe_with_stale_gate(root, false)
 }
 

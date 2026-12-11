@@ -55,17 +55,140 @@ jobs:
       - name: Provision the pinned Rust verification toolchain
         run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
       - run: bun run verify:pr -- --skip-diff
-      - name: Build and checksum the immutable npm package
+
+  build-native:
+    name: build native platform bundle (${{ matrix.target }})
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x64
+            ext: tar.gz
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+            ext: tar.gz
+          - os: macos-15
+            target: darwin-arm64
+            ext: tar.gz
+          - os: windows-latest
+            target: win32-x64
+            ext: zip
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.3
+          no-cache: true
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - run: bun install --frozen-lockfile
+      - name: Provision the pinned Rust toolchain
+        shell: bash
+        run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Build and archive platform native binaries
+        shell: bash
+        env:
+          SEMCTX_TARGET: ${{ matrix.target }}
+          SEMCTX_EXT: ${{ matrix.ext }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          stage="$RUNNER_TEMP/native-stage"
+          out="$RUNNER_TEMP/native-bundle"
+          mkdir -p "$out"
+          bun scripts/build-native-product.ts "$stage"
+          # Do not duplicate semctx into semctx-mcp in release archives; launchers invoke `semctx --semctx-mcp-native-preview`.
+          rm -f "$stage/bin/semctx-mcp" "$stage/bin/semctx-mcp.exe"
+          asset="semctx-v$version-$SEMCTX_TARGET.$SEMCTX_EXT"
+          if [[ "$SEMCTX_EXT" == "zip" ]]; then
+            (cd "$stage" && tar -a -cf "$out/$asset" bin)
+          else
+            tar -czf "$out/$asset" -C "$stage" bin
+          fi
+          (cd "$out" && sha256sum "$asset" > "$asset.sha256")
+      - name: Upload platform native bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-bundle-${{ matrix.target }}
+          path: ${{ runner.temp }}/native-bundle/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  pack-npm:
+    name: pack universal npm CLI with verified platform checksums
+    needs: build-native
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.3
+          no-cache: true
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
+      - run: npm install --global npm@12.0.1 # zizmor: ignore[adhoc-packages] exact package-builder pin
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: native-bundle-*
+          path: ${{ runner.temp }}/native-bundles
+          merge-multiple: true
+      - name: Assemble release checksums and immutable universal npm package
         shell: bash
         run: |
-          bun run cli:build
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          bundles="$RUNNER_TEMP/native-bundles"
+          (cd "$bundles" && cat *.sha256 | sort -k2 > checksums.sha256 && sha256sum --check checksums.sha256)
+          BUNDLES_DIR="$bundles" VERSION="$version" REPO="$GITHUB_REPOSITORY" node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const dir = process.env.BUNDLES_DIR;
+            const version = process.env.VERSION;
+            const repo = process.env.REPO;
+            const lines = fs.readFileSync(path.join(dir, "checksums.sha256"), "utf8").trim().split(/\r?\n/);
+            const targets = {};
+            for (const line of lines) {
+              const m = /^([0-9a-f]{64})\s+\*?(.+)$/i.exec(line.trim());
+              if (!m) throw new Error("malformed checksum line: " + line);
+              const [, sha256, asset] = m;
+              const tm = /^semctx-v[^-]+-([a-z0-9]+-[a-z0-9]+)\.(?:tar\.gz|zip)$/.exec(asset);
+              if (!tm) throw new Error("unexpected asset name: " + asset);
+              const baseUrl = `https://github.com/${repo}/releases/download/v${version}`;
+              targets[tm[1]] = { asset, sha256: sha256.toLowerCase(), url: `${baseUrl}/${asset}`, checksumsUrl: `${baseUrl}/checksums.sha256` };
+            }
+            for (const required of ["linux-x64", "linux-arm64", "darwin-arm64", "win32-x64"]) {
+              if (!targets[required]) throw new Error("missing platform target: " + required);
+            }
+            fs.writeFileSync(path.join(dir, "release-manifest.json"), JSON.stringify({ schemaVersion: 1, version, targets }, null, 2) + "\n");
+          '
+          bun scripts/build-cli-package.ts --release-manifest "$bundles/release-manifest.json"
           bun -e 'const path = "apps/cli/package.json";
           const pkg = await Bun.file(path).json();
           pkg.gitHead = process.env.GITHUB_SHA;
           await Bun.write(path, JSON.stringify(pkg, null, 2) + "\n")'
 
           package_dir="$RUNNER_TEMP/npm-package"
-          version="${GITHUB_REF_NAME#v}"
           tarball="semctx-$version.tgz"
           mkdir -p "$package_dir"
           npm pack --ignore-scripts --pack-destination "$package_dir" ./apps/cli
@@ -91,10 +214,18 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
+      - name: Upload verified release binary assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: ${{ runner.temp }}/native-bundles/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
 
   publish:
     name: publish npm package
-    needs: verify
+    needs: pack-npm
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: npm
@@ -294,6 +425,23 @@ jobs:
             body="$(gh api "$release_api" --jq '.body // ""')"
           fi
           [[ "$body" == *"$brief_title"* ]]
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: ${{ runner.temp }}/release-assets
+      - name: Attach verified multi-platform binaries to the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          assets_dir="$RUNNER_TEMP/release-assets"
+          (cd "$assets_dir" && sha256sum --check checksums.sha256)
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber \
+            "$assets_dir"/semctx-*.tar.gz \
+            "$assets_dir"/semctx-*.zip \
+            "$assets_dir/checksums.sha256" \
+            "$assets_dir/release-manifest.json"
 
   deliver:
     name: prove immutable candidate marketplace delivery
@@ -363,8 +511,21 @@ jobs:
           command -v codex
           command -v claude
       - run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-bundle-linux-x64
+          path: ${{ runner.temp }}/delivery-native-bundle
+      - name: Extract verified candidate native runtime for marketplace delivery proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/delivery-native"
+          (cd "$RUNNER_TEMP/delivery-native-bundle" && sha256sum --check *.sha256)
+          tar -xzf "$RUNNER_TEMP/delivery-native-bundle"/semctx-*-linux-x64.tar.gz -C "$RUNNER_TEMP/delivery-native"
+          test -x "$RUNNER_TEMP/delivery-native/bin/semctx"
       - name: Prove both hosts can install the immutable release candidate
         env:
+          SEMCTX_NATIVE_BIN_DIR: ${{ runner.temp }}/delivery-native/bin
           SEMCTX_DELIVERY_RELEASE_REF: ${{ github.ref_name }}
           SEMCTX_DELIVERY_SANDBOX: ${{ runner.temp }}/delivery-sandbox
           SEMCTX_RELEASE_CHECKOUT: ${{ github.workspace }}

@@ -110,16 +110,38 @@ fn publish_with_cutoff(
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(_) => return Err(Refusal::OutsideProfile),
     };
-    let scaffold_names = [target, leaf];
-    let first_tree_names = ["targets", target, leaf];
-    let (destination_anchor, destination, names) = match &semantic_anchor {
-        Some(semantic_anchor) => (
-            semantic_anchor,
-            semantic.join("targets"),
-            &scaffold_names[..],
-        ),
-        None => (&anchor, semantic, &first_tree_names[..]),
+    let targets_dir = semantic.join("targets");
+    let targets_anchor = match targets_dir.symlink_metadata() {
+        Ok(_) if semantic_anchor.is_some() => {
+            Some(OutputParent::open(&targets_dir).map_err(|_| Refusal::OutsideProfile)?)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        _ => return Err(Refusal::OutsideProfile),
     };
+    let target_dir = targets_dir.join(target);
+    let target_anchor = match target_dir.symlink_metadata() {
+        Ok(_) if targets_anchor.is_some() => {
+            Some(OutputParent::open(&target_dir).map_err(|_| Refusal::OutsideProfile)?)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        _ => return Err(Refusal::OutsideProfile),
+    };
+    let leaf_only_names = [leaf];
+    let target_names = [target, leaf];
+    let first_tree_names = ["targets", target, leaf];
+    let (destination_anchor, destination, names) =
+        match (&semantic_anchor, &targets_anchor, &target_anchor) {
+            (Some(_), Some(_), Some(target_anchor)) => {
+                (target_anchor, target_dir.join(leaf), &leaf_only_names[..])
+            }
+            (Some(_), Some(targets_anchor), None) => {
+                (targets_anchor, targets_dir.join(target), &target_names[..])
+            }
+            (Some(semantic_anchor), None, None) => {
+                (semantic_anchor, targets_dir.clone(), &target_names[..])
+            }
+            _ => (&anchor, semantic, &first_tree_names[..]),
+        };
     require_absent(&destination).map_err(|_| Refusal::OutsideProfile)?;
 
     let nonce = getrandom::u64().map_err(|_| Refusal::Unavailable)?;
