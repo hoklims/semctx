@@ -176,7 +176,7 @@ fn run_init_inner(args: &ParsedArgs<'_>, allow_plain: bool) -> Option<i32> {
     }
     let config_path = workspace.join("config.json");
     let already = config_path.exists();
-    if !already || force || polyglot || preset.is_some() {
+    if !already || force {
         let bytes = serde_json::to_vec_pretty(&config).unwrap_or_default();
         if let Err(error) = write_atomic_regular(&config_path, &bytes) {
             return Some(emit_error("IO_ERROR", error.to_string()));

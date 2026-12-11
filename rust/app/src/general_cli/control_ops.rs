@@ -1,12 +1,9 @@
 use super::{csv_list, emit_error, print_json, resolve_root};
-use crate::index_repository;
 use crate::mcp_dispatch::{control_graph, control_impact};
-use crate::semantic_slice::ObservedModel;
 use semctx_cli_args::ParsedArgs;
 use semctx_index_snapshot::{decode_repository_facts, read_checkpointed_index_health_snapshot};
 use serde_json::{Value, json};
 use std::fs;
-use std::path::Path;
 
 pub(super) fn run_control(args: &ParsedArgs<'_>) -> Option<i32> {
     let sub = args.positionals().get(1).copied();
@@ -54,69 +51,13 @@ pub(super) fn run_control(args: &ParsedArgs<'_>) -> Option<i32> {
             };
             Some(print_json(&report))
         }
-        Some("plan") => {
-            let change_id = args.positionals().get(2).copied().unwrap_or("");
-            let target_file = args.flag_string("target");
-            let delta_file = args.flag_string("delta");
-            let target: Value = match target_file {
-                Some(path) => match fs::read_to_string(resolve_rel(&root, path))
-                    .ok()
-                    .and_then(|s| serde_json::from_str(&s).ok())
-                {
-                    Some(v) => v,
-                    None => {
-                        return Some(emit_error(
-                            "INVALID_TASK_INPUT",
-                            format!("unable to read target file: {path}"),
-                        ));
-                    }
-                },
-                None => json!({ "elements": [], "relations": [] }),
-            };
-            let delta: Value = match delta_file {
-                Some(path) => match fs::read_to_string(resolve_rel(&root, path))
-                    .ok()
-                    .and_then(|s| serde_json::from_str(&s).ok())
-                {
-                    Some(v) => v,
-                    None => {
-                        return Some(emit_error(
-                            "INVALID_TASK_INPUT",
-                            format!("unable to read delta file: {path}"),
-                        ));
-                    }
-                },
-                None => json!({ "operations": [] }),
-            };
-            let graph = control_graph::report(&root).unwrap_or_else(|| {
-                json!({ "terminalStatus": "refused", "freshness": { "verdict": "UNSEALED" }, "payload": null })
-            });
-            let refused = graph["terminalStatus"] == "refused";
-            let payload = json!({
-                "schemaVersion": 1,
-                "kind": "plan",
-                "changeId": change_id,
-                "freshness": graph["freshness"],
-                "terminalStatus": if refused { "refused" } else { "success" },
-                "reasonCodes": if refused { json!(["INDEX_STALE"]) } else { json!([]) },
-                "payload": if refused {
-                    Value::Null
-                } else {
-                    json!({
-                        "changeId": change_id,
-                        "target": target,
-                        "delta": delta,
-                        "steps": [],
-                    })
-                },
-            });
-            Some(print_json(&payload))
-        }
-        // Fail-closed: authorization verification and target proposals require the
-        // canonical capsule verifier / target artifact producer, never a status shortcut.
-        Some("verify-authorization" | "target-propose") => None,
+        // Fail-closed: planning, authorization verification, target proposals, and advanced
+        // control operations require their canonical native evaluators rather than status shortcuts.
         Some(
-            op @ ("explain-why"
+            "plan"
+            | "verify-authorization"
+            | "target-propose"
+            | "explain-why"
             | "trace"
             | "traversal"
             | "compare-architecture"
@@ -127,53 +68,8 @@ pub(super) fn run_control(args: &ParsedArgs<'_>) -> Option<i32> {
             | "reconcile-diff"
             | "authorize-transition"
             | "authorize-step"
-            | "authorize-deletion"),
-        ) => {
-            let graph = control_graph::report(&root);
-            let status = index_repository::status::observe(&root).ok();
-            let can_run = status
-                .as_ref()
-                .is_some_and(|s| s["canRunHighRiskControl"] == true);
-            let freshness = status.as_ref().map_or_else(
-                || json!({ "verdict": "UNSEALED", "reasons": ["REPO_NOT_INDEXED"] }),
-                |s| {
-                    json!({
-                        "verdict": s["verdict"],
-                        "reasons": s["reasons"],
-                        "seal": s["freshnessSeal"],
-                    })
-                },
-            );
-            let semantic_summary = ObservedModel::read(&root).ok().map(|m| {
-                json!({
-                    "nodes": m.model.nodes.len(),
-                    "changes": m.model.changes.len(),
-                })
-            });
-            let report = json!({
-                "schemaVersion": 1,
-                "kind": op,
-                "freshness": freshness,
-                "terminalStatus": if can_run { "success" } else { "refused" },
-                "reasonCodes": if can_run { json!([]) } else { json!(["INDEX_STALE"]) },
-                "payload": if can_run {
-                    json!({
-                        "graphNodes": graph.as_ref().and_then(|g| g["payload"]["nodes"].as_array().map(Vec::len)).unwrap_or(0),
-                        "semantic": semantic_summary,
-                    })
-                } else {
-                    Value::Null
-                },
-            });
-            let code = print_json(&report);
-            Some(if code != 0 {
-                code
-            } else if can_run {
-                0
-            } else {
-                3
-            })
-        }
+            | "authorize-deletion",
+        ) => None,
         None => {
             println!(
                 "Usage: semctx control <graph|impact|explain-why|trace|plan|compare-architecture|bind-scope|verify-authorization|target-propose|...> [options]"
@@ -184,15 +80,6 @@ pub(super) fn run_control(args: &ParsedArgs<'_>) -> Option<i32> {
             eprintln!("ERROR [INVALID_TASK_INPUT] unknown 'control' subcommand: {other}");
             Some(2)
         }
-    }
-}
-
-fn resolve_rel(root: &Path, path: &str) -> std::path::PathBuf {
-    let p = Path::new(path);
-    if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        root.join(p)
     }
 }
 
@@ -362,19 +249,8 @@ pub(super) fn run_migrate(args: &ParsedArgs<'_>) -> Option<i32> {
             println!("migrate config: changed={changed}, applied=false");
             Some(0)
         }
-        Some("anchors") => {
-            let apply = args.flag_bool("apply");
-            let report = json!({
-                "schemaVersion": 1,
-                "applied": apply,
-                "migratedAnchors": 0,
-            });
-            if args.flag_bool("json") || args.flag_string("format") == Some("json") {
-                return Some(print_json(&report));
-            }
-            println!("migrate anchors: applied={apply}, migratedAnchors=0");
-            Some(0)
-        }
+        // Fail-closed: anchor migration requires the canonical anchor rewriter.
+        Some("anchors") => None,
         other => {
             eprintln!(
                 "ERROR [INVALID_TASK_INPUT] unknown 'migrate' subcommand: {}",

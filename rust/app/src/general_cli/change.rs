@@ -166,16 +166,15 @@ fn run_open(args: &ParsedArgs<'_>) -> i32 {
     if let Err(error) = write_atomic_regular(&file_path, rendered.as_bytes()) {
         return emit_error("IO_ERROR", error.to_string());
     }
-    let pointer = root.join(".semctx/working/active-change.sem");
-    if let Ok(content) = fs::read_to_string(&pointer)
-        && content.lines().any(|line| {
-            line.trim()
-                .strip_prefix("change ")
-                .is_some_and(|rest| rest.trim() == id)
-        })
-        && let Err(error) = write_atomic_regular(&pointer, rendered.as_bytes())
-    {
-        return emit_error("IO_ERROR", error.to_string());
+    if lifecycle == "active" {
+        let working = root.join(".semctx/working");
+        if let Err(error) = ensure_real_dir(&working) {
+            return emit_error("IO_ERROR", error.to_string());
+        }
+        let pointer = working.join("active-change.sem");
+        if let Err(error) = write_atomic_regular(&pointer, rendered.as_bytes()) {
+            return emit_error("IO_ERROR", error.to_string());
+        }
     }
     if args.flag_bool("json") {
         return print_json(&json!({
@@ -601,7 +600,17 @@ fn compose_change_verify(
         }
     }
 
-    // Open unknowns
+    // Open unknowns (honor semantic.openUnknownSeverity from .semctx/config.json)
+    let open_unknown_severity = fs::read_to_string(root.join(".semctx/config.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|cfg| {
+            cfg.get("semantic")?
+                .get("openUnknownSeverity")?
+                .as_str()
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| "warn".to_owned());
     let mut unk_ids: Vec<&str> = strings(contract, "openUnknowns").collect();
     unk_ids.sort_by(|a, b| compare_semantic_text(a, b));
     let mut open_unknowns = Vec::new();
@@ -621,7 +630,14 @@ fn compose_change_verify(
                 "message": format!("critical unknown \"{unk_id}\" remains open"),
                 "refs": [unk_id],
             }));
-        } else {
+        } else if open_unknown_severity == "block" {
+            findings.push(json!({
+                "kind": "open_unknown",
+                "severity": "block",
+                "message": format!("open unknown \"{unk_id}\" is unresolved (blocking by policy)"),
+                "refs": [unk_id],
+            }));
+        } else if open_unknown_severity != "off" {
             findings.push(json!({
                 "kind": "open_unknown",
                 "severity": "warn",
