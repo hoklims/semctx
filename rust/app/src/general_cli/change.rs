@@ -7,7 +7,8 @@ use crate::semantic_check::compare_semantic_text;
 use crate::semantic_slice::{ObservedModel, string, strings, values};
 use semctx_cli_args::ParsedArgs;
 use semctx_index_snapshot::{
-    decode_repository_facts, decode_sql_facts, read_checkpointed_index_health_snapshot,
+    ReadinessError, decode_repository_facts, decode_sql_facts,
+    read_checkpointed_index_health_snapshot,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -674,9 +675,11 @@ fn exit_for_verdict(verdict: &str, fail_on: &str) -> i32 {
 }
 
 fn is_sql_only_workspace(root: &Path) -> bool {
-    read_checkpointed_index_health_snapshot(root)
-        .ok()
-        .is_some_and(|snapshot| decode_sql_facts(snapshot).is_ok())
+    match read_checkpointed_index_health_snapshot(root) {
+        Ok(snapshot) => decode_sql_facts(snapshot).is_ok(),
+        Err(ReadinessError::ActiveSidecars) => true,
+        Err(_) => false,
+    }
 }
 
 fn run_verify(args: &ParsedArgs<'_>) -> Option<i32> {

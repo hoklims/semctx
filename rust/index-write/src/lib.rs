@@ -643,8 +643,21 @@ fn create_checkpointed_index(
         options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
     options.open(destination)?;
+    #[cfg(unix)]
+    let open_path = {
+        let parent = destination
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let file_name = destination
+            .file_name()
+            .ok_or_else(|| io::Error::other("index destination has no file name"))?;
+        fs::canonicalize(parent)?.join(file_name)
+    };
+    #[cfg(not(unix))]
+    let open_path = destination.to_path_buf();
     let mut db = Connection::open_with_flags(
-        destination,
+        &open_path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     initialize(&db)?;

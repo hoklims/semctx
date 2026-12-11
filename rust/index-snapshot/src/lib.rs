@@ -281,10 +281,21 @@ pub fn read_held_immutable_index<T>(
 }
 
 fn open_immutable_index(root: &Path) -> Result<Connection, ReadinessError> {
-    open_immutable_index_path(
-        &checkpointed_database_path(root)?,
-        OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )
+    let path = checkpointed_database_path(root)?;
+    #[cfg(unix)]
+    let open_path = {
+        let parent = path
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let file_name = path.file_name().ok_or(ReadinessError::InvalidDatabaseUri)?;
+        fs::canonicalize(parent)
+            .map_err(ReadinessError::Inspect)?
+            .join(file_name)
+    };
+    #[cfg(not(unix))]
+    let open_path = path;
+    open_immutable_index_path(&open_path, OpenFlags::SQLITE_OPEN_NOFOLLOW)
 }
 
 fn open_immutable_index_path(path: &Path, flags: OpenFlags) -> Result<Connection, ReadinessError> {
