@@ -556,6 +556,63 @@ fn compose_change_verify(
         }));
     }
 
+    // Superseded/contradicted/stale decisions justifying a preserved invariant
+    let config_json = fs::read_to_string(root.join(".semctx/config.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+    let superseded_decision_severity = config_json
+        .as_ref()
+        .and_then(|cfg| {
+            cfg.get("semantic")?
+                .get("supersededDecisionSeverity")?
+                .as_str()
+        })
+        .unwrap_or("warn");
+    if superseded_decision_severity != "off" {
+        let preserved_set: BTreeSet<&str> = preserved_ids.iter().copied().collect();
+        let mut superseded_targets: BTreeSet<&str> = BTreeSet::new();
+        for node in observed.model.nodes.values() {
+            for rel in values(node, "relations") {
+                if rel["kind"] == "supersedes"
+                    && let Some(target) = rel["to"].as_str()
+                {
+                    superseded_targets.insert(target);
+                }
+            }
+        }
+        let mut decision_ids: Vec<&str> = observed
+            .model
+            .nodes
+            .iter()
+            .filter(|(_, n)| string(n, "kind") == "decision")
+            .map(|(k, _)| k.as_str())
+            .collect();
+        decision_ids.sort_by(|a, b| compare_semantic_text(a, b));
+        for dec_id in decision_ids {
+            let Some(decision) = observed.model.nodes.get(dec_id) else {
+                continue;
+            };
+            let justifies_preserved = values(decision, "relations").any(|rel| {
+                rel["kind"] == "justifies"
+                    && rel["to"]
+                        .as_str()
+                        .is_some_and(|t| preserved_set.contains(t))
+            });
+            let dec_status = string(decision, "status");
+            let is_superseded = superseded_targets.contains(dec_id)
+                || dec_status == "contradicted"
+                || dec_status == "stale";
+            if justifies_preserved && is_superseded {
+                findings.push(json!({
+                    "kind": "superseded_decision",
+                    "severity": if superseded_decision_severity == "block" { "block" } else { "warn" },
+                    "message": format!("active change relies on superseded/contradicted decision \"{dec_id}\""),
+                    "refs": [dec_id],
+                }));
+            }
+        }
+    }
+
     // Required evidence
     let mut ev_ids: Vec<&str> = strings(contract, "requiresEvidence").collect();
     ev_ids.sort_by(|a, b| compare_semantic_text(a, b));
@@ -863,7 +920,11 @@ fn run_close(args: &ParsedArgs<'_>) -> Option<i32> {
     }
     let pointer = root.join(".semctx/working/active-change.sem");
     if let Ok(content) = fs::read_to_string(&pointer)
-        && content.contains(&id)
+        && content.lines().any(|line| {
+            line.trim()
+                .strip_prefix("change ")
+                .is_some_and(|rest| rest.trim() == id)
+        })
     {
         let _ = fs::remove_file(&pointer);
     }

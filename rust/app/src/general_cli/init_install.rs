@@ -43,16 +43,17 @@ const DEVCONTAINER_SNIPPET: &str = r#"{
 "#;
 
 pub(super) fn run_init(args: &ParsedArgs<'_>) -> Option<i32> {
-    run_init_inner(args, false)
+    run_init_inner(args, false, false)
 }
 
-fn run_init_inner(args: &ParsedArgs<'_>, allow_plain: bool) -> Option<i32> {
+fn run_init_inner(args: &ParsedArgs<'_>, allow_plain: bool, silent: bool) -> Option<i32> {
     let dry_run = args.flag_bool("dry-run");
     let force = args.flag_bool("force");
     let polyglot = args.flag_bool("polyglot");
     let preset = args.flag_string("preset");
-    let with_gha = args.flag_bool("with-github-action");
-    let with_claude = args.flag_bool("with-claude-code");
+    let preset_github_claude = preset == Some("github-claude");
+    let with_gha = args.flag_bool("with-github-action") || preset_github_claude;
+    let with_claude = args.flag_bool("with-claude-code") || preset_github_claude;
     let with_devcontainer = args.flag_bool("with-devcontainer");
     if !allow_plain
         && !dry_run
@@ -214,26 +215,28 @@ fn run_init_inner(args: &ParsedArgs<'_>, allow_plain: bool) -> Option<i32> {
             return Some(emit_error("IO_ERROR", error.to_string()));
         }
     }
-    if args.flag_bool("json") {
-        return Some(print_json(&json!({
-            "initialized": true,
-            "alreadyInitialized": already,
-            "root": root.to_string_lossy().replace('\\', "/"),
-            "preset": preset,
-            "polyglot": polyglot,
-            "config": config,
-        })));
+    if !silent {
+        if args.flag_bool("json") {
+            return Some(print_json(&json!({
+                "initialized": true,
+                "alreadyInitialized": already,
+                "root": root.to_string_lossy().replace('\\', "/"),
+                "preset": preset,
+                "polyglot": polyglot,
+                "config": config,
+            })));
+        }
+        println!("OK initialised .semctx/ at {}", root.display());
     }
-    println!("OK initialised .semctx/ at {}", root.display());
     Some(0)
 }
 
 pub(super) fn run_setup(args: &ParsedArgs<'_>) -> Option<i32> {
-    run_setup_inner(args, false)
+    run_setup_inner(args, false, false)
 }
 
-fn run_setup_inner(args: &ParsedArgs<'_>, allow_plain: bool) -> Option<i32> {
-    let init_code = run_init_inner(args, allow_plain)?;
+fn run_setup_inner(args: &ParsedArgs<'_>, allow_plain: bool, silent: bool) -> Option<i32> {
+    let init_code = run_init_inner(args, allow_plain, true)?;
     if init_code != 0 || args.flag_bool("dry-run") {
         return Some(init_code);
     }
@@ -243,19 +246,21 @@ fn run_setup_inner(args: &ParsedArgs<'_>, allow_plain: bool) -> Option<i32> {
     };
     match index_repository::index_for_setup(&root, json!("auto")) {
         Ok(outcome) => {
-            if args.flag_bool("json") {
-                return Some(print_json(&json!({
-                    "setup": true,
-                    "preset": args.flag_string("preset"),
-                    "index": outcome.payload,
-                    "selection": outcome.selection,
-                    "scope": outcome.scope,
-                })));
+            if !silent {
+                if args.flag_bool("json") {
+                    return Some(print_json(&json!({
+                        "setup": true,
+                        "preset": args.flag_string("preset"),
+                        "index": outcome.payload,
+                        "selection": outcome.selection,
+                        "scope": outcome.scope,
+                    })));
+                }
+                println!(
+                    "OK setup complete ({} nodes indexed)",
+                    outcome.payload["nodes"].as_u64().unwrap_or(0)
+                );
             }
-            println!(
-                "OK setup complete ({} nodes indexed)",
-                outcome.payload["nodes"].as_u64().unwrap_or(0)
-            );
             Some(0)
         }
         Err(error) => Some(emit_error("INDEX_ERROR", error.to_string())),
@@ -456,7 +461,7 @@ pub(super) fn run_install(args: &ParsedArgs<'_>) -> Option<i32> {
 
     let mut setup_status = "skipped";
     if !skip_setup && !dry_run {
-        if let Some(0) = run_setup_inner(args, true) {
+        if let Some(0) = run_setup_inner(args, true, true) {
             setup_status = "ok";
         } else {
             setup_status = "failed";

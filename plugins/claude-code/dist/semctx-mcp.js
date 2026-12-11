@@ -153,9 +153,14 @@ async function bootstrapReleaseBinary() {
   const archivePath = join(stage, asset);
   writeFileSync(archivePath, bytes);
   try {
+    const tarCandidates = process.platform === "win32"
+      ? [join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe")]
+      : ["/usr/bin/tar", "/bin/tar"];
+    const systemTar = tarCandidates.find((p) => isRegularFile(p));
+    if (!systemTar) return null;
     const extract = process.platform === "win32" && asset.endsWith(".zip")
-      ? spawnSync("tar", ["-xf", archivePath, "-C", stage], { stdio: "pipe" })
-      : spawnSync("tar", ["-xzf", archivePath, "-C", stage], { stdio: "pipe" });
+      ? spawnSync(systemTar, ["-xf", archivePath, "-C", stage], { stdio: "pipe", env: cleanEnv() })
+      : spawnSync(systemTar, ["-xzf", archivePath, "-C", stage], { stdio: "pipe", env: cleanEnv() });
     if (extract.status !== 0) return null;
     rmSync(archivePath, { force: true });
     if (!isRegularFile(join(stage, "bin", cliExe))) return null;
