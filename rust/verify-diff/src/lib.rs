@@ -981,7 +981,13 @@ fn compute_verification<'a>(
         .filter(|node| candidate(node, &files))
         .collect();
     let impacted_nodes = sorted_nodes(candidates.iter().copied().filter(|node| {
-        node.file_path
+        head.is_some_and(|coverage| {
+            config
+                .blocking_rules
+                .iter()
+                .any(|rule| coverage.lost(rule.when, node, &index))
+        }) || node
+            .file_path
             .is_some_and(|path| whole_files.contains(path))
             || node.range().is_none_or(|range| {
                 node.file_path

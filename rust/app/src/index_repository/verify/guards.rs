@@ -1,7 +1,7 @@
 use super::super::{EXTRACTOR_TIMEOUT, Failure, coded, extractor};
 use semctx_git_observation::{git_object_output, git_object_output_with_stdin};
 use semctx_index_publication::canonical_repository_path;
-use semctx_observed_diff::{DiffStatus, ParsedDiffChanges};
+use semctx_observed_diff::{DiffStatus, ParsedDiffChanges, UnscopedReason};
 use semctx_typescript_index::{capture_native_analysis_inputs, extract_native_analysis};
 use semctx_verify_diff::compute_range_base;
 use serde_json::{Value, json};
@@ -22,9 +22,12 @@ pub(super) fn apply_lost_guards(
     report: &mut Value,
 ) -> Result<(), Failure> {
     let removes_base = changes.files.iter().any(|file| {
-        (file.whole_file && file.status == DiffStatus::Deleted)
+        matches!(file.status, DiffStatus::Deleted | DiffStatus::Renamed)
             || file.hunks.iter().any(|hunk| hunk.old.lines > 0)
-    });
+    }) || changes
+        .unscoped
+        .iter()
+        .any(|block| block.reason == UnscopedReason::RenameOnly);
     if !removes_base {
         return Ok(());
     }

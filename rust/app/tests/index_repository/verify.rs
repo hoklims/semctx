@@ -711,3 +711,45 @@ fn verify_diff_range_does_not_duplicate_a_retained_guard_after_git_mv() {
     );
     assert_eq!(report["changedSymbols"].as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn verify_diff_range_recovers_a_removed_marker_without_body_changes() {
+    let source = "/** @invariant limit: keep amounts positive */\nexport function amount(n: number) { return Math.max(n, 0); }\n";
+    let (_temp, root, binary) = setup_git_ts_repo(source);
+    let base = git_head(&root);
+    for (marker, exit) in [
+        ("/** @invariant limit: use a floor */\n", 0),
+        ("/** @invariant replacement: use a floor */\n", 3),
+        ("", 3),
+    ] {
+        let body = source.split_once('\n').unwrap().1;
+        fs::write(root.join("src/service.ts"), format!("{marker}{body}")).unwrap();
+        git(&root, &["commit", "-qam", "change only the marker"]);
+        assert!(index(&binary, &root).status.success());
+        let report = verify_json(&binary, &root, &["--base", &base, "--head", "HEAD"], exit);
+        if exit == 0 {
+            assert_eq!(report["verdict"], "PASS", "{report}");
+        } else {
+            assert_eq!(report["verdict"], "BLOCK", "{report}");
+            assert_eq!(
+                report["findings"][0]["rule"],
+                "invariant_touched_without_test"
+            );
+            assert_eq!(report["changedSymbols"][0]["name"], "amount");
+        }
+    }
+}
+
+#[test]
+fn verify_diff_range_recovers_contracts_on_a_pure_rename() {
+    let (_temp, root, binary) = setup_git_ts_repo("export interface Order { amount: number }\n");
+    git(&root, &["mv", "src/service.ts", "src/moved.ts"]);
+    git(&root, &["commit", "-qm", "rename the public module"]);
+    assert!(index(&binary, &root).status.success());
+    let report = verify_json(&binary, &root, &["--base", "HEAD^", "--head", "HEAD"], 0);
+    assert_eq!(report["verdict"], "WARN", "{report}");
+    assert_eq!(
+        report["findings"][0]["nodeIds"],
+        json!(["sym:interface:src/service.ts:Order"])
+    );
+}
