@@ -27,7 +27,7 @@ jobs:
     r#"
         with:
           base: ${{ github.event.pull_request.base.sha }}
-          head: ${{ github.event.pull_request.head.sha }}
+          head: ${{ github.sha }}
 "#
 );
 
