@@ -116,6 +116,47 @@ pub fn local_verification(
     ));
     actions
 }
+pub const RELEASE_GROUPS: [&str; 6] = [
+    "bun-1",
+    "bun-2",
+    "bun-3",
+    "bun-4",
+    "rust-tools",
+    "rust-product",
+];
+
+/// Partition the full release inventory. Only the Bun suite is split by file.
+/// A new unclassified action stays mandatory in the first group.
+pub fn release_verification(
+    group: &str,
+    index: usize,
+    total: usize,
+    gate: &str,
+    root: &str,
+) -> Result<Vec<Action>> {
+    if total != RELEASE_GROUPS.len() || RELEASE_GROUPS.get(index) != Some(&group) {
+        return Err("invalid or incomplete release matrix".into());
+    }
+    let shard = if index < 4 {
+        format!("{}/4", index + 1)
+    } else {
+        String::new()
+    };
+    let actions: Vec<_> = local_verification("origin/main", true, &shard, gate, root)
+        .into_iter()
+        .filter(|action| match action.label.as_str() {
+            "tests" => index < 4,
+            "Rust formatting" | "Rust lints" | "Rust tests" => group == "rust-tools",
+            "native product tests" => group == "rust-product",
+            _ => index == 0,
+        })
+        .collect();
+    if actions.is_empty() {
+        return Err("empty release group".into());
+    }
+    Ok(actions)
+}
+
 pub fn verification(base: &str, skip_diff: bool, shard: &str, os: &str) -> Vec<Action> {
     let mut actions = vec![];
     if !skip_diff {
@@ -542,6 +583,47 @@ mod tests {
         r[0].steps[0].outcome.kind = "timeout".into();
         seal(&mut r[0]).unwrap();
         assert!(admit(&p, &r).is_err());
+    }
+    #[test]
+    fn release_partition_covers_each_local_action_and_all_four_bun_shards() {
+        let mut observed = vec![];
+        let mut shards = vec![];
+        for (index, group) in RELEASE_GROUPS.into_iter().enumerate() {
+            let actions = release_verification(group, index, 6, "gate", "root").unwrap();
+            for action in actions {
+                if action.label == "tests" {
+                    shards.push(action);
+                } else {
+                    observed.push(action);
+                }
+            }
+        }
+        let expected: Vec<_> = local_verification("origin/main", true, "", "gate", "root")
+            .into_iter()
+            .filter(|a| a.label != "tests")
+            .collect();
+        assert_eq!(observed, expected);
+        assert_eq!(shards.len(), 4);
+        for (idx, action) in shards.iter().enumerate() {
+            assert_eq!(
+                action,
+                &test_action(
+                    "tests",
+                    &["bun", "run", "test"],
+                    &format!("{}/4", idx + 1),
+                    std::env::consts::OS
+                )
+            );
+        }
+        for (group, index, total) in [
+            ("bun-1", 0, 5),
+            ("bun-1", 1, 6),
+            ("rust-tools", 4, 7),
+            ("other", 0, 6),
+            ("rust-product", 6, 6),
+        ] {
+            assert!(release_verification(group, index, total, "gate", "root").is_err());
+        }
     }
     #[test]
     fn local_full_verification_executes_native_tooling_and_product_discovery() {

@@ -111,14 +111,42 @@ const unconditionalReleaseStep = (step: WorkflowStep): boolean =>
   && step["working-directory"] === undefined
   && (step.shell === undefined || step.shell === "bash");
 
+const releaseVerifier = 'cargo run --manifest-path tools/gates/Cargo.toml --locked --release -- verify-release-group --group "$GROUP_NAME" --index "$GROUP_INDEX" --total "$GROUP_TOTAL" --receipt "$RUNNER_TEMP/source.json"';
+const releaseGroups = ["bun-1", "bun-2", "bun-3", "bun-4", "rust-tools", "rust-product"];
+
 const releaseVerificationProblems = (workflow: Workflow): string[] => {
   const verify = job(workflow, "verify");
   const directSteps = (command: string): number[] => verify.steps.flatMap((step, index) =>
     executableShell(step.run ?? "").trim() === command && unconditionalReleaseStep(step) ? [index] : [],
   );
-  const canonical = directSteps("bun run verify:pr -- --skip-diff");
+  const canonical = directSteps(releaseVerifier);
   const provision = directSteps("rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy");
   const problems = [];
+  if (verify["timeout-minutes"] !== 60 || verify["runs-on"] !== "ubuntu-latest"
+      || JSON.stringify(verify.strategy?.matrix) !== JSON.stringify({ group: releaseGroups })) {
+    problems.push("six release groups required");
+  }
+  const verifier = verify.steps[canonical[0] ?? -1];
+  if (verifier?.env?.GROUP_NAME !== "${{ matrix.group }}" || verifier?.env?.GROUP_INDEX !== "${{ strategy.job-index }}"
+      || verifier?.env?.GROUP_TOTAL !== "${{ strategy.job-total }}") {
+    problems.push("release group identity must come from the matrix");
+  }
+  const rg = verify.steps.findIndex(step => step.name === "Provision the source fallback dependency");
+  const upload = verify.steps.findIndex(step => step.uses?.startsWith("actions/upload-artifact@")
+    && step.with?.name === "release-source-${{ matrix.group }}" && step.with?.path === "${{ runner.temp }}/source.json"
+    && step.with?.["if-no-files-found"] === "error");
+  if (rg < 0 || !unconditionalReleaseStep(verify.steps[rg]!) || !(rg < canonical[0]! && canonical[0]! < upload)
+      || !unconditionalReleaseStep(verify.steps[upload]!)) problems.push("group prerequisites or receipt missing");
+  const build = job(workflow, "build-native");
+  const download = build.steps.findIndex(step => step.uses?.startsWith("actions/download-artifact@")
+    && step.with?.pattern === "release-source-*" && step.with?.path === "${{ runner.temp }}/source-groups"
+    && step.with?.["merge-multiple"] !== true);
+  const check = build.steps.findIndex(step => step.run === 'bun scripts/check-release-groups.ts "$RUNNER_TEMP/source-groups" "$GITHUB_SHA"');
+  const compile = build.steps.findIndex(step => step.name === "Build and archive platform native binaries");
+  if (!(download >= 0 && download < check && check < compile) || !unconditionalReleaseStep(build.steps[download]!)
+      || !unconditionalReleaseStep(build.steps[check]!) || build.if !== undefined || build["continue-on-error"] !== undefined) {
+    problems.push("every platform needs all six results");
+  }
   if (verify.if !== "github.repository == 'hoklims/semctx'" || verify["continue-on-error"] !== undefined
     || workflow.defaults !== undefined || verify.defaults !== undefined) {
     problems.push("release verification job must fail closed");
@@ -353,11 +381,37 @@ describe("release governance", () => {
     const steps = verify.steps;
     const nav = steps.findIndex((step) => step.name === "Provision pinned Rust navigation tests");
     expect(nav).toBeGreaterThan(0);
-    expect(nav).toBeLessThan(steps.findIndex((step) => step.run === "bun run verify:pr -- --skip-diff"));
+    expect(nav).toBeLessThan(steps.findIndex((step) => step.run === releaseVerifier));
     expect(unconditionalReleaseStep(steps[nav]!)).toBe(true);
     const reference = job(ciWorkflow, "gates").steps.find((step) => step.name === "Provision pinned Rust navigation tests");
     expect(reference?.run).toBeDefined();
     expect(steps[nav]?.run).toBe(reference?.run);
+  });
+
+  test("release provisions ripgrep before the portable tests", () => {
+    const steps = job(releaseWorkflow, "verify").steps;
+    const rg = steps.findIndex(step => step.name === "Provision the source fallback dependency");
+    expect(rg).toBeGreaterThan(0);
+    expect(rg).toBeLessThan(steps.findIndex(step => step.run === releaseVerifier));
+    expect(steps[rg]?.run?.trim()).toBe(
+      'if ! command -v rg >/dev/null 2>&1; then\n  sudo apt-get update\n  sudo apt-get install --no-install-recommends -y ripgrep\nfi\nrg --version',
+    );
+  });
+
+  test("missing, duplicate, reordered and unbound groups block the release", () => {
+    for (const group of [releaseGroups.slice(1), [...releaseGroups, "bun-1"],
+      [...releaseGroups.slice(0, -1), "bun-2"], [...releaseGroups].reverse()]) {
+      const mutant = structuredClone(releaseWorkflow);
+      job(mutant, "verify").strategy = { matrix: { group } };
+      expect(releaseVerificationProblems(mutant)).toContain("six release groups required");
+    }
+    for (const name of ["Verify all source groups", "Download all source groups", "Upload source group result"]) {
+      const mutant = structuredClone(releaseWorkflow);
+      const step = Object.values(mutant.jobs).flatMap(j => j.steps).find(s => s.name === name);
+      expect(step).toBeDefined();
+      step!.if = "false";
+      expect(releaseVerificationProblems(mutant)).not.toEqual([]);
+    }
   });
 
   test("the release Action must use the same downloaded binary as the npm launcher", () => {
@@ -586,14 +640,14 @@ describe("release governance", () => {
   });
 
   test.each([
-    "# bun run verify:pr -- --skip-diff",
-    'echo "bun run verify:pr -- --skip-diff"',
-    "bun run verify:pr -- --skip-diff || true",
-    "if false; then bun run verify:pr -- --skip-diff; fi",
+    "# " + releaseVerifier,
+    "echo " + releaseVerifier,
+    releaseVerifier + " || true",
+    "if false; then " + releaseVerifier + "; fi",
   ])("rejects a disabled release verifier: %s", (run) => {
     const mutant = structuredClone(releaseWorkflow);
     const verify = job(mutant, "verify").steps.find(
-      (step) => step.run === "bun run verify:pr -- --skip-diff",
+      (step) => step.run === releaseVerifier,
     );
     expect(verify).toBeDefined();
     verify!.run = run;
@@ -608,7 +662,7 @@ describe("release governance", () => {
   ])("rejects release verifier execution overrides: %j", (override) => {
     const mutant = structuredClone(releaseWorkflow);
     const verify = job(mutant, "verify").steps.find(
-      (step) => step.run === "bun run verify:pr -- --skip-diff",
+      (step) => step.run === releaseVerifier,
     );
     expect(verify).toBeDefined();
     Object.assign(verify!, override);
@@ -621,7 +675,7 @@ describe("release governance", () => {
       const mutant = structuredClone(releaseWorkflow);
       if (position === "before Rust provisioning") {
         const steps = job(mutant, "verify").steps;
-        const index = steps.findIndex((step) => step.run === "bun run verify:pr -- --skip-diff");
+        const index = steps.findIndex((step) => step.run === releaseVerifier);
         expect(index).toBeGreaterThan(-1);
         const [verify] = steps.splice(index, 1);
         steps.splice(0, 0, verify!);

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -8,6 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { checkReleaseGroups } from "../check-release-groups";
 
 const root = join(import.meta.dir, "..", "..");
 const workflowPath = join(root, ".github", "workflows", "release.yml");
@@ -76,6 +78,33 @@ npm() {
 }
 
 describe("native release delivery", () => {
+  test("requires one successful result from every group at the exact release commit", () => {
+    const root = mkdtempSync(join(tmpdir(), "semctx-release-groups-"));
+    temporaryDirectories.push(root);
+    const sha = "a".repeat(40);
+    const groups = ["bun-1", "bun-2", "bun-3", "bun-4", "rust-tools", "rust-product"];
+    for (const [index, group] of groups.entries()) {
+      expect(() => checkReleaseGroups(root, sha)).toThrow();
+      const directory = join(root, "release-source-" + group);
+      mkdirSync(directory);
+      writeFileSync(join(directory, "source.json"), JSON.stringify({
+        schema: 1, sha, group, index, total: groups.length, status: "passed",
+      }));
+    }
+    checkReleaseGroups(root, sha);
+    const last = join(root, "release-source-rust-product", "source.json");
+    const original = readFileSync(last, "utf8");
+    for (const defect of [{ sha: "b".repeat(40) }, { group: "bun-1" }, { index: 0 }, { total: 5 },
+      { schema: 2 }, { status: "failed" }, { status: "skipped" }, { status: "cancelled" }]) {
+      writeFileSync(last, JSON.stringify({ ...JSON.parse(original), ...defect }));
+      expect(() => checkReleaseGroups(root, sha)).toThrow();
+      writeFileSync(last, original);
+      checkReleaseGroups(root, sha);
+    }
+    mkdirSync(join(root, "release-source-unexpected"));
+    expect(() => checkReleaseGroups(root, sha)).toThrow();
+  });
+
   test("all four platforms must start the packed launcher before publishing", () => {
     const jobs = workflow.jobs;
     expect(jobs["stage-assets"]?.needs).toBe("pack-npm");

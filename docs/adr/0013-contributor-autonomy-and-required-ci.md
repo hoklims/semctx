@@ -95,12 +95,13 @@ accepted bounded migration plan. Issue
   can be accepted.
 - `zizmor` statically audits repository workflows as part of quality validation.
 
-### Native release amendment (2026-12-12, accepted for v0.5.0)
+### Native release amendment (2026-12-12, accepted for v0.5.0 and v0.5.1)
 
 The npm launcher and both plugins need the native archive on first use. Waiting for
 successful plugin installation before making the archive public creates a dependency
 cycle. The delivery sequence in `.github/workflows/release.yml` takes precedence over
-the historical ordering in ADR 0014 for this release.
+the historical ordering in ADR 0014 for these releases. The v0.5.0 workflow
+stopped before packaging. The v0.5.1 verification matrix follows ADR 0031.
 
 Read-only verification and platform builds produce four archives, `checksums.sha256`,
 `release-manifest.json` and a universal npm tarball with the release commit as `gitHead`.

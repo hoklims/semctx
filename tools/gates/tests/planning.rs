@@ -755,6 +755,63 @@ fn verify_pr_refuses_missing_root_before_launching_tools() {
 }
 
 #[test]
+fn release_group_writes_only_its_own_current_success() {
+    let repo = Repo::new();
+    let tools = repo.outer.join("release-tools");
+    fs::create_dir(&tools).unwrap();
+    fs::copy(
+        env!("CARGO_BIN_EXE_semctx-gates-fixture"),
+        tools.join(format!("bun{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(tools).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let output = repo.outer.join("source.json");
+    let log = repo.outer.join("release.log");
+    let run = |sha: &str, count: &str| {
+        Command::new(env!("CARGO_BIN_EXE_semctx-gates"))
+            .current_dir(&repo.root)
+            .args([
+                "verify-release-group",
+                "--group",
+                "bun-2",
+                "--index",
+                "1",
+                "--total",
+                count,
+                "--receipt",
+            ])
+            .arg(&output)
+            .env("GITHUB_SHA", sha)
+            .env("PATH", &path)
+            .env("SEMCTX_TEST_TOOL_LOG", &log)
+            .output()
+            .unwrap()
+    };
+    for (sha, count) in [("stale", "6"), (repo.base.as_str(), "5")] {
+        assert_eq!(run(sha, count).status.code(), Some(2));
+        assert!(!log.exists() && !output.exists());
+    }
+    let fail = log.with_extension("fail-tool7");
+    fs::write(&fail, "fail").unwrap();
+    let refused = run(&repo.base, "6");
+    assert_eq!(refused.status.code(), Some(7), "{refused:?}");
+    assert!(!output.exists());
+    fs::remove_file(fail).unwrap();
+    let success = run(&repo.base, "6");
+    assert!(success.status.success(), "{success:?}");
+    assert!(!String::from_utf8_lossy(&success.stdout).contains("all checks"));
+    let result: serde_json::Value = serde_json::from_slice(&fs::read(&output).unwrap()).unwrap();
+    assert_eq!(
+        result,
+        serde_json::json!({"schema":1,"group":"bun-2","sha":repo.base,"index":1,"total":6,"status":"passed"})
+    );
+    assert_eq!(run(&repo.base, "6").status.code(), Some(2));
+}
+
+#[test]
 fn verify_pr_piped_failure_preserves_the_action_diagnostic_and_exit_status() {
     let repository = Repo::new();
     fs::write(repository.outer.join("tools.fail-tool7"), "fail").unwrap();

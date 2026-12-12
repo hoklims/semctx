@@ -9,8 +9,12 @@ permissions: {}
 
 jobs:
   verify:
-    name: verify release source
+    name: verify release source (${{ matrix.group }})
     if: github.repository == 'hoklims/semctx'
+    strategy:
+      fail-fast: true
+      matrix:
+        group: [bun-1, bun-2, bun-3, bun-4, rust-tools, rust-product]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -100,7 +104,27 @@ jobs:
               environment.write(f"SEMCTX_TEST_RUST_TOOLCHAIN={sysroot}\n")
               environment.write(f"SEMCTX_TEST_RUST_TARGET={target}\n")
           PY
-      - run: bun run verify:pr -- --skip-diff
+      - name: Provision the source fallback dependency
+        shell: bash
+        run: |
+          if ! command -v rg >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y ripgrep
+          fi
+          rg --version
+      - name: Run the assigned source checks
+        shell: bash
+        env:
+          GROUP_NAME: ${{ matrix.group }}
+          GROUP_INDEX: ${{ strategy.job-index }}
+          GROUP_TOTAL: ${{ strategy.job-total }}
+        run: cargo run --manifest-path tools/gates/Cargo.toml --locked --release -- verify-release-group --group "$GROUP_NAME" --index "$GROUP_INDEX" --total "$GROUP_TOTAL" --receipt "$RUNNER_TEMP/source.json"
+      - name: Upload source group result
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-source-${{ matrix.group }}
+          path: ${{ runner.temp }}/source.json
+          if-no-files-found: error
 
   build-native:
     name: build native platform bundle (${{ matrix.target }})
@@ -142,6 +166,14 @@ jobs:
       - name: Provision the pinned Rust toolchain
         shell: bash
         run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Download all source groups
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-source-*
+          path: ${{ runner.temp }}/source-groups
+      - name: Verify all source groups
+        shell: bash
+        run: bun scripts/check-release-groups.ts "$RUNNER_TEMP/source-groups" "$GITHUB_SHA"
       - name: Build and archive platform native binaries
         shell: bash
         env:
