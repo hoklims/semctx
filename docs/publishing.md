@@ -47,6 +47,10 @@ The jobs use Node 24 and pinned npm. The verification gate covers TypeScript, ES
 workflow analysis, Python 3.10 compilation and portability smoke, tests, and plugin artifacts.
 
 Push a `codex/semctx-release-*` branch to run all six checks without publishing.
+The branch also runs the composite Action on a two-commit repository. Check that
+the `semctx-report` artifact contains `verify.json` with a `PASS` verdict and the
+changed function `sym:function:src/value.ts:value`. Require this run to succeed
+on the same commit as the six source checks before tagging.
 Download the six `release-source-*` result artifacts from that run, retaining the
 directory per artifact. Run `bun scripts/check-release-groups.ts <directory> <commit>`.
 Require a successful result and the exact PR checks on the same commit, then merge
