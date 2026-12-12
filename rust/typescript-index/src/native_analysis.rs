@@ -46,6 +46,8 @@ struct AnalysisInputs {
 pub struct CapturedAnalysisInputs {
     pub request: Value,
     pub input_hash: String,
+    /// Includes inherited configuration reads even when discovery excludes the path.
+    pub manifest: Value,
 }
 
 pub struct ExtractedAnalysis {
@@ -121,6 +123,7 @@ pub fn capture_native_analysis_inputs(
     Ok(CapturedAnalysisInputs {
         request: response.request,
         input_hash: format!("sha256:{:x}", hash.finalize()),
+        manifest: inputs.manifest,
     })
 }
 

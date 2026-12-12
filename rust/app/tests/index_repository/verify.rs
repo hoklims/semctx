@@ -893,6 +893,103 @@ fn verify_diff_range_does_not_duplicate_a_retained_guard_after_git_mv() {
     assert_eq!(report["changedSymbols"].as_array().unwrap().len(), 1);
 }
 
+fn configure_ts_globs(root: &Path) {
+    let config_file = root.join(".semctx/config.json");
+    let mut config: Value = serde_json::from_slice(&fs::read(&config_file).unwrap()).unwrap();
+    config["version"] = json!(2);
+    config["selectionMode"] = json!("globs-v1");
+    config["languages"] = json!({"typescript": "on"});
+    config["include"] = json!(["**/*.ts"]);
+    config["exclude"] = json!([]);
+    fs::write(config_file, config.to_string()).unwrap();
+}
+
+#[test]
+fn verify_diff_large_archive_refuses_unavailable_compiler_inputs() {
+    let (_temp, root, binary) = setup_git_ts_repo("export const amount = 1;\n");
+    configure_ts_globs(&root);
+    let large = format!("{{}}{}", " ".repeat(20 * 1024));
+    fs::write(root.join("runtime.json"), large).unwrap();
+    fs::File::create(root.join("archive.zip"))
+        .unwrap()
+        .set_len(16 * 1024 * 1024 + 1)
+        .unwrap();
+    git(&root, &["add", "-f", "archive.zip", "runtime.json"]);
+    for (tsconfig, source) in [
+        (
+            "{\"extends\":\"./runtime.json\"}",
+            "export const amount = 2;\n",
+        ),
+        (
+            "{}",
+            "/// <reference path=\"../runtime.json\" />\nexport const amount = 3;\n",
+        ),
+    ] {
+        fs::write(root.join("tsconfig.json"), tsconfig).unwrap();
+        fs::write(root.join("src/service.ts"), source).unwrap();
+        git(&root, &["add", "tsconfig.json", "src/service.ts"]);
+        git(
+            &root,
+            &["commit", "-qm", "reference an excluded asset from the base"],
+        );
+        let base = git_head(&root);
+        fs::write(root.join("src/service.ts"), "export const amount = 4;\n").unwrap();
+        git(&root, &["commit", "-qam", "edit service"]);
+        super::success(index(&binary, &root));
+        let output = verify_cli(
+            &binary,
+            &root,
+            &["--base", &base, "--head", "HEAD", "--json"],
+        );
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(
+            error.contains("GIT_ERROR") && error.contains("runtime.json"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn verify_diff_large_archive_preserves_a_removed_invariant() {
+    let body = "export function amount(n: number) { return Math.max(n, 0); }\n";
+    let (_temp, root, binary) = setup_git_ts_repo(&format!(
+        "/** @invariant limit: keep amounts positive */\n{body}"
+    ));
+    configure_ts_globs(&root);
+    // Four tracked copies of one compressible blob exhaust the complete
+    // stream budget without any individual blob exceeding its own limit.
+    for n in 0..4 {
+        let name = format!("archive-{n}.zip");
+        fs::File::create(root.join(&name))
+            .unwrap()
+            .set_len(16 * 1024 * 1024)
+            .unwrap();
+        git(&root, &["add", "-f", &name]);
+    }
+    git(&root, &["commit", "-qm", "add release archive"]);
+    let base = git_head(&root);
+    fs::write(root.join("src/service.ts"), body).unwrap();
+    git(&root, &["commit", "-qam", "remove the invariant"]);
+    super::success(index(&binary, &root));
+    let report = verify_json(&binary, &root, &["--base", &base, "--head", "HEAD"], 3);
+    assert_eq!(report["verdict"], "BLOCK", "{report}");
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(
+                |finding| finding["rule"] == "invariant_touched_without_test"
+                    && finding["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("base guard removed")
+            ),
+        "{report}"
+    );
+}
+
 #[test]
 fn verify_diff_range_recovers_a_removed_marker_without_body_changes() {
     let source = "/** @invariant limit: keep amounts positive */\nexport function amount(n: number) { return Math.max(n, 0); }\n";
