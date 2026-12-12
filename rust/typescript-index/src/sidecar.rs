@@ -1,0 +1,419 @@
+use crate::CapturedSources;
+use semctx_canonical::{canonical_json, digest_canonical};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+type Result<T> = std::result::Result<T, String>;
+
+fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
+    value[key].as_str().ok_or_else(|| format!("missing {key}"))
+}
+
+fn array<'a>(value: &'a Value, key: &str) -> Result<&'a [Value]> {
+    value[key]
+        .as_array()
+        .map(Vec::as_slice)
+        .ok_or_else(|| format!("missing {key}"))
+}
+
+fn utf16_sort<T>(values: &mut [T], key: impl Fn(&T) -> &str) {
+    values.sort_by(|left, right| key(left).encode_utf16().cmp(key(right).encode_utf16()));
+}
+
+fn manifest_digest(domain: &str, content: &str) -> String {
+    let mut digest = Sha256::new();
+    digest.update(format!("semctx:{domain}:v1\0"));
+    digest.update(content.as_bytes());
+    format!("sha256:{:x}", digest.finalize())
+}
+
+fn scope(
+    repository: &str,
+    paths: &[&str],
+    source: &Value,
+    language: &str,
+    dialect: Option<&str>,
+) -> Result<Value> {
+    let mut scope = json!({
+        "repositoryIdentity": repository,
+        "sourceStateDigest": digest_canonical(source)?,
+        "selectedPathSetDigest": digest_canonical(&json!(paths))?,
+        "selectedPaths": paths,
+        "language": language,
+    });
+    if let Some(version) = dialect {
+        scope["dialectVersion"] = json!(version)
+    }
+    Ok(scope)
+}
+
+fn occurrence_facts(batch: &Value) -> Result<(Value, BTreeMap<String, Vec<Value>>)> {
+    if batch["schema_version"] != 1
+        || batch["profile"] != "ordinary"
+        || batch["terminal"] != "complete"
+        || batch["complete"] != true
+    {
+        return Err("ordinary complete schema-v1 batch required".into());
+    }
+    let mut repository_fact = None;
+    let mut selected = BTreeMap::<String, Vec<Value>>::new();
+    for record in array(batch, "facts")? {
+        let kind = text(record, "record")?;
+        let payload = &record["payload"];
+        let mut fact = payload.as_object().cloned().ok_or("invalid fact payload")?;
+        fact.insert("factType".into(), json!(kind));
+        fact.insert("ordinal".into(), json!(0));
+        let evidence = array(payload, "evidence")?;
+        let path = payload["filePath"]
+            .as_str()
+            .or_else(|| evidence.first()?.get("filePath")?.as_str());
+        match (kind, text(payload, "kind")?, path) {
+            ("node", "repository", None) if evidence.is_empty() => {
+                if repository_fact.replace(Value::Object(fact)).is_some() {
+                    return Err("duplicate repository fact".into());
+                }
+            }
+            (
+                "node",
+                "module" | "test" | "function" | "class" | "interface" | "type" | "enum",
+                Some(path),
+            ) => {
+                if payload["tags"] != json!([]) || payload.get("boundedContext").is_some() {
+                    return Err("unsupported TypeScript sidecar marker".into());
+                }
+                if evidence.is_empty()
+                    || evidence
+                        .iter()
+                        .any(|reference| reference["filePath"] != path)
+                {
+                    return Err("unbound node evidence".into());
+                }
+                selected
+                    .entry(path.into())
+                    .or_default()
+                    .push(Value::Object(fact));
+            }
+            (
+                "edge",
+                semantic_kind @ ("belongs_to" | "declares" | "imports" | "calls" | "covers"
+                | "tested_by"),
+                Some(path),
+            ) => {
+                fact.remove("id");
+                if evidence.is_empty()
+                    || evidence
+                        .iter()
+                        .any(|reference| reference["filePath"] != path)
+                {
+                    return Err("unbound edge evidence".into());
+                }
+                let selected = selected.entry(path.into()).or_default();
+                if matches!(semantic_kind, "calls" | "covers" | "tested_by") {
+                    if payload["metadata"] != json!({}) {
+                        return Err("unsupported metadata on occurrence edge".into());
+                    }
+                    for reference in evidence {
+                        let mut occurrence = fact.clone();
+                        occurrence.insert("evidence".into(), json!([reference]));
+                        selected.push(Value::Object(occurrence));
+                    }
+                } else {
+                    if matches!(semantic_kind, "belongs_to" | "declares") && evidence.len() != 1 {
+                        return Err("unsupported structural edge multiplicity".into());
+                    }
+                    selected.push(Value::Object(fact));
+                }
+            }
+            _ => return Err("unsupported TypeScript sidecar fact".into()),
+        }
+    }
+    Ok((repository_fact.ok_or("missing repository fact")?, selected))
+}
+
+fn canonical_facts(facts: Vec<Value>) -> Result<Vec<Value>> {
+    let mut records = Vec::new();
+    for fact in facts {
+        let identity = if fact["factType"] == "node" {
+            text(&fact, "id")?.to_owned()
+        } else {
+            format!(
+                "{}:{}:{}",
+                text(&fact, "kind")?,
+                text(&fact, "from")?,
+                text(&fact, "to")?
+            )
+        };
+        records.push((identity, digest_canonical(&fact)?, fact));
+    }
+    records.sort_by(|a, b| {
+        a.0.encode_utf16()
+            .cmp(b.0.encode_utf16())
+            .then(a.1.cmp(&b.1))
+    });
+    Ok(records
+        .into_iter()
+        .enumerate()
+        .map(|(ordinal, (_, _, mut fact))| {
+            fact["ordinal"] = json!(ordinal);
+            fact
+        })
+        .collect())
+}
+
+struct Coordinates {
+    producer: Value,
+    config: String,
+    schema: String,
+}
+
+#[derive(Default)]
+struct SidecarParts {
+    profiles: Vec<Value>,
+    batches: Vec<Value>,
+    results: Vec<Value>,
+    ledger: Vec<Value>,
+}
+
+fn append_batch(
+    parts: &mut SidecarParts,
+    coordinates: &Coordinates,
+    scope: Value,
+    facts: Vec<Value>,
+) -> Result<()> {
+    let kinds = facts
+        .iter()
+        .map(|fact| text(fact, "kind"))
+        .collect::<Result<BTreeSet<_>>>()?;
+    let mut profiles = Vec::new();
+    let repository = scope["language"] == "repository";
+    for kind in &kinds {
+        let id = if repository {
+            format!(
+                "repository:{kind}:{}:{}",
+                text(&scope, "selectedPathSetDigest")?,
+                coordinates.schema
+            )
+        } else {
+            digest_canonical(
+                &json!({"factKind": kind, "scope": scope, "producer": coordinates.producer,
+                "producerConfigurationDigest": coordinates.config, "factSchemaDigest": coordinates.schema}),
+            )?
+        };
+        parts.profiles.push(json!({"profileId": id, "factKind": kind, "scope": scope, "producer": coordinates.producer,
+            "producerConfigurationDigest": coordinates.config, "factSchemaDigest": coordinates.schema,
+            "evidenceContract": "source-lines-v1", "resolutionSemantics": if repository { "structural-source-v1" } else { "typescript-static-r0-v1" },
+            "soundnessClaim": "best-effort-static", "completenessClaim": "producer-declared", "negativeEvidenceEligible": false, "label": "structural"}));
+        profiles.push(id);
+    }
+    let source = text(&scope, "sourceStateDigest")?;
+    let id = digest_canonical(
+        &json!({"scope": scope, "producer": coordinates.producer, "producerConfigurationDigest": coordinates.config,
+        "factSchemaDigest": coordinates.schema, "facts": facts}),
+    )?;
+    let result = digest_canonical(
+        &json!({"batchId": id, "sourceDigest": source, "producerConfigurationDigest": coordinates.config, "factSchemaDigest": coordinates.schema}),
+    )?;
+    parts.batches.push(json!({"schemaVersion": 1, "batchId": id, "scope": scope, "producer": coordinates.producer,
+        "producerConfigurationDigest": coordinates.config, "factSchemaDigest": coordinates.schema, "sourceDigest": source,
+        "factKinds": kinds, "capabilityProfileIds": profiles, "evidenceContract": "source-lines-v1", "facts": facts}));
+    parts.results.push(json!({"resultId": result, "status": "completed", "producer": coordinates.producer, "scope": scope, "factBatchId": id}));
+    Ok(())
+}
+
+pub(crate) fn build_sidecar(
+    capture: &CapturedSources,
+    batch: &Value,
+    dialect: &str,
+    artifact: &str,
+) -> Result<(Value, String)> {
+    if batch["producer_artifact_id"] != artifact {
+        return Err("TypeScript producer artifact identity changed".into());
+    }
+    let coordinates = Coordinates {
+        producer: json!({"identity": "@semantic-context/ts-analyzer/experimental-native-r0", "version": format!("{dialect}/{artifact}")}),
+        config: digest_canonical(&capture.config)?,
+        schema: digest_canonical(
+            &json!({"schemaVersion": 1, "facts": ["node", "edge"], "evidence": "source-lines-v1"}),
+        )?,
+    };
+    let (repository_fact, mut selected) = occurrence_facts(batch)?;
+    let repository = text(&repository_fact, "id")?.to_owned();
+    if repository_fact["metadata"]["root"].as_str().map(Path::new) != Some(capture.root()) {
+        return Err("TypeScript repository node root differs from captured sources".into());
+    }
+    let mut parts = SidecarParts::default();
+    append_batch(
+        &mut parts,
+        &coordinates,
+        scope(&repository, &[], &json!([]), "repository", None)?,
+        vec![repository_fact],
+    )?;
+    let mut input = BTreeMap::new();
+    for path in &capture.roots {
+        let content = capture
+            .files
+            .get(path)
+            .ok_or("missing captured root contents")?;
+        let relative = Path::new(path)
+            .strip_prefix(capture.root())
+            .map_err(|error| error.to_string())?
+            .to_str()
+            .ok_or("invalid source path")?
+            .replace('\\', "/");
+        let role = capture.roles.get(&relative).copied().unwrap_or("source");
+        let source = json!({"relPath": relative, "role": role, "language": null, "content": content.replace("\r\n", "\n")});
+        let mut source_scope = scope(
+            &repository,
+            &[&relative],
+            &source,
+            "typescript",
+            Some(dialect),
+        )?;
+        if capture.package.is_some() {
+            source_scope["workspaceUnitId"] = json!("workspace:.");
+        }
+        let facts = selected.remove(&relative).ok_or("missing source facts")?;
+        append_batch(
+            &mut parts,
+            &coordinates,
+            source_scope.clone(),
+            canonical_facts(facts)?,
+        )?;
+        parts.ledger.push(json!({"candidateIdentity": format!("typescript:{relative}"), "scope": source_scope,
+            "selectionDecision": "selected", "analysisOutcome": "analyzed", "selectionReasons": [], "analysisReasons": [],
+            "selectedProducer": coordinates.producer}));
+        input.insert(relative, source);
+    }
+    if !selected.is_empty() {
+        return Err("facts outside captured sources".into());
+    }
+    for (relative, &language) in &capture.excluded {
+        let reason = "LEGACY_UNSUPPORTED_EXTENSION";
+        let candidate = json!({"relPath": relative, "language": language, "selectionDecision": "excluded", "analysisOutcome": "not_applicable", "reason": reason});
+        let version = match language {
+            "javascript" => Some(dialect),
+            "python" => Some("<=3.12"),
+            _ => None,
+        };
+        let excluded_scope = scope(&repository, &[relative], &candidate, language, version)?;
+        parts.ledger.push(json!({"candidateIdentity": format!("{language}:{relative}"), "scope": excluded_scope,
+            "selectionDecision": "excluded", "analysisOutcome": "not_applicable", "selectionReasons": [reason], "analysisReasons": [reason]}));
+    }
+    let mut paths: Vec<_> = input.keys().map(String::as_str).collect();
+    utf16_sort(&mut paths, |path| path);
+    let files = json!(paths.iter().map(|path| &input[*path]).collect::<Vec<_>>());
+    let manifest_files = paths.iter().map(|path| {
+        let source = &input[*path];
+        Ok(json!({"path": path, "role": source["role"], "contentHash": manifest_digest("analysis-input-content", text(source, "content")?)}))
+    }).collect::<Result<Vec<_>>>()?;
+    let analysis_input_hash = manifest_digest(
+        "analysis-input-manifest",
+        &canonical_json(&json!({"config": capture.config, "files": manifest_files}))?,
+    );
+    let repository_scope = scope(&repository, &paths, &files, "repository", None)?;
+    utf16_sort(&mut parts.profiles, |row| {
+        row["profileId"].as_str().unwrap_or_default()
+    });
+    utf16_sort(&mut parts.batches, |row| {
+        row["batchId"].as_str().unwrap_or_default()
+    });
+    utf16_sort(&mut parts.results, |row| {
+        row["resultId"].as_str().unwrap_or_default()
+    });
+    utf16_sort(&mut parts.ledger, |row| {
+        row["candidateIdentity"].as_str().unwrap_or_default()
+    });
+    Ok((
+        json!({"schemaVersion": 1, "scope": repository_scope, "producerConfigurationDigest": coordinates.config,
+        "factSchemaDigest": coordinates.schema, "sourceDigest": text(&repository_scope, "sourceStateDigest")?,
+        "capabilityProfiles": parts.profiles, "discoveryLedger": parts.ledger, "producerResults": parts.results, "factBatches": parts.batches}),
+        analysis_input_hash,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn captured_batch() -> Value {
+        serde_json::from_str(include_str!("../tests/fixtures/aliased-reexport.stdin"))
+            .expect("captured TypeScript batch")
+    }
+
+    fn raw_edge<'a>(batch: &'a mut Value, kind: &str) -> &'a mut Value {
+        batch["facts"]
+            .as_array_mut()
+            .expect("raw facts")
+            .iter_mut()
+            .find(|row| row["record"] == "edge" && row["payload"]["kind"] == kind)
+            .map(|row| &mut row["payload"])
+            .expect("edge payload")
+    }
+
+    #[test]
+    fn preserves_call_occurrences_and_aggregated_import_evidence() {
+        let mut batch = captured_batch();
+        for kind in ["calls", "imports"] {
+            let evidence = raw_edge(&mut batch, kind)["evidence"]
+                .as_array_mut()
+                .expect("evidence list");
+            evidence.push(evidence[0].clone());
+        }
+        let (_, mut per_path) = occurrence_facts(&batch).expect("ordinary occurrences");
+        let facts = canonical_facts(per_path.remove("src/main.ts").expect("main facts"))
+            .expect("ordered facts");
+        let calls: Vec<_> = facts.iter().filter(|row| row["kind"] == "calls").collect();
+        let imports: Vec<_> = facts
+            .iter()
+            .filter(|row| row["kind"] == "imports")
+            .collect();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0]["evidence"], calls[1]["evidence"]);
+        assert_ne!(calls[0]["ordinal"], calls[1]["ordinal"]);
+        assert_eq!(imports.len(), 1);
+        assert_eq!(
+            imports[0]["evidence"]
+                .as_array()
+                .expect("evidence list")
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn refuses_edges_without_reconstructible_occurrences() {
+        let mut batch = captured_batch();
+        raw_edge(&mut batch, "calls")["metadata"] = json!({"origin": "unmodeled"});
+        assert_eq!(
+            occurrence_facts(&batch).expect_err("unmodeled occurrence metadata"),
+            "unsupported metadata on occurrence edge"
+        );
+        let mut batch = captured_batch();
+        let evidence = raw_edge(&mut batch, "declares")["evidence"]
+            .as_array_mut()
+            .expect("evidence list");
+        evidence.push(evidence[0].clone());
+        assert_eq!(
+            occurrence_facts(&batch).expect_err("unmodeled declaration multiplicity"),
+            "unsupported structural edge multiplicity"
+        );
+    }
+
+    #[test]
+    fn refuses_markers_carried_only_by_the_assembled_node() {
+        let mut batch = captured_batch();
+        let symbol = batch["facts"]
+            .as_array_mut()
+            .expect("facts")
+            .iter_mut()
+            .find(|row| row["payload"]["kind"] == "function")
+            .expect("function node");
+        symbol["payload"]["tags"] = json!(["critical"]);
+        assert_eq!(
+            occurrence_facts(&batch).expect_err("author tag is outside scope"),
+            "unsupported TypeScript sidecar marker"
+        );
+    }
+}

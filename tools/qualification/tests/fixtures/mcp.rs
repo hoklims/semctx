@@ -316,8 +316,60 @@ fn escaped_holder(marker: &str) {
 }
 #[cfg(target_os = "linux")]
 fn resource_counts() -> (usize, usize) {
-    (
-        std::fs::read_dir("/proc/self/task").unwrap().count(),
-        std::fs::read_dir("/proc/self/fd").unwrap().count(),
-    )
+    let descriptors = std::fs::read_dir("/proc/self/fd").unwrap().count();
+    (userspace_task_count(), descriptors)
+}
+
+#[cfg(target_os = "linux")]
+fn userspace_task_count() -> usize {
+    let tasks = Path::new("/proc/self/task");
+    let leader = tasks.join(std::process::id().to_string());
+    assert!(
+        task_has_userspace_memory(&leader),
+        "Linux task observation unavailable"
+    );
+    std::fs::read_dir(tasks)
+        .unwrap()
+        .filter(|entry| task_has_userspace_memory(&entry.as_ref().unwrap().path()))
+        .count()
+}
+
+#[cfg(target_os = "linux")]
+fn task_has_userspace_memory(task: &Path) -> bool {
+    let statm = match std::fs::read_to_string(task.join("statm")) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(error) => panic!("read Linux task memory counters: {error}"),
+    };
+    let mut fields = statm.split_ascii_whitespace();
+    let counters: [u64; 7] = std::array::from_fn(|_| fields.next().unwrap().parse().unwrap());
+    assert!(
+        fields.next().is_none(),
+        "unexpected Linux statm counter count"
+    );
+    // Linux do_exit can release the task's memory before removing its /proc entry.
+    // fs/proc/array.c reports seven zero counters for a task with no userspace memory.
+    assert!(
+        counters[0] != 0 || counters == [0; 7],
+        "invalid Linux statm counters"
+    );
+    counters[0] != 0
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn task_count_distinguishes_a_blocked_thread_from_an_exited_thread() {
+    let before = userspace_task_count();
+    let (ready, started) = std::sync::mpsc::channel();
+    let (release, blocked) = std::sync::mpsc::channel();
+    let thread = thread::spawn(move || {
+        ready.send(()).unwrap();
+        blocked.recv_timeout(Duration::from_secs(2)).unwrap();
+    });
+    started.recv_timeout(Duration::from_secs(2)).unwrap();
+    let while_blocked = userspace_task_count();
+    release.send(()).unwrap();
+    thread.join().unwrap();
+    assert_eq!(while_blocked, before + 1);
+    assert_eq!(userspace_task_count(), before);
 }

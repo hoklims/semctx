@@ -9,15 +9,17 @@
 #   4. DIAGNOSTICS           (a malformed .sem: check reports file:line:col, never crashes)
 #   5. DETERMINISM           (change verify --format json is byte-identical across runs)
 #
-# Runs in Git Bash (the semctx CLI runs under Bun). Usage:
-#   bash scripts/semantic-stress-test.sh            # uses this repo's CLI source
-#   SEMCTX_SRC=/abs/apps/cli/src/index.ts bash scripts/semantic-stress-test.sh
+# Build the native CLI with bun run cli:build, then run bash scripts/semantic-stress-test.sh.
 set -u
 
-# --- locate the semctx CLI (source; always current) ------------------------------------------------
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SEMCTX_SRC="${SEMCTX_SRC:-$SCRIPT_DIR/../apps/cli/src/index.ts}"
-semctx() { bun "$SEMCTX_SRC" "$@"; }
+SEMCTX_CLI="${SEMCTX_CLI:-$SCRIPT_DIR/../apps/cli/dist/index.js}"
+if [ ! -f "$SEMCTX_CLI" ]; then
+  printf 'CLI launcher not found at %s. Run bun run cli:build first.\n' "$SEMCTX_CLI" >&2
+  exit 1
+fi
+SEMCTX_CLI="$(cd "$(dirname "$SEMCTX_CLI")" && pwd)/$(basename "$SEMCTX_CLI")"
+semctx() { node "$SEMCTX_CLI" "$@"; }
 
 # --- pretty pass/fail -----------------------------------------------------------------------------
 PASS=0; FAIL=0
@@ -26,11 +28,13 @@ bad()  { FAIL=$((FAIL+1)); printf '  \033[31mFAIL\033[0m %s\n' "$1"; [ -n "${2:-
 jqf()  { python -c "import sys,json; d=json.load(sys.stdin); print(d$1)" 2>/dev/null; }
 
 # --- throwaway repo -------------------------------------------------------------------------------
-TMP="$(mktemp -d 2>/dev/null || echo "${TMPDIR:-/tmp}/semctx-stress-$$")"; mkdir -p "$TMP"
-cleanup() { [ "${KEEP:-0}" = "1" ] || rm -rf "$TMP"; }
+# Avoid assigning `TMP` directly: on Windows/MSYS2 `TMP` is an exported environment variable, so
+# overwriting it redirects child-process temp files into the repository being indexed.
+STRESS_DIR="$(mktemp -d 2>/dev/null || echo "${TMPDIR:-/tmp}/semctx-stress-$$")"; mkdir -p "$STRESS_DIR"
+cleanup() { [ "${KEEP:-0}" = "1" ] || rm -rf "$STRESS_DIR"; }
 trap cleanup EXIT
-echo "Stress repo: $TMP"
-cd "$TMP" || exit 1
+echo "Stress repo: $STRESS_DIR"
+cd "$STRESS_DIR" || exit 1
 
 cat > package.json <<'JSON'
 { "name": "stress", "type": "module", "version": "0.0.0" }
@@ -117,9 +121,9 @@ semctx index >/dev/null   # re-index so the linked test node exists
 semctx semantic check >/dev/null 2>&1 && ok "semantic check green with authored + linked model" || bad "check failed after authoring (links unresolved?)"
 
 : > empty.diff
-# verify_json <change-id> [source-flags...] : writes $TMP/o.json, echoes semctx's exit code
-verify_json() { semctx change verify "$@" --format json > "$TMP/o.json" 2>/dev/null; printf '%s' "$?"; }
-vjson() { jqf "$1" < "$TMP/o.json"; }
+# verify_json <change-id> [source-flags...] : writes $STRESS_DIR/o.json, echoes semctx's exit code
+verify_json() { semctx change verify "$@" --format json > "$STRESS_DIR/o.json" 2>/dev/null; printf '%s' "$?"; }
+vjson() { jqf "$1" < "$STRESS_DIR/o.json"; }
 
 # --- case 1: PARTIAL -> VERIFIED ------------------------------------------------------------------
 echo; echo "== case 1: PARTIAL -> VERIFIED =="
@@ -128,13 +132,13 @@ semctx change open change.reserve-safe \
   --preserves invariant.stock.no-negative \
   --requires proof.stock.reserve-test \
   --unknown unknown.stock.race >/dev/null
-C1="$(verify_json change.reserve-safe --from-file "$TMP/empty.diff")"; V1="$(vjson "['verdict']")"
+C1="$(verify_json change.reserve-safe)"; V1="$(vjson "['verdict']")"
 [ "$V1" = "PARTIAL" ] && [ "$C1" -eq 0 ] && ok "open unknown + pending proof -> PARTIAL (exit 0)" || bad "expected PARTIAL/exit0" "got $V1 / exit $C1"
 
 # obtain the proof (mark evidence tested) and resolve the unknown
 sed -i 's/status: declared/status: tested/' .semctx/semantic/evidence.sem
 semctx change update change.reserve-safe --resolve-unknown unknown.stock.race >/dev/null
-C1b="$(verify_json change.reserve-safe --from-file "$TMP/empty.diff")"; V1b="$(vjson "['verdict']")"
+C1b="$(verify_json change.reserve-safe)"; V1b="$(vjson "['verdict']")"
 [ "$V1b" = "VERIFIED" ] && [ "$C1b" -eq 0 ] && ok "proof obtained + unknown resolved -> VERIFIED (exit 0)" || bad "expected VERIFIED/exit0" "got $V1b / exit $C1b"
 
 # --- case 2: BLOCKED (critical invariant touched without a test) ----------------------------------
@@ -153,7 +157,7 @@ echo; echo "== case 3: STALE =="
 semctx change open change.stale \
   --statement "change with a drifted link" \
   --link sym:function:src/inventory.ts:deletedFunction:999 >/dev/null
-C3="$(verify_json change.stale --from-file "$TMP/empty.diff")"; V3="$(vjson "['verdict']")"
+C3="$(verify_json change.stale)"; V3="$(vjson "['verdict']")"
 [ "$V3" = "STALE" ] && [ "$C3" -eq 3 ] && ok "dangling repository link -> STALE (exit 3)" || bad "expected STALE/exit3" "got $V3 / exit $C3"
 
 # --- case 4: DIAGNOSTICS (malformed .sem -> check reports, never crashes) --------------------------
@@ -174,13 +178,13 @@ rm -f .semctx/semantic/assumptions.sem
 
 # --- case 5: DETERMINISM (byte-identical composed report across runs) ------------------------------
 echo; echo "== case 5: DETERMINISM =="
-R1="$(semctx change verify change.reserve-safe --from-file "$TMP/empty.diff" --format json 2>/dev/null)"
-R2="$(semctx change verify change.reserve-safe --from-file "$TMP/empty.diff" --format json 2>/dev/null)"
+R1="$(semctx change verify change.reserve-safe --format json 2>/dev/null)"
+R2="$(semctx change verify change.reserve-safe --format json 2>/dev/null)"
 [ "$R1" = "$R2" ] && [ -n "$R1" ] && ok "change verify --format json is byte-identical across runs" || bad "non-deterministic output"
 
 # --- summary --------------------------------------------------------------------------------------
 echo; echo "================ stress summary ================"
 printf '  passed: %s   failed: %s\n' "$PASS" "$FAIL"
-[ "${KEEP:-0}" = "1" ] && echo "  (repo kept at $TMP)"
+[ "${KEEP:-0}" = "1" ] && echo "  (repo kept at $STRESS_DIR)"
 [ "$FAIL" -eq 0 ] || exit 1
 echo "  all semantic-layer stress cases behaved as expected."

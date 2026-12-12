@@ -1,0 +1,5 @@
+{"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{"listChanged":true},"resources":{"listChanged":true}},"serverInfo":{"name":"semctx","version":"0.4.5"}},"jsonrpc":"2.0","id":1}
+{"result":{"tools":[]},"jsonrpc":"2.0","id":2}
+{"result":{},"jsonrpc":"2.0","id":3}
+{"jsonrpc":"2.0","id":4,"error":{"code":-32602,"message":"Tool missing not found"}}
+{"jsonrpc":"2.0","id":5,"error":{"code":-32601,"message":"Method not found"}}

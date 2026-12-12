@@ -44,7 +44,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ["**/*.test.ts", "**/test/**/*.ts"],
+    files: ["**/*.test.ts", "**/test/**/*.ts", "rust/*/tests/**/*.ts"],
     rules: {
       // Tests deliberately inspect untrusted JSON and forged protocol payloads.
       // Production sources retain the full type-aware unsafe-value rules.

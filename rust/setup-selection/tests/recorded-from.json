@@ -1,0 +1,32 @@
+{
+  "unit": "packages/app-services/src/setup-selection-port.ts",
+  "files": 2,
+  "fingerprint": "0786e24a44edec84",
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false
+  },
+  "cases": 125,
+  "cases_hash": "536d29c7c3a141d5",
+  "coverage": {
+    "lines": 136,
+    "reached": 136,
+    "files": [
+      {
+        "file": "packages/app-services/src/setup-scope.ts",
+        "lines": 114,
+        "reached": 114,
+        "missed": ""
+      },
+      {
+        "file": "packages/app-services/src/setup-selection-port.ts",
+        "lines": 22,
+        "reached": 22,
+        "missed": ""
+      }
+    ]
+  },
+  "generated": 125,
+  "dropped": 0,
+  "inapplicable": 0
+}

@@ -1,0 +1,26 @@
+{
+  "unit": "packages/core/src/canonical.ts",
+  "files": 1,
+  "fingerprint": "b5997a9fd2343a04",
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false
+  },
+  "cases": 792,
+  "cases_hash": "22f740964491b424",
+  "coverage": {
+    "lines": 54,
+    "reached": 53,
+    "files": [
+      {
+        "file": "packages/core/src/canonical.ts",
+        "lines": 54,
+        "reached": 53,
+        "missed": "27"
+      }
+    ]
+  },
+  "generated": 792,
+  "dropped": 0,
+  "inapplicable": 0
+}

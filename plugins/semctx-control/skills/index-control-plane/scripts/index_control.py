@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -889,6 +890,7 @@ def routing_advisory(
     host: str = "codex",
     home: Path | None = None,
     verify_expired: bool = False,
+    native_intent: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     repo = fast_worktree_root(root)
     paths = _shared_state_paths_fast(repo, home=home)
@@ -988,6 +990,10 @@ def routing_advisory(
         }
         if probed:
             providers[name]["consumer_verdict"] = consumer.get("verdict")
+            if native_intent is not None and name == "semctx" and usable:
+                binding = consumer.get("native_intent")
+                if isinstance(binding, dict):
+                    native_intent.update(binding)
         if name == "graphify":
             providers[name]["graph_path"] = str(paths.providers / "graphify" / "graphify-out" / "graph.json")
             providers[name]["query_index_path"] = evidence.get("query_index_path") or str(
@@ -1204,11 +1210,11 @@ def resolve_semctx_command(host: str, *, home: Path | None = None) -> list[str] 
     override = os.environ.get("INDEX_CONTROL_SEMCTX")
     if override:
         return [override]
-    bun = shutil.which("bun") or shutil.which("bun.exe")
-    if bun:
+    node = shutil.which("node") or shutil.which("node.exe")
+    if node:
         declared, script = _semctx_plugin_script(host, (home or Path.home()).resolve())
         if declared:
-            return [bun, str(script)] if script else None
+            return [node, str(script)] if script else None
     found = shutil.which("semctx")
     return [found] if found else None
 
@@ -1228,6 +1234,39 @@ def semctx_toolchain(*, home: Path | None = None) -> list[list[str]]:
     return commands
 
 
+NATIVE_INTENT_MAX_EXECUTABLE_BYTES = 32 * 1024 * 1024
+
+
+def native_intent_identity(executable: list[str]) -> dict[str, str] | None:
+    configured = os.environ.get("INDEX_CONTROL_NATIVE_INTENT_EXECUTABLE")
+    if len(executable) != 1 or configured != executable[0]:
+        return None
+    path = Path(configured)
+    if not path.is_absolute():
+        return None
+    try:
+        resolved = path.resolve(strict=True)
+        metadata = resolved.stat()
+        if not stat.S_ISREG(metadata.st_mode) or not 0 < metadata.st_size <= NATIVE_INTENT_MAX_EXECUTABLE_BYTES:
+            return None
+        digest = hashlib.sha256()
+        remaining = NATIVE_INTENT_MAX_EXECUTABLE_BYTES
+        with resolved.open("rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if not stat.S_ISREG(opened.st_mode) or opened.st_size != metadata.st_size:
+                return None
+            while chunk := stream.read(min(1024 * 1024, remaining + 1)):
+                if len(chunk) > remaining:
+                    return None
+                digest.update(chunk)
+                remaining -= len(chunk)
+        if NATIVE_INTENT_MAX_EXECUTABLE_BYTES - remaining != opened.st_size:
+            return None
+        return {"executable": str(resolved), "sha256": digest.hexdigest()}
+    except OSError:
+        return None
+
+
 def probe_semctx_consumer(
     host: str,
     root: Path,
@@ -1241,6 +1280,7 @@ def probe_semctx_consumer(
     if not executable:
         return {"host": host, "status": "FAILED", "reasons": ["SEMCTX_EXECUTABLE_MISSING"]}
     command = [*executable, "status", "--json"]
+    identity = native_intent_identity(executable)
     execution = runner(command, root, {}, timeout_seconds)
     result: dict[str, Any] = {
         "host": host,
@@ -1275,6 +1315,18 @@ def probe_semctx_consumer(
     result["upstream_reasons"] = upstream_reasons
     if verdict in READY_STATES:
         result["status"] = "READY"
+        seal = (payload or {}).get("freshnessSeal")
+        seal_hash = seal.get("sealHash") if isinstance(seal, dict) else None
+        if (
+            identity is not None
+            and payload.get("schemaVersion") == 1
+            and payload.get("kind") == "control_freshness_status"
+            and verdict == "FRESH"
+            and isinstance(seal_hash, str)
+            and re.fullmatch(r"sha256:[0-9a-f]{64}", seal_hash)
+            and native_intent_identity(executable) == identity
+        ):
+            result["native_intent"] = {**identity, "seal_hash": seal_hash}
     elif verdict in STALE_STATES:
         result["status"] = "STALE"
         result["reasons"].extend(str(reason) for reason in upstream_reasons)

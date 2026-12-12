@@ -1,0 +1,5 @@
+goal goal.release
+  statement: New goal
+  preserves: invariant.retained
+invariant invariant.retained
+  statement: This is retained

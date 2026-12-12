@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import {
@@ -43,7 +43,7 @@ describe("OMP standard plugin manifests (ADR 0020)", () => {
     expect(manifest.extensions).toBeUndefined();
   });
 
-  test("mcp.json is a closed Agent Plugins 1.0.0 stdio config: PLUGIN_ROOT-pinned Bun cwd and bundle arg, no cwd field, no SEMCTX_ROOT", () => {
+  test("mcp.json is a closed Agent Plugins 1.0.0 stdio config: PLUGIN_ROOT Node launcher, no cwd field, no SEMCTX_ROOT", () => {
     const mcp = json<{ $schema: string; mcpServers: Record<string, Record<string, unknown>> }>(
       "plugins/claude-code/mcp.json",
     );
@@ -53,10 +53,8 @@ describe("OMP standard plugin manifests (ADR 0020)", () => {
     const server = mcp.mcpServers.semctx!;
     expect(Object.keys(server).sort()).toEqual(["args", "command", "type"]);
     expect(server.type).toBe("stdio");
-    expect(server.command).toBe("bun");
-    // Bun's own `--cwd` (not a manifest `cwd` field) keeps the analysed checkout's `bunfig.toml`
-    // preload scripts and `.env` out of the server process (plugins/launch-isolation.test.ts).
-    expect(server.args).toEqual(["--cwd", "${PLUGIN_ROOT}", "${PLUGIN_ROOT}/dist/semctx-mcp.js"]);
+    expect(server.command).toBe("node");
+    expect(server.args).toEqual(["${PLUGIN_ROOT}/dist/semctx-mcp.js"]);
     expect(server.cwd).toBeUndefined();
     expect(server.env).toBeUndefined();
   });
@@ -138,9 +136,18 @@ describe("OMP embedded CLI shim (ADR 0020)", () => {
       mkdirSync(join(stagedRoot, "skills", "semctx-control", "scripts"), { recursive: true });
       cpSync(shimPath, join(stagedRoot, "skills", "semctx-control", "scripts", "omp-cli.mjs"));
 
+      execFileSync("cargo", ["build", "--manifest-path", resolve(repoRoot, "rust/app/Cargo.toml"), "--locked", "--bin", "semctx"], {
+        cwd: repoRoot,
+        stdio: "pipe",
+      });
       const cliVersion = json<{ version: string }>("apps/cli/package.json").version;
+      const binDir = join(stagedRoot, "dist", "bin");
+      mkdirSync(binDir, { recursive: true });
+      const exe = process.platform === "win32" ? ".exe" : "";
+      const fakeCli = join(binDir, `semctx${exe}`);
+      copyFileSync(resolve(repoRoot, "rust/app/target/debug/semctx" + exe), fakeCli);
       const result = execFileSync(
-        "bun",
+        "node",
         [join(stagedRoot, "skills", "semctx-control", "scripts", "omp-cli.mjs"), "--version"],
         { encoding: "utf8" },
       );
@@ -148,7 +155,7 @@ describe("OMP embedded CLI shim (ADR 0020)", () => {
     } finally {
       rmSync(stagingParent, { recursive: true, force: true });
     }
-  });
+  }, 120_000);
 });
 
 function createGuardedRepo(prefix: string): string {

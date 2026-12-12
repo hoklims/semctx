@@ -1,8 +1,7 @@
 #!/usr/bin/env node
-// GitHub Action adapter for semctx (ADR 0006). Pure Node (no bun:sqlite, no GitHub SDK):
-// it consumes the stable verify JSON report (ADR 0008) and produces GitHub annotations, a job
-// summary, and action outputs, then owns the fail-on exit code. The verify engine runs under
-// Bun in a prior composite step and writes the report; this adapter never analyses anything.
+// The composite action builds with Bun and runs the Rust CLI to write the stable verify JSON
+// report (ADR 0008). This Node adapter emits annotations, a job summary and action outputs,
+// then applies the exit policy.
 import { readFileSync, appendFileSync } from "node:fs";
 import { VerifyReportSchema } from "../dist/verify-report.mjs";
 

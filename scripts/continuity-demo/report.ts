@@ -70,7 +70,7 @@ export function renderContinuityReport(outcome: ContinuityDemoOutcome): string {
 function recipeSection(): string {
   return `## Prerequisites
 
-- \`bun\` on \`PATH\` (the packaged CLI runs as \`bun <cli path> <args>\`).
+- \`node\` on \`PATH\` when running \`dist/index.js\` (\`node <cli path> <args>\`), plus \`bun\` to run this repository script.
 - \`git\` on \`PATH\` (the fixture repository is real, disposable, and built with real Git commands).
 
 ## Recipes

@@ -118,10 +118,6 @@ const releaseVerificationProblems = (workflow: Workflow): string[] => {
   );
   const canonical = directSteps("bun run verify:pr -- --skip-diff");
   const provision = directSteps("rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy");
-  const build = verify.steps.findIndex((step) => executableShell(step.run ?? "")
-    .split("\n").some((line) => line.trim() === "bun run cli:build"));
-  const upload = verify.steps.findIndex((step) =>
-    step.uses?.startsWith("actions/upload-artifact@") && step.with?.name === "npm-package");
   const problems = [];
   if (verify.if !== "github.repository == 'hoklims/semctx'" || verify["continue-on-error"] !== undefined
     || workflow.defaults !== undefined || verify.defaults !== undefined) {
@@ -130,8 +126,25 @@ const releaseVerificationProblems = (workflow: Workflow): string[] => {
   if (canonical.length !== 1 || provision.length !== 1) {
     problems.push("unconditional pinned Rust provisioning and canonical verifier required");
   }
-  if (!(provision[0]! < canonical[0]! && canonical[0]! < build && build < upload)) {
-    problems.push("release verification must precede package build and upload");
+  const verifyBuild = verify.steps.findIndex((step) => executableShell(step.run ?? "")
+    .split("\n").some((line) => line.trim() === "bun run cli:build"));
+  const verifyUpload = verify.steps.findIndex((step) =>
+    step.uses?.startsWith("actions/upload-artifact@") && step.with?.name === "npm-package");
+  if (verifyBuild !== -1 || verifyUpload !== -1) {
+    if (!(provision[0]! < canonical[0]! && canonical[0]! < verifyBuild && verifyBuild < verifyUpload)) {
+      problems.push("release verification must precede package build and upload");
+    }
+  } else {
+    const buildNative = workflow.jobs["build-native"];
+    const packNpm = workflow.jobs["pack-npm"];
+    const packBuild = packNpm?.steps.findIndex((step) => executableShell(step.run ?? "")
+      .includes("scripts/build-cli-package.ts --release-manifest")) ?? -1;
+    const packUpload = packNpm?.steps.findIndex((step) =>
+      step.uses?.startsWith("actions/upload-artifact@") && step.with?.name === "npm-package") ?? -1;
+    if (!(provision[0]! < canonical[0]! && buildNative?.needs === "verify"
+      && packNpm?.needs === "build-native" && packBuild >= 0 && packBuild < packUpload)) {
+      problems.push("release verification must precede multi-platform native build and npm package upload");
+    }
   }
   return problems;
 };
@@ -148,6 +161,14 @@ const UPLOAD_ARTIFACT =
   "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2";
 const DOWNLOAD_ARTIFACT =
   "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2";
+const REQUIRED_PRODUCERS = ["plan", "gates", "rust-gates", "rust-product-gates"];
+const REQUIRE_PRODUCERS = [
+  'test "$PLAN_RESULT" = "success"',
+  'test "$GATES_RESULT" = "success"',
+  'test "$RUST_RESULT" = "success"',
+  'test "$RUST_PRODUCT_RESULT" = "success"',
+  "",
+].join("\n");
 
 describe("CI governance", () => {
   test("uses safe triggers, least privilege, and PR-only cancellation", () => {
@@ -223,7 +244,7 @@ describe("CI governance", () => {
     expect(ciWorkflow.jobs["semctx-required"]).toMatchObject({
       name: "semctx-required",
       if: "always()",
-      needs: ["plan", "gates", "rust-gates"],
+      needs: REQUIRED_PRODUCERS,
       "runs-on": "ubuntu-latest",
       "timeout-minutes": 10,
     });
@@ -232,8 +253,9 @@ describe("CI governance", () => {
       PLAN_RESULT: "${{ needs.plan.result }}",
       GATES_RESULT: "${{ needs.gates.result }}",
       RUST_RESULT: "${{ needs.rust-gates.result }}",
+      RUST_PRODUCT_RESULT: "${{ needs.rust-product-gates.result }}",
     });
-    expect(required?.run).toBe('test "$PLAN_RESULT" = "success"\ntest "$GATES_RESULT" = "success"\ntest "$RUST_RESULT" = "success"\n');
+    expect(required?.run).toBe(REQUIRE_PRODUCERS);
     expect(ci).not.toMatch(/uses:\s+\S+@v\d/);
   });
 
@@ -246,12 +268,17 @@ describe("CI governance", () => {
       const workflow = Bun.YAML.parse(source) as Workflow;
       const required = job(workflow, "semctx-required");
       expect(required.if).toBe("always()");
-      expect(required.needs).toEqual(["plan", "gates", "rust-gates"]);
-      expect(required.steps[0]?.run).toBe('test "$PLAN_RESULT" = "success"\ntest "$GATES_RESULT" = "success"\ntest "$RUST_RESULT" = "success"\n');
+      expect(required.needs).toEqual(REQUIRED_PRODUCERS);
+      expect(required.steps[0]?.run).toBe(REQUIRE_PRODUCERS);
     };
     assertRequired(ci);
     for (const mutant of [
-      ci.replace("needs: [plan, gates, rust-gates]", "needs: [gates, rust-gates]"),
+      ...REQUIRED_PRODUCERS.map(producer => ci.replace(
+        `needs: [${REQUIRED_PRODUCERS.join(", ")}]`,
+        `needs: [${REQUIRED_PRODUCERS.filter(name => name !== producer).join(", ")}]`,
+      )),
+      ci.replace('test "$RUST_RESULT" = "success"', "true"),
+      ci.replace('test "$RUST_PRODUCT_RESULT" = "success"', "true"),
       ci.replace('test "$GATES_RESULT" = "success"', "true"),
       ci.replace("name: semctx-required\n    if: always()", "name: semctx-required\n    if: success()"),
     ]) {
@@ -432,6 +459,8 @@ describe("release governance", () => {
 
   test("separates read-only verification, OIDC publication, and repository promotion", () => {
     const verify = job(releaseWorkflow, "verify");
+    const buildNative = job(releaseWorkflow, "build-native");
+    const packNpm = job(releaseWorkflow, "pack-npm");
     const publish = job(releaseWorkflow, "publish");
     const registryReady = job(releaseWorkflow, "registry-ready");
     const deliver = job(releaseWorkflow, "deliver");
@@ -439,6 +468,10 @@ describe("release governance", () => {
 
     expect(releaseWorkflow.permissions).toEqual({});
     expect(verify.permissions).toEqual({ contents: "read" });
+    expect(buildNative.permissions).toEqual({ contents: "read" });
+    expect(buildNative.needs).toBe("verify");
+    expect(packNpm.permissions).toEqual({ contents: "read" });
+    expect(packNpm.needs).toBe("build-native");
     expect(publish.permissions).toEqual({ "id-token": "write" });
     expect(registryReady.permissions).toEqual({});
     expect(registryReady.needs).toBe("publish");
@@ -446,7 +479,7 @@ describe("release governance", () => {
     expect(deliver.needs).toBe("registry-ready");
     expect(promote.permissions).toEqual({ contents: "write" });
     expect(publish.environment).toBe("npm");
-    expect(publish.needs).toBe("verify");
+    expect(publish.needs).toBe("pack-npm");
     expect(promote.needs).toBe("deliver");
     expect(verify["timeout-minutes"]).toBe(60);
     expect(publish["timeout-minutes"]).toBe(10);
@@ -469,8 +502,10 @@ describe("release governance", () => {
     expect(release).toContain("no-cache: true");
     expect(release).toContain('"verifierSha": "$GITHUB_SHA"');
     expect(unpinnedActions(releaseWorkflow)).toEqual([]);
-    expect(bunSteps).toHaveLength(2);
+    expect(bunSteps).toHaveLength(4);
     expect(bunSteps.map((step) => step.with?.["bun-version"])).toEqual([
+      "1.4.3",
+      "1.4.3",
       "1.4.3",
       "1.4.3",
     ]);
@@ -539,16 +574,27 @@ describe("release governance", () => {
     expect(releaseVerificationProblems(mutant)).not.toEqual([]);
   });
 
-  test.each(["before Rust provisioning", "after package build", "after package upload"])(
+  test.each(["before Rust provisioning", "bypassed by native build", "after package upload"])(
     "rejects release verification %s",
     (position) => {
       const mutant = structuredClone(releaseWorkflow);
-      const steps = job(mutant, "verify").steps;
-      const index = steps.findIndex((step) => step.run === "bun run verify:pr -- --skip-diff");
-      expect(index).toBeGreaterThan(-1);
-      const [verify] = steps.splice(index, 1);
-      const target = position === "before Rust provisioning" ? 0 : steps.length - (position === "after package build" ? 1 : 0);
-      steps.splice(target, 0, verify!);
+      if (position === "before Rust provisioning") {
+        const steps = job(mutant, "verify").steps;
+        const index = steps.findIndex((step) => step.run === "bun run verify:pr -- --skip-diff");
+        expect(index).toBeGreaterThan(-1);
+        const [verify] = steps.splice(index, 1);
+        steps.splice(0, 0, verify!);
+      } else if (position === "bypassed by native build") {
+        delete job(mutant, "build-native").needs;
+      } else {
+        const packSteps = job(mutant, "pack-npm").steps;
+        const uploadIdx = packSteps.findIndex(
+          (step) => step.uses?.startsWith("actions/upload-artifact@") && step.with?.name === "npm-package",
+        );
+        expect(uploadIdx).toBeGreaterThan(-1);
+        const [upload] = packSteps.splice(uploadIdx, 1);
+        packSteps.unshift(upload!);
+      }
       expect(releaseVerificationProblems(mutant)).not.toEqual([]);
     },
   );

@@ -50,15 +50,15 @@ describe("compatibility declaration gate", () => {
     writeFileSync(lockPath, JSON.stringify(lock));
     expect(checkCompatibility(root)).toContain("apps/cli/package.json: version differs from bun.lock workspace metadata; regenerate bun.lock");
   });
-  test("rejects the historical Bun 1.3 typo outside the generated section", () => {
+  test("rejects a contradictory Node version outside the generated section", () => {
     const root = fixture();
-    replace(root, "apps/cli/README.md", "≥ 1.4.3", "≥ 1.3");
-    expect(checkCompatibility(root)).toContain("apps/cli/README.md: contradictory Bun requirement 1.3");
+    replace(root, "apps/cli/README.md", "≥ 22.12.0", "≥ 20.0.0");
+    expect(checkCompatibility(root)).toContain("apps/cli/README.md: contradictory Node requirement 20.0.0");
   });
   test("changing the package minimum without its consumers fails", () => {
     const root = fixture();
-    replace(root, "apps/cli/package.json", '">=1.4.3"', '">=1.5.0"');
-    expect(checkCompatibility(root)).toContain(".github/workflows/ci.yml: Bun pin differs from package minimum");
+    replace(root, "apps/cli/package.json", '">=22.12.0"', '">=25.0.0"');
+    expect(checkCompatibility(root)).toContain(".github/workflows/ci.yml: Node pin differs from package minimum");
   });
   test("rejects an untested host substituted in actual provisioning", () => {
     const root = fixture();
@@ -73,9 +73,9 @@ describe("compatibility declaration gate", () => {
   });
   test("rejects missing provisioning and duplicated documentation sections", () => {
     const root = fixture();
-    replace(root, ".github/workflows/ci.yml", "oven-sh/setup-bun@", "other/setup-bun@");
+    replace(root, ".github/workflows/ci.yml", "actions/setup-node@", "other/setup-node@");
     replace(root, "README.md", compatibilityBlock(), `${compatibilityBlock()}\n${compatibilityBlock()}`);
-    expect(checkCompatibility(root)).toContain(".github/workflows/ci.yml: Bun provisioning missing");
+    expect(checkCompatibility(root)).toContain(".github/workflows/ci.yml: Node provisioning missing");
     expect(checkCompatibility(root).some((error) => error.startsWith("README.md:"))).toBe(true);
   });
   test("the canonical gate stops on a real contradictory document before later gates", async () => {

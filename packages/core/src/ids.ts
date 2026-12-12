@@ -20,7 +20,8 @@ export function slugify(text: string): string {
     // eslint-disable-next-line no-control-regex
     .replace(/[^\x00-\x7f]/g, "")
     .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
+    .replace(/^-/, "")
+    .replace(/-$/, "");
   return base.length > 0 ? base.slice(0, 60) : "empty";
 }
 

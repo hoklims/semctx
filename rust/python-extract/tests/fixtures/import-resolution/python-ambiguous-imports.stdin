@@ -1,0 +1,1 @@
+[{"relPath": "src/a.py", "source": "from pkg import thing\nfrom .. import absent\nfrom . import c, d\nfrom . import c\nimport z, a\n"}, {"relPath": "pkg/__init__.py", "source": ""}, {"relPath": "pkg.py", "source": ""}, {"relPath": "src/c.py", "source": ""}, {"relPath": "src/d.py", "source": ""}]

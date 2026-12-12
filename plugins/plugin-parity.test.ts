@@ -26,12 +26,6 @@ function json<T>(path: string): T {
   return JSON.parse(read(path)) as T;
 }
 
-function typescriptLibs(plugin: "claude-code" | "semctx-control"): string[] {
-  return readdirSync(resolve(repoRoot, `plugins/${plugin}/dist/typescript-lib`))
-    .filter((name) => name.startsWith("lib") && name.endsWith(".d.ts"))
-    .sort();
-}
-
 function distFiles(
   plugin: "claude-code" | "semctx-control",
   relativeDir = "",
@@ -182,7 +176,7 @@ describe("Codex and Claude Code plugin parity", () => {
   test("hostCliLadder option-A invariants (Claude plugin rung, Codex no relative dist)", () => {
     const claude = hostCliLadder("claude-code");
     expect(claude).toContain("Plugin-bundled CLI");
-    expect(claude).toContain('bun "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js"');
+    expect(claude).toContain('node "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js"');
     expect(claude).toContain("semctx --version");
     // Plugin rung before global fallback in the ordered list.
     expect(claude.indexOf("Plugin-bundled CLI")).toBeLessThan(claude.indexOf("Global `semctx` on PATH"));
@@ -193,7 +187,7 @@ describe("Codex and Claude Code plugin parity", () => {
     // Agent-runnable fence must not teach relative plugin paths (prose may name them as forbidden).
     const codexFence = codex.match(/```text\n([\s\S]*?)```/)?.[1] ?? "";
     expect(codexFence.length).toBeGreaterThan(0);
-    expect(codexFence).not.toMatch(/bun\s+["']?\.\/dist\/semctx\.js/);
+    expect(codexFence).not.toMatch(/(?:bun|node)\s+["']?\.\/dist\/semctx\.js/);
     expect(codexFence).toContain("semctx --version");
     expect(codex).toContain("does **not** substitute a plugin-root path");
   });
@@ -248,7 +242,7 @@ describe("Codex and Claude Code plugin parity", () => {
 
     // Claude keeps the plugin-bundled placeholder rung.
     expect(claude).toContain("Plugin-bundled CLI");
-    expect(claude).toContain('bun "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js"');
+    expect(claude).toContain('node "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js"');
     expect(claude).toContain("semctx --version");
     expect(claude).toContain(hostCliLadder("claude-code").trim());
 
@@ -259,7 +253,7 @@ describe("Codex and Claude Code plugin parity", () => {
     expect(codex).not.toContain("CLAUDE_PLUGIN_ROOT");
     expect(codex).not.toContain("Plugin-bundled CLI");
     const codexFence = codex.match(/```text\n([\s\S]*?)```/)?.[1] ?? "";
-    expect(codexFence).not.toMatch(/bun\s+["']?\.\/dist\/semctx\.js/);
+    expect(codexFence).not.toMatch(/(?:bun|node)\s+["']?\.\/dist\/semctx\.js/);
     expect(codex).toContain("does **not** substitute a plugin-root path");
   });
 
@@ -498,15 +492,13 @@ describe("Codex and Claude Code plugin parity", () => {
     // checkout's `bunfig.toml` preload scripts and `.env` would run in the server process
     // (plugins/launch-isolation.test.ts).
     expect(codexMcp.mcpServers.semctx).toEqual({
-      command: "bun",
+      command: "node",
       args: ["./dist/semctx-mcp.js"],
       cwd: ".",
       default_tools_approval_mode: "writes",
     });
-    expect(claudeMcp.mcpServers.semctx.command).toBe("bun");
+    expect(claudeMcp.mcpServers.semctx.command).toBe("node");
     expect(claudeMcp.mcpServers.semctx.args).toEqual([
-      "--cwd",
-      "${CLAUDE_PLUGIN_ROOT}",
       "${CLAUDE_PLUGIN_ROOT}/dist/semctx-mcp.js",
     ]);
     expect(claudeMcp.mcpServers.semctx.env).toEqual({
@@ -516,24 +508,12 @@ describe("Codex and Claude Code plugin parity", () => {
     const codexDistFiles = distFiles("semctx-control");
     const claudeDistFiles = distFiles("claude-code");
     expect(claudeDistFiles).toEqual(codexDistFiles);
-    for (const required of [
-      "semctx-index-worker.js",
-      "semctx-mcp.js",
-      "semctx.js",
-      "semctx-shared.js",
-    ]) {
-      expect(codexDistFiles).toContain(required);
-    }
+    expect(codexDistFiles).toEqual(["semctx-mcp.js", "semctx.js"]);
     for (const path of codexDistFiles) {
       expect(readFileSync(resolve(repoRoot, `plugins/claude-code/dist/${path}`))).toEqual(
         readFileSync(resolve(repoRoot, `plugins/semctx-control/dist/${path}`)),
       );
     }
-    const codexLibs = typescriptLibs("semctx-control");
-    const claudeLibs = typescriptLibs("claude-code");
-    expect(codexLibs).toHaveLength(100);
-    expect(codexLibs).toContain("lib.d.ts");
-    expect(claudeLibs).toEqual(codexLibs);
     expect(codexManifest.version.split("+")[0]).toBe(claudeManifest.version.split("+")[0]);
     expect(claudeManifest.skills).toBeUndefined();
     expect(claudeManifest.hooks).toBeUndefined();

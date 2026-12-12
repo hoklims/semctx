@@ -1,0 +1,5 @@
+{"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-01-01", "io.modelcontextprotocol/clientCapabilities": {}}}}
+{"jsonrpc": "2.0", "id": 2, "method": "server/discover", "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}}
+{"jsonrpc": "2.0", "id": 3, "method": "initialize", "params": {}}
+{"jsonrpc": "2.0", "id": 4, "method": "tools/list", "params": {"cursor": 9}}
+{"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {}}

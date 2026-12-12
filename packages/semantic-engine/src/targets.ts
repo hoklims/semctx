@@ -139,6 +139,7 @@ export function loadTargetArtifact(root: string, targetId: string, revision: num
 export function createTargetProposal(
   root: string,
   input: TargetArchitectureProposalInputV1,
+  signal?: AbortSignal,
 ): TargetArchitectureArtifactV1 {
   const artifactWithoutHash: Omit<TargetArchitectureArtifactV1, "artifactHash"> = {
     schemaVersion: 1,
@@ -163,12 +164,17 @@ export function createTargetProposal(
     ...artifactWithoutHash,
     artifactHash: computeTargetArtifactHash(artifactWithoutHash),
   });
-  createImmutableArtifact(root, artifact);
+  createImmutableArtifact(root, artifact, signal);
   return artifact;
 }
 
-function createImmutableArtifact(root: string, artifact: TargetArchitectureArtifactV1): void {
+function createImmutableArtifact(
+  root: string,
+  artifact: TargetArchitectureArtifactV1,
+  signal?: AbortSignal,
+): void {
   const path = targetArtifactPath(root, artifact.targetId, artifact.revision);
+  signal?.throwIfAborted();
   prepareSafeTargetDirectory(root, artifact.targetId);
   if (existsSync(path)) refuse("target artifact revision already exists", {
     targetId: artifact.targetId,
@@ -188,6 +194,8 @@ function createImmutableArtifact(root: string, artifact: TargetArchitectureArtif
       closeSync(fd);
     }
     assertSafeArtifactDestination(root, artifact.targetId, path);
+    runTargetArtifactWriteTestHook("before_link", path);
+    signal?.throwIfAborted();
     linkSync(tmp, path);
     created = true;
     runTargetArtifactWriteTestHook("after_link_before_identity", path);
@@ -212,6 +220,7 @@ function createImmutableArtifact(root: string, artifact: TargetArchitectureArtif
       && existsSync(path)
       && stillSameFile(tmp, path)
     ) unlinkSync(path);
+    if (!created && signal?.aborted && error === signal.reason) throw error;
     if (!created && existsSync(path)) refuse("target artifact revision already exists", {
       targetId: artifact.targetId,
       revision: artifact.revision,
@@ -352,6 +361,7 @@ function refuse(message: string, details: Record<string, unknown> = {}): never {
 
 type TargetArtifactWriteTestStage =
   | "before_temp_open"
+  | "before_link"
   | "after_link_before_identity"
   | "before_post_write_validation";
 

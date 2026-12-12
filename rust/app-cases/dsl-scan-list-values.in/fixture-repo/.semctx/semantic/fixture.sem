@@ -1,0 +1,8 @@
+goal goal.checkout
+  statement: Keep [orders, payments] consistent
+  status: declared
+  requires: [evidence.test, evidence.review]
+evidence evidence.test
+  statement: Tests passed
+evidence evidence.review
+  statement: Reviewed

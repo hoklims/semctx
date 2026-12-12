@@ -1,0 +1,8 @@
+
+Dry run — no analysis, no artifact, no state change
+  base      : (none)
+  head      : HEAD
+  mergeBase : (n/a)
+  range     : working tree
+  format    : text
+  fail-on   : block

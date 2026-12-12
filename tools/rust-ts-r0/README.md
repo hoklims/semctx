@@ -42,6 +42,25 @@ filesystem; the independent verifier must compare them with its own inputs.
 This instrumentation does not establish absence of arbitrary operating-system
 reads or coherent acquisition of live files.
 
+Build a private npm preview with the native TypeScript command from the repository root.
+The compiler and command use the same Rust target and build from locally cached
+locked Cargo dependencies. The builder checks the SDK descriptor and its notices
+against [provenance.json](provenance.json) and reads the compiler notices from
+the Git revision selected by [Cargo.lock](Cargo.lock).
+
+```sh
+bun scripts/build-native-preview-package.ts PREVIEW_DIRECTORY \
+  --typescript-sdk tools/rust-ts-r0/sdk/sdk-input.json
+npm pack --ignore-scripts --pack-destination OUTPUT_DIRECTORY PREVIEW_DIRECTORY
+```
+
+Run `semctx-typescript-index analyze-preview-snapshot CASE_MODE REPOSITORY` from the
+installed preview. The repository needs a Git worktree with a Semctx v1 configuration.
+Choose `case-sensitive` or `case-insensitive` to match its filesystem. The command
+uses Git, the packaged compiler, and the packaged SDK descriptor at runtime.
+See [ADR 0037](../../docs/adr/0037-rust-gates-and-qualified-evidence.md) for product
+qualification requirements.
+
 The [selected optimized checkpoint](../../docs/research/rust-ts-r0/selection/README.md)
 records the macOS ARM64 artifact and its six DEV vectors. Separate semantic,
 source-parsing and module-configuration observations allow independent component

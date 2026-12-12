@@ -43,6 +43,9 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.3
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.12.0"
       - name: Provision the pinned Rust toolchain
         run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
       - name: Build the gate engine
@@ -91,6 +94,9 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.3
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.12.0"
       - name: Provision the pinned Rust toolchain
         run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
       - name: Build the gate engine
@@ -157,7 +163,7 @@ jobs:
                 sudo apt-get install --no-install-recommends -y ripgrep
                 ;;
               macOS) brew install ripgrep ;;
-              Windows) choco install ripgrep -y --no-progress ;;
+              Windows) cargo install ripgrep --version 15.1.0 --locked ;;
               *) exit 1 ;;
             esac
           fi
@@ -196,7 +202,7 @@ jobs:
     # Run 42925366244 (cb176402): Windows needed 50 minutes to reach step 13 and was cancelled at 60.
     # Run 46198452933 (bea8a453): Ubuntu reached comparators after 33 minutes and stopped at 40.
     # Keep bounded budgets; a complete passing run is still required on the candidate head.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 75 || matrix.os == 'macos-15' && 65 || 60 }}
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 90 || matrix.os == 'macos-15' && 85 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -205,7 +211,6 @@ jobs:
       run:
         shell: bash
     env:
-      QUALIFICATION_BIN: tools/qualification/target/release/semctx-qualification${{ matrix.os == 'windows-latest' && '.exe' || '' }}
       SEMCTX_PROCESS_HELPER: ${{ github.workspace }}/tools/gates/target/debug/semctx-gates${{ matrix.os == 'windows-latest' && '.exe' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -216,6 +221,9 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.3
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.12.0"
       - name: Provision the pinned Rust toolchain
         run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
       - name: Check Rust formatting and lints
@@ -244,17 +252,6 @@ jobs:
           cargo test --manifest-path tools/t00-ts7-oracle-emit-helpers/Cargo.toml --locked
           cargo test --manifest-path tools/t00-ts7-oracle-q-semantic/Cargo.toml --locked
           cargo test --manifest-path tools/t00-ts7-oracle-q-syntax/Cargo.toml --locked
-      - name: Discover and execute native product workspaces
-        env:
-          SEMCTX_NATIVE_EVIDENCE: ${{ runner.temp }}/native-r0-development
-        run: cargo run --manifest-path tools/gates/Cargo.toml --locked -- rust-test --root "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/native-product-tests.json"
-      - name: Retain native product discovery and execution
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: rust-product-tests-${{ matrix.os }}
-          path: ${{ runner.temp }}/native-product-tests.json
-          if-no-files-found: error
       - name: Execute all native T00 tests in release
         env:
           SEMCTX_NATIVE_EVIDENCE: ${{ runner.temp }}/native-r0-optimized
@@ -287,18 +284,63 @@ jobs:
           python -m unittest discover -s tools/rust-ts-r0/qualification/supplement -p 'test_*.py'
       - name: Require the tested source to remain unchanged
         run: git diff --exit-code HEAD
+
+  rust-product-gates:
+    needs: plan
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 90 || matrix.os == 'macos-15' && 85 || 60 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-15]
+    defaults:
+      run:
+        shell: bash
+    env:
+      QUALIFICATION_BIN: tools/qualification/target/release/semctx-qualification${{ matrix.os == 'windows-latest' && '.exe' || '' }}
+      SEMCTX_NATIVE_EXE: ${{ matrix.os == 'windows-latest' && '.exe' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.12.0"
+      - name: Provision the pinned Rust toolchain
+        run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+      - run: bun install --frozen-lockfile
+      - name: Discover and execute native product workspaces
+        env:
+          SEMCTX_NATIVE_EVIDENCE: ${{ runner.temp }}/native-r0-development
+        run: cargo run --manifest-path tools/gates/Cargo.toml --locked -- rust-test --root "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/native-product-tests.json"
+      - name: Retain native product discovery and execution
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-product-tests-${{ matrix.os }}
+          path: ${{ runner.temp }}/native-product-tests.json
+          if-no-files-found: error
+      - name: Require the tested source to remain unchanged
+        run: git diff --exit-code HEAD
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: rust-gate-plan
           path: ${{ runner.temp }}/plan
       - name: Build the candidate CLI and the native qualification runner
+        env:
+          SEMCTX_QUALIFICATION_OS: ${{ matrix.os }}
         run: |
-          bun run cli:build
+          bun scripts/build-native-product.ts "$RUNNER_TEMP/native-artifacts/$SEMCTX_QUALIFICATION_OS" --plan "$RUNNER_TEMP/plan/gate-plan.json"
           cargo build --manifest-path tools/qualification/Cargo.toml --locked --release
       - name: Qualify the actual CLI and MCP artifacts
         env:
           SEMCTX_QUALIFICATION_OS: ${{ matrix.os }}
-        run: '"$QUALIFICATION_BIN" --cli "$GITHUB_WORKSPACE/apps/cli/dist/index.js" --mcp "$GITHUB_WORKSPACE/plugins/semctx-control/dist/semctx-mcp.js" --runtime "$(bun -p process.execPath)" --out "$RUNNER_TEMP/qualification" --plan "$RUNNER_TEMP/plan/gate-plan.json" --os "$SEMCTX_QUALIFICATION_OS"'
+        run: '"$QUALIFICATION_BIN" --cli "$RUNNER_TEMP/native-artifacts/$SEMCTX_QUALIFICATION_OS/bin/semctx$SEMCTX_NATIVE_EXE" --mcp "$RUNNER_TEMP/native-artifacts/$SEMCTX_QUALIFICATION_OS/bin/semctx-mcp$SEMCTX_NATIVE_EXE" --runtime native --out "$RUNNER_TEMP/qualification" --plan "$RUNNER_TEMP/plan/gate-plan.json" --os "$SEMCTX_QUALIFICATION_OS"'
       - name: Retain the qualification evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -306,11 +348,18 @@ jobs:
           name: rust-qualification-${{ matrix.os }}
           path: ${{ runner.temp }}/qualification/
           if-no-files-found: error
+      - name: Retain the candidate native artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-native-artifacts-${{ matrix.os }}
+          path: ${{ runner.temp }}/native-artifacts/
+          if-no-files-found: error
 
   semctx-required:
     name: semctx-required
     if: always()
-    needs: [plan, gates, rust-gates]
+    needs: [plan, gates, rust-gates, rust-product-gates]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -319,10 +368,12 @@ jobs:
           PLAN_RESULT: ${{ needs.plan.result }}
           GATES_RESULT: ${{ needs.gates.result }}
           RUST_RESULT: ${{ needs.rust-gates.result }}
+          RUST_PRODUCT_RESULT: ${{ needs.rust-product-gates.result }}
         run: |
           test "$PLAN_RESULT" = "success"
           test "$GATES_RESULT" = "success"
           test "$RUST_RESULT" = "success"
+          test "$RUST_PRODUCT_RESULT" = "success"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -334,12 +385,6 @@ jobs:
         run: |
           cargo build --manifest-path tools/gates/Cargo.toml --locked --release
           cargo build --manifest-path tools/qualification/Cargo.toml --locked --release
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.3
-      - run: bun install --frozen-lockfile
-      - name: Rebuild the expected candidate artifact identity
-        run: bun run cli:build
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: rust-gate-plan
@@ -353,7 +398,12 @@ jobs:
         with:
           pattern: rust-qualification-*
           path: ${{ runner.temp }}/qualifications
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: rust-native-artifacts-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/native-artifacts
       - name: Verify all planned lane receipts
         run: tools/gates/target/release/semctx-gates aggregate --root "$GITHUB_WORKSPACE" --plan "$RUNNER_TEMP/plan/gate-plan.json" --receipts "$RUNNER_TEMP/receipts"
       - name: Verify all native qualification reports
-        run: tools/qualification/target/release/semctx-qualification verify --reports "$RUNNER_TEMP/qualifications" --plan "$RUNNER_TEMP/plan/gate-plan.json" --cli "$GITHUB_WORKSPACE/apps/cli/dist/index.js" --mcp "$GITHUB_WORKSPACE/plugins/semctx-control/dist/semctx-mcp.js"
+        run: tools/qualification/target/release/semctx-qualification verify --reports "$RUNNER_TEMP/qualifications" --plan "$RUNNER_TEMP/plan/gate-plan.json" --runtime native --native-artifacts "$RUNNER_TEMP/native-artifacts"

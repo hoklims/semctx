@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "kind": "semantic_check",
+  "ok": false,
+  "reasonCodes": [
+    "SEMANTIC_DSL_INVALID",
+    "ACTIVE_CHANGE_POINTER_MISSING"
+  ],
+  "diagnostics": [
+    {
+      "file": ".semctx/semantic/fixture.sem",
+      "line": 9,
+      "column": 3,
+      "severity": "error",
+      "code": "CHANGE_TARGET_REVISION_INVALID",
+      "message": "invalid target revision \"01\" (expected a positive decimal integer)"
+    }
+  ],
+  "duplicateIds": [],
+  "invalidIds": [],
+  "danglingReferences": [],
+  "staleLinks": [],
+  "lifecycleFindings": [
+    {
+      "code": "ACTIVE_CHANGE_POINTER_MISSING",
+      "severity": "warning",
+      "message": "One or more non-terminal change contracts exist without an active working pointer.",
+      "subjectIds": [
+        "change.checkout"
+      ]
+    }
+  ],
+  "anchorFindings": [],
+  "graphIndexed": false,
+  "counts": {
+    "nodes": 1,
+    "changes": 1,
+    "errors": 1,
+    "warnings": 1
+  }
+}

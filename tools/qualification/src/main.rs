@@ -8,7 +8,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 fn options() -> Result<(bool, BTreeMap<String, PathBuf>), String> {
@@ -111,19 +110,8 @@ fn native_entry(base: &Path, relative: &Path) -> Result<PathBuf, String> {
     }
     Ok(path)
 }
-fn native_expected(
-    options: &BTreeMap<String, PathBuf>,
-    os: &str,
-    plan: &str,
-) -> Result<(PathBuf, PathBuf), String> {
-    let root = required(options, "--native-artifacts")?;
-    if !root.is_absolute() {
-        return Err("--native-artifacts must be absolute".into());
-    }
-    // The caller chooses the trusted distribution root. Resolve aliases above it
-    // (for example macOS /var -> /private/var), then refuse links inside each OS cell.
-    let root = root.canonicalize().map_err(|e| e.to_string())?;
-    let base = root.join(os);
+fn native_expected(native_root: &Path, os: &str, plan: &str) -> Result<(PathBuf, PathBuf), String> {
+    let base = native_root.join(os);
     unlinked(&base)?;
     let manifest_path = base.join("artifact-manifest.json");
     unlinked(&manifest_path)?;
@@ -135,14 +123,12 @@ fn native_expected(
     }
     let cli = native_entry(&base, &manifest.cli)?;
     let mcp = native_entry(&base, &manifest.mcp)?;
-    Runtime::select(Path::new("native"), &cli, &mcp)?;
     Ok((cli, mcp))
 }
 fn verify_candidate_artifacts(
     report: &Report,
     expected_entries: (PathBuf, PathBuf),
-    native_root: Option<&Path>,
-    os: &str,
+    manifest_path: &Path,
 ) -> Result<(), String> {
     // Candidate checkout is the authority for shipped bundle bytes, not hashes asserted by reports.
     for (role, selected) in [expected_entries.0, expected_entries.1]
@@ -173,13 +159,7 @@ fn verify_candidate_artifacts(
                     continue;
                 }
                 let expected_artifact = artifact(&entry.path())?;
-                if report.runtime.kind() == "native"
-                    && entry.path()
-                        == native_root
-                            .ok_or("required argument --native-artifacts")?
-                            .join(os)
-                            .join("artifact-manifest.json")
-                {
+                if entry.path() == manifest_path {
                     continue;
                 }
                 let relative = entry
@@ -212,13 +192,9 @@ fn verify_raw_artifacts(report: &Report, value: &Value, dir: &Path) -> Result<()
     if raw.is_empty() {
         return Err("empty raw inventory".into());
     }
-    let runtime_observation = if report.runtime.kind() == "bun" {
-        "raw/001-runtime-version.json"
-    } else {
-        "raw/001-runtime-identity.json"
-    };
+    let runtime_observation = "raw/001-runtime-identity.json";
     if !raw.contains_key(runtime_observation) {
-        return Err("runtime version observation missing".into());
+        return Err("native runtime identity observation missing".into());
     }
     for (relative, expected_hash) in raw {
         let relative_path = Path::new(relative);
@@ -233,24 +209,12 @@ fn verify_raw_artifacts(report: &Report, value: &Value, dir: &Path) -> Result<()
         if expected_hash.as_str() != Some(digest(&bytes).as_str()) {
             return Err(format!("raw evidence modified: {relative}"));
         }
-        let _: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-        if relative == "raw/001-runtime-version.json" {
-            if report.runtime.kind() != "bun" {
-                return Err("Bun version observation in native report".into());
-            }
-            let observed: semctx_qualification::process::Observation =
-                serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-            if observed.code != Some(0)
-                || observed.timed_out
-                || observed.output_exceeded
-                || observed.stdout.trim() != "1.4.3"
-            {
-                return Err("unqualified Bun adapter runtime".into());
-            }
+        let observation: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        if relative.starts_with("raw/001-") && relative != runtime_observation {
+            return Err("unexpected initial runtime observation".into());
         }
-        if relative == "raw/001-runtime-identity.json"
-            && serde_json::from_slice::<Value>(&bytes).map_err(|e| e.to_string())?
-                != serde_json::to_value(&report.runtime).map_err(|e| e.to_string())?
+        if relative == runtime_observation
+            && observation != serde_json::to_value(&report.runtime).map_err(|e| e.to_string())?
         {
             return Err("native runtime identity observation mismatch".into());
         }
@@ -275,33 +239,18 @@ fn verify_reports(options: &BTreeMap<String, PathBuf>) -> Result<Value, String> 
     let expected = plan_id(&required(options, "--plan")?)?;
     let root = required(options, "--reports")?;
     let mut seen = BTreeSet::new();
-    let mut runtime_kinds = BTreeSet::new();
-    // Check the declared execution family before evaluating any OS-specific artifacts.
-    // A mixed matrix cannot silently promote Bun evidence into native qualification.
-    for entry in fs::read_dir(&root).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let value: Value = serde_json::from_slice(
-            &fs::read(entry.path().join("report.json")).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
-        runtime_kinds.insert(
-            value["runtime"]["kind"]
-                .as_str()
-                .ok_or("missing runtime kind")?
-                .to_owned(),
-        );
+    if options
+        .get("--runtime")
+        .is_some_and(|requested| requested != Path::new("native"))
+    {
+        return Err("qualification runtime must be native".into());
     }
-    if runtime_kinds.len() != 1 {
-        return Err("mixed native and Bun qualification runtimes".into());
+    let native_root = required(options, "--native-artifacts")?;
+    if !native_root.is_absolute() {
+        return Err("--native-artifacts must be absolute".into());
     }
-    let native_root = if runtime_kinds.contains("native") {
-        options
-            .get("--native-artifacts")
-            .map(|root| root.canonicalize().map_err(|e| e.to_string()))
-            .transpose()?
-    } else {
-        None
-    };
+    // Resolve aliases above the distribution root before refusing links inside each OS cell.
+    let native_root = native_root.canonicalize().map_err(|e| e.to_string())?;
     // Discover one report in each downloaded native-OS artifact, never recursively accept extras.
     for entry in fs::read_dir(&root).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
@@ -332,39 +281,25 @@ fn verify_reports(options: &BTreeMap<String, PathBuf>) -> Result<Value, String> 
             .remove("raw_artifacts");
         let report: Report = serde_json::from_value(typed).map_err(|e| e.to_string())?;
         validate_report(&report)?;
-        if let Some(requested) = options.get("--runtime")
-            && (requested == Path::new("native")) != (report.runtime.kind() == "native")
-        {
-            return Err("qualification runtime kind does not match admission mode".into());
-        }
         if report.status != "qualified" {
             return Err(format!("qualification failed on {os}"));
         }
-        let expected_entries = if let Runtime::Native { cli, mcp } = &report.runtime {
-            let (expected_cli, expected_mcp) = native_expected(options, os, &expected)?;
-            let expected = Runtime::select(Path::new("native"), &expected_cli, &expected_mcp)?;
-            if let Runtime::Native {
-                cli: expected_cli,
-                mcp: expected_mcp,
-            } = expected
-                && (cli.sha256 != expected_cli.sha256 || mcp.sha256 != expected_mcp.sha256)
-            {
-                return Err("native runtime entrypoint identity mismatch".into());
-            }
-            (expected_cli, expected_mcp)
-        } else {
-            (
-                options
-                    .get("--cli")
-                    .cloned()
-                    .unwrap_or_else(|| PathBuf::from("plugins/semctx-control/dist/semctx.js")),
-                options
-                    .get("--mcp")
-                    .cloned()
-                    .unwrap_or_else(|| PathBuf::from("plugins/semctx-control/dist/semctx-mcp.js")),
-            )
-        };
-        verify_candidate_artifacts(&report, expected_entries, native_root.as_deref(), os)?;
+        let expected_entries = native_expected(&native_root, os, &expected)?;
+        let expected_runtime = Runtime::select(
+            Path::new("native"),
+            &expected_entries.0,
+            &expected_entries.1,
+        )?;
+        let [cli, mcp] = report.runtime.identities();
+        let [expected_cli, expected_mcp] = expected_runtime.identities();
+        if cli.sha256 != expected_cli.sha256 || mcp.sha256 != expected_mcp.sha256 {
+            return Err("native runtime entrypoint identity mismatch".into());
+        }
+        verify_candidate_artifacts(
+            &report,
+            expected_entries,
+            &native_root.join(os).join("artifact-manifest.json"),
+        )?;
         verify_raw_artifacts(&report, &value, &dir)?;
     }
     if seen.len() != 3 {
@@ -375,7 +310,6 @@ fn verify_reports(options: &BTreeMap<String, PathBuf>) -> Result<Value, String> 
 fn artifact_identities(
     cli: &Path,
     mcp: &Path,
-    runtime: &Runtime,
 ) -> Result<Vec<semctx_qualification::Artifact>, String> {
     for path in [cli, mcp] {
         if !path.is_absolute() {
@@ -383,9 +317,6 @@ fn artifact_identities(
         }
     }
     let mut identities = vec![artifact(cli)?, artifact(mcp)?];
-    if let Runtime::Bun { identity, .. } = runtime {
-        identities.push(identity.clone());
-    }
     // Bind portable chunks, workers and compiler libraries as well as entrypoints.
     let mut pending = vec![
         cli.parent().ok_or("CLI has no parent")?.to_path_buf(),
@@ -415,32 +346,6 @@ fn artifact_identities(
     }
     Ok(identities)
 }
-fn record_runtime(runner: &mut Runner, root: &Path) -> Result<(), String> {
-    match runner.runtime.clone() {
-        Runtime::Bun { identity, .. } => {
-            let runtime_ob = semctx_qualification::process::run(
-                Command::new(&identity.path).arg("--version"),
-                root,
-                semctx_qualification::process::BUDGET,
-            )
-            .map_err(|e| e.to_string())?;
-            runner.record("runtime-version", &runtime_ob)?;
-            if runtime_ob.code == Some(0)
-                && !runtime_ob.timed_out
-                && !runtime_ob.output_exceeded
-                && runtime_ob.stdout.trim() == "1.4.3"
-            {
-                Ok(())
-            } else {
-                Err("legacy adapter requires exact Bun 1.4.3 qualification runtime".to_owned())
-            }
-        }
-        native @ Runtime::Native { .. } => {
-            runner.record("runtime-identity", &native)?;
-            Ok(())
-        }
-    }
-}
 fn main_run() -> Result<Value, String> {
     let (verifying, options) = options()?;
     if verifying {
@@ -457,7 +362,7 @@ fn main_run() -> Result<Value, String> {
     let cli = required(&options, "--cli")?;
     let mcp = required(&options, "--mcp")?;
     let runtime = Runtime::select(&required(&options, "--runtime")?, &cli, &mcp)?;
-    let identities = artifact_identities(&cli, &mcp, &runtime)?;
+    let identities = artifact_identities(&cli, &mcp)?;
     let out = reserve(&required(&options, "--out")?)?;
     let root = tempfile::Builder::new()
         .prefix("semctx-rust-qualification-")
@@ -471,8 +376,10 @@ fn main_run() -> Result<Value, String> {
         cases: vec![],
         next: 0,
     };
-    let runtime_ready = record_runtime(&mut runner, root.path());
-    let result = runtime_ready.and_then(|_| run(&mut runner, root.path()));
+    let runtime = runner.runtime.clone();
+    let result = runner
+        .record("runtime-identity", &runtime)
+        .and_then(|_| run(&mut runner, root.path()));
     let final_error = identities
         .iter()
         .try_for_each(|before| {
@@ -587,7 +494,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use semctx_qualification::{Artifact, Case};
+    use semctx_qualification::Case;
 
     fn raw_case(id: &str) -> Value {
         let verify = |path: &str, risk: bool| json!({"head":"HEAD","base":null,"range":null,"mergeBase":null,"changedFiles":[path],"verdict":if risk{"WARN"}else{"PASS"},"findings":if risk{json!([{"rule":"contract_changed_without_test","severity":"warn"}])}else{json!([])},"summary":{"blockCount":0,"warnCount":usize::from(risk)}});
@@ -610,36 +517,59 @@ mod tests {
         json!({"observation":{"code":code,"stdout":stdout,"stderr":stderr,"duration_ms":1,"timed_out":false,"output_exceeded":false}})
     }
 
-    fn sample(root: &Path) -> BTreeMap<String, PathBuf> {
+    fn native_sample(root: &Path) -> BTreeMap<String, PathBuf> {
+        native_sample_layout(root, "bin", "bin")
+    }
+
+    fn native_sample_layout(
+        root: &Path,
+        cli_directory: &str,
+        mcp_directory: &str,
+    ) -> BTreeMap<String, PathBuf> {
         let reports = root.join("reports");
-        fs::create_dir(&reports).unwrap();
-        let dist = root.join("dist");
-        fs::create_dir(&dist).unwrap();
-        fs::write(dist.join("semctx.js"), "fixture-cli").unwrap();
-        fs::write(dist.join("semctx-mcp.js"), "fixture-mcp").unwrap();
-        fs::write(dist.join("shared.js"), "fixture-shared").unwrap();
-        let artifacts = vec![
-            artifact(&dist.join("semctx.js")).unwrap(),
-            artifact(&dist.join("semctx-mcp.js")).unwrap(),
-            Artifact {
-                path: PathBuf::from("/runtime/bun"),
-                sha256: "a".repeat(64),
-            },
-            artifact(&dist.join("shared.js")).unwrap(),
-        ];
+        let expected_root = root.join("expected-native");
         let plan = root.join("plan.json");
         fs::write(&plan, json!({"plan_id":"b".repeat(64)}).to_string()).unwrap();
         for os in ["ubuntu-latest", "windows-latest", "macos-15"] {
+            let base = expected_root.join(os);
             let dir = reports.join(format!("native-{os}"));
-            fs::create_dir(&dir).unwrap();
-            fs::create_dir(dir.join("raw")).unwrap();
-            let mut raws = BTreeMap::new();
-            let version=json!({"code":0,"stdout":"1.4.3\n","stderr":"","timed_out":false,"output_exceeded":false,"duration_ms":1}).to_string();
-            fs::write(dir.join("raw/001-runtime-version.json"), &version).unwrap();
-            raws.insert(
-                "raw/001-runtime-version.json".to_owned(),
-                digest(version.as_bytes()),
-            );
+            fs::create_dir_all(dir.join("raw")).unwrap();
+            let suffix = if os == "windows-latest" { ".exe" } else { "" };
+            let cli_relative = Path::new(cli_directory).join(format!("semctx{suffix}"));
+            let mcp_relative = Path::new(mcp_directory).join(format!("semctx-mcp{suffix}"));
+            let cli = base.join(&cli_relative);
+            let mcp = base.join(&mcp_relative);
+            let mut supports = Vec::new();
+            for directory in BTreeSet::from([cli_directory, mcp_directory]) {
+                let bin = base.join(directory);
+                fs::create_dir_all(&bin).unwrap();
+                let support = bin.join("runtime-support.bin");
+                fs::write(&support, format!("native dependency for {os}/{directory}")).unwrap();
+                supports.push(artifact(&support).unwrap());
+            }
+            fs::write(&cli, format!("MZsynthetic cli artifact for {os}")).unwrap();
+            fs::write(&mcp, format!("MZsynthetic mcp artifact for {os}")).unwrap();
+            fs::write(
+                base.join("artifact-manifest.json"),
+                json!({
+                    "schema_version": 1,
+                    "plan_id": "b".repeat(64),
+                    "cli": cli_relative.to_string_lossy().replace('\\', "/"),
+                    "mcp": mcp_relative.to_string_lossy().replace('\\', "/")
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let mut artifacts = vec![artifact(&cli).unwrap(), artifact(&mcp).unwrap()];
+            let runtime = Runtime::Native {
+                cli: artifacts[0].clone(),
+                mcp: artifacts[1].clone(),
+            };
+            artifacts.extend(supports);
+            let relative = "raw/001-runtime-identity.json";
+            let bytes = serde_json::to_vec(&runtime).unwrap();
+            fs::write(dir.join(relative), &bytes).unwrap();
+            let mut raws = BTreeMap::from([(relative.to_owned(), digest(&bytes))]);
             let mut cases = Vec::new();
             for id in CASES {
                 let bytes = serde_json::to_vec(&raw_case(id)).unwrap();
@@ -675,12 +605,9 @@ mod tests {
                 arch: "test".into(),
                 host_os: semctx_qualification::lane_host_os(os).unwrap().into(),
                 host_arch: "test".into(),
-                adapter: "bun-legacy-explicit-1.4.3".into(),
-                runtime: Runtime::Bun {
-                    identity: artifacts[2].clone(),
-                    version: "1.4.3".into(),
-                },
-                artifacts: artifacts.clone(),
+                adapter: "native-explicit-v1".into(),
+                runtime,
+                artifacts,
                 cases,
                 host_activation: "not_observed".into(),
                 limitations: vec![],
@@ -693,67 +620,41 @@ mod tests {
         BTreeMap::from([
             ("--reports".into(), reports),
             ("--plan".into(), plan),
-            ("--cli".into(), dist.join("semctx.js")),
-            ("--mcp".into(), dist.join("semctx-mcp.js")),
+            ("--runtime".into(), PathBuf::from("native")),
+            ("--native-artifacts".into(), expected_root),
         ])
     }
+
     #[test]
     fn separate_cli_and_mcp_distributions_disambiguate_shared_dependency_names() {
         let root = tempfile::tempdir().unwrap();
-        let mut options = sample(root.path());
-        let old_cli = options["--cli"].clone();
-        let mcp_dir = options["--mcp"].parent().unwrap().to_path_buf();
-        let cli_dir = root.path().join("cli-distribution");
-        fs::create_dir(&cli_dir).unwrap();
-        let cli = cli_dir.join("index.js");
-        fs::copy(&old_cli, &cli).unwrap();
-        fs::write(cli_dir.join("shared.js"), "CLI dependency").unwrap();
-        fs::write(mcp_dir.join("shared.js"), "MCP dependency").unwrap();
-        for entry in fs::read_dir(&options["--reports"]).unwrap() {
-            let path = entry.unwrap().path().join("report.json");
-            let mut value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-            let artifacts = value["artifacts"].as_array_mut().unwrap();
-            artifacts.push(artifacts[0].clone());
-            artifacts[0] = serde_json::to_value(artifact(&cli).unwrap()).unwrap();
-            for dependency in [cli_dir.join("shared.js"), mcp_dir.join("shared.js")] {
-                let identified = serde_json::to_value(artifact(&dependency).unwrap()).unwrap();
-                if let Some(existing) = artifacts
-                    .iter_mut()
-                    .find(|entry| entry["path"] == identified["path"])
-                {
-                    *existing = identified;
-                } else {
-                    artifacts.push(identified);
-                }
-            }
-            fs::write(path, value.to_string()).unwrap();
-        }
-        options.insert("--cli".into(), cli);
+        let options = native_sample_layout(root.path(), "cli", "mcp");
         let admitted = verify_reports(&options);
-        assert!(
-            admitted.is_ok(),
-            "same-name dependencies have distinct distribution identities: {admitted:?}"
-        );
-        fs::write(cli_dir.join("shared.js"), "substituted CLI dependency").unwrap();
+        assert!(admitted.is_ok(), "{admitted:?}");
+        fs::write(
+            options["--native-artifacts"].join("ubuntu-latest/cli/runtime-support.bin"),
+            "substituted CLI dependency",
+        )
+        .unwrap();
         assert!(verify_reports(&options).is_err());
     }
     #[test]
     fn aggregate_accepts_complete_obligations() {
         let root = tempfile::tempdir().unwrap();
-        let options = sample(root.path());
+        let options = native_sample(root.path());
         assert!(verify_reports(&options).is_ok());
     }
     #[test]
     fn aggregate_rejects_missing_os() {
         let root = tempfile::tempdir().unwrap();
-        let options = sample(root.path());
+        let options = native_sample(root.path());
         fs::remove_dir_all(options["--reports"].join("native-macos-15")).unwrap();
         assert!(verify_reports(&options).is_err());
     }
     #[test]
     fn aggregate_rejects_modified_raw() {
         let root = tempfile::tempdir().unwrap();
-        let options = sample(root.path());
+        let options = native_sample(root.path());
         fs::write(
             options["--reports"].join("native-windows-latest/raw/cli.benign.json"),
             "{}",
@@ -764,7 +665,7 @@ mod tests {
     #[test]
     fn aggregate_rejects_wrong_plan() {
         let root = tempfile::tempdir().unwrap();
-        let options = sample(root.path());
+        let options = native_sample(root.path());
         fs::write(
             &options["--plan"],
             json!({"plan_id":"c".repeat(64)}).to_string(),
@@ -773,11 +674,11 @@ mod tests {
         assert!(verify_reports(&options).is_err());
     }
     #[test]
-    fn aggregate_rejects_candidate_shared_chunk_drift() {
+    fn aggregate_rejects_candidate_support_file_drift() {
         let root = tempfile::tempdir().unwrap();
-        let options = sample(root.path());
+        let options = native_sample(root.path());
         fs::write(
-            options["--cli"].parent().unwrap().join("shared.js"),
+            options["--native-artifacts"].join("ubuntu-latest/bin/runtime-support.bin"),
             "wrong candidate",
         )
         .unwrap();
@@ -787,7 +688,7 @@ mod tests {
     fn aggregate_rejects_duplicate_os_and_missing_cases() {
         for duplicate in [true, false] {
             let root = tempfile::tempdir().unwrap();
-            let options = sample(root.path());
+            let options = native_sample(root.path());
             let path = options["--reports"].join("native-macos-15/report.json");
             let mut report: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
             if duplicate {
@@ -802,7 +703,7 @@ mod tests {
     #[test]
     fn aggregate_rejects_forged_green_despite_rehashed_wrong_refusal() {
         let root = tempfile::tempdir().unwrap();
-        let options = sample(root.path());
+        let options = native_sample(root.path());
         let dir = options["--reports"].join("native-macos-15");
         let path = dir.join("report.json");
         let mut report: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -824,60 +725,67 @@ mod tests {
     #[test]
     fn native_report_kind_is_explicit_not_product_qualification() {
         let root = tempfile::tempdir().unwrap();
-        let options = sample(root.path());
+        let options = native_sample(root.path());
         let bytes = fs::read(options["--reports"].join("native-macos-15/report.json")).unwrap();
         let mut value: Value = serde_json::from_slice(&bytes).unwrap();
         value.as_object_mut().unwrap().remove("plan_id");
         value.as_object_mut().unwrap().remove("raw_artifacts");
         let mut report: Report = serde_json::from_value(value).unwrap();
-        report.runtime = Runtime::Native {
-            cli: report.artifacts[0].clone(),
-            mcp: report.artifacts[1].clone(),
-        };
-        report.adapter = "native-explicit-v1".into();
         assert!(validate_report(&report).is_ok());
-        report.adapter = "bun-legacy-explicit-1.4.3".into();
+        report.adapter = "wrong-adapter".into();
         assert!(validate_report(&report).is_err());
     }
     #[test]
-    fn aggregate_rejects_mixed_runtime_kinds_and_incompatible_explicit_mode() {
+    fn aggregate_rejects_incompatible_explicit_mode() {
         let root = tempfile::tempdir().unwrap();
-        let mut options = sample(root.path());
-        options.insert("--runtime".into(), PathBuf::from("native"));
+        let mut options = native_sample(root.path());
+        options.insert("--runtime".into(), PathBuf::from("interpreter"));
         assert!(
             verify_reports(&options)
                 .unwrap_err()
-                .contains("does not match")
-        );
-        options.remove("--runtime");
-        let path = options["--reports"].join("native-macos-15/report.json");
-        let mut report: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        report["runtime"] =
-            json!({"kind":"native","cli":report["artifacts"][0],"mcp":report["artifacts"][1]});
-        report["adapter"] = json!("native-explicit-v1");
-        fs::write(path, report.to_string()).unwrap();
-        assert!(
-            verify_reports(&options)
-                .unwrap_err()
-                .contains("mixed native and Bun")
+                .contains("runtime must be native")
         );
     }
     #[test]
-    fn aggregate_rejects_false_bun_runtime_version() {
+    fn aggregate_rejects_a_foreign_report_runtime() {
         let root = tempfile::tempdir().unwrap();
-        let options = sample(root.path());
+        let options = native_sample(root.path());
         let path = options["--reports"].join("native-macos-15/report.json");
         let mut report: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        report["runtime"]["version"] = json!("1.4.2");
+        report["runtime"]["kind"] = json!("interpreter");
         fs::write(path, report.to_string()).unwrap();
-        assert!(verify_reports(&options).is_err());
+        assert!(
+            verify_reports(&options)
+                .unwrap_err()
+                .contains("unknown variant")
+        );
+    }
+    #[test]
+    fn aggregate_rejects_a_rehashed_wrong_runtime_observation() {
+        let root = tempfile::tempdir().unwrap();
+        let options = native_sample(root.path());
+        let dir = options["--reports"].join("native-macos-15");
+        let path = dir.join("report.json");
+        let mut report: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let relative = "raw/001-runtime-identity.json";
+        let mut observation = report["runtime"].clone();
+        observation["cli"]["sha256"] = json!("d".repeat(64));
+        let bytes = serde_json::to_vec(&observation).unwrap();
+        fs::write(dir.join(relative), &bytes).unwrap();
+        report["raw_artifacts"][relative] = json!(digest(&bytes));
+        fs::write(path, report.to_string()).unwrap();
+        assert!(
+            verify_reports(&options)
+                .unwrap_err()
+                .contains("runtime identity observation mismatch")
+        );
     }
     #[test]
     fn aggregate_rejects_os_lane_and_observed_host_inconsistency() {
         // Data-only negative admission fixtures; no OS executions are represented by this test.
         for wrong_arch in [false, true] {
             let root = tempfile::tempdir().unwrap();
-            let options = sample(root.path());
+            let options = native_sample(root.path());
             let path = options["--reports"].join("native-macos-15/report.json");
             let mut report: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
             if wrong_arch {
@@ -888,72 +796,6 @@ mod tests {
             fs::write(path, report.to_string()).unwrap();
             assert!(verify_reports(&options).is_err());
         }
-    }
-    fn native_sample(root: &Path) -> BTreeMap<String, PathBuf> {
-        native_sample_layout(root, Path::new("bin"))
-    }
-    fn native_sample_layout(root: &Path, directory: &Path) -> BTreeMap<String, PathBuf> {
-        let mut options = sample(root);
-        let expected_root = root.join("expected-native");
-        fs::create_dir(&expected_root).unwrap();
-        for os in ["ubuntu-latest", "windows-latest", "macos-15"] {
-            let base = expected_root.join(os);
-            let bin = base.join(directory);
-            fs::create_dir_all(&bin).unwrap();
-            let suffix = if os == "windows-latest" { ".exe" } else { "" };
-            let cli_relative = directory
-                .join(format!("semctx{suffix}"))
-                .to_string_lossy()
-                .replace('\\', "/");
-            let mcp_relative = directory
-                .join(format!("semctx-mcp{suffix}"))
-                .to_string_lossy()
-                .replace('\\', "/");
-            fs::write(
-                base.join(&cli_relative),
-                format!("MZsynthetic cli artifact for {os}"),
-            )
-            .unwrap();
-            fs::write(
-                base.join(&mcp_relative),
-                format!("MZsynthetic mcp artifact for {os}"),
-            )
-            .unwrap();
-            fs::write(
-                bin.join("runtime-support.bin"),
-                format!("independent native dependency for {os}"),
-            )
-            .unwrap();
-            fs::write(base.join("artifact-manifest.json"),json!({"schema_version":1,"plan_id":"b".repeat(64),"cli":cli_relative,"mcp":mcp_relative}).to_string()).unwrap();
-            let cli = artifact(&base.join(&cli_relative)).unwrap();
-            let mcp = artifact(&base.join(&mcp_relative)).unwrap();
-            let runtime = Runtime::Native {
-                cli: cli.clone(),
-                mcp: mcp.clone(),
-            };
-            let report_dir = options["--reports"].join(format!("native-{os}"));
-            let path = report_dir.join("report.json");
-            let mut report: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-            report["runtime"] = serde_json::to_value(&runtime).unwrap();
-            report["adapter"] = json!("native-explicit-v1");
-            report["artifacts"] = json!([
-                cli,
-                mcp,
-                artifact(&bin.join("runtime-support.bin")).unwrap()
-            ]);
-            report["raw_artifacts"]
-                .as_object_mut()
-                .unwrap()
-                .remove("raw/001-runtime-version.json");
-            fs::remove_file(report_dir.join("raw/001-runtime-version.json")).unwrap();
-            let bytes = serde_json::to_vec(&runtime).unwrap();
-            fs::write(report_dir.join("raw/001-runtime-identity.json"), &bytes).unwrap();
-            report["raw_artifacts"]["raw/001-runtime-identity.json"] = json!(digest(&bytes));
-            fs::write(path, report.to_string()).unwrap();
-        }
-        options.insert("--runtime".into(), PathBuf::from("native"));
-        options.insert("--native-artifacts".into(), expected_root);
-        options
     }
     #[test]
     fn output_reservation_never_reuses_an_existing_directory() {
@@ -1012,9 +854,9 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn native_admission_resolves_aliases_for_direct_and_nested_entrypoints() {
-        for directory in [Path::new(""), Path::new("bin")] {
+        for directory in ["", "bin"] {
             let root = tempfile::tempdir().unwrap();
-            let mut options = native_sample_layout(root.path(), directory);
+            let mut options = native_sample_layout(root.path(), directory, directory);
             let outer = tempfile::tempdir().unwrap();
             let alias = outer.path().join("root-alias");
             std::os::unix::fs::symlink(root.path(), &alias).unwrap();

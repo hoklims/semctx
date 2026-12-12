@@ -17,12 +17,11 @@ runtime behaviour. The analysis is local and deterministic; semctx itself needs 
   migration planning (Plane C); manual content-addressed `semctx_control_handoff` /
   `semctx_control_resume`; plus the advisory `semctx_control_agent_lifecycle` checkpoint, exposed
   over MCP with no CLI equivalent.
-- **Bundled CLI** (`dist/semctx.js`): the full Bun CLI committed with the `dist/semctx-mcp.js`
-  entry and their fixed root `dist/semctx-shared.js` runtime chunk, so a plugin update keeps agent
-  MCP and CLI in lockstep. Agent sessions get its absolute path for free:
+- **Bundled CLI** (`dist/semctx.js`): pure-Node native launcher shipped beside `dist/semctx-mcp.js`
+  so plugin updates keep agent MCP and CLI entrypoints aligned with the installed native binaries. Agent sessions get its absolute path for free:
   Claude Code substitutes the `${CLAUDE_PLUGIN_ROOT}` placeholder into the skills at load time, and
   the guard hook prints a resolved path. The variable is exported to hooks and MCP servers, **not**
-  to the agent's shell. A global `semctx` (`bun install -g semctx@latest`) remains optional for CI and
+  to the agent's shell. A global \`semctx\` (\`npm install -g semctx@latest\`) remains optional for CI and
   non-plugin shells.
 - **Shared skill**: `skills/semctx-control` — host-neutral workflow body is byte-identical to Codex;
   the shell CLI ladder is generated per host at `plugin:build` (Claude keeps the plugin-CLI
@@ -137,9 +136,7 @@ materializes the recorded state.
 
 ## Requirements
 
-- **Bun** on PATH (the bundled MCP server and CLI run under Bun; no global `semctx` / `semctx-mcp`
-  link is required for agent use).
-- **Node** on PATH (the guard hook runs under Node, so it works even where Bun is absent).
+- **Node** >=22.12.0 on PATH (native MCP server, bundled CLI launchers, and hooks all run cleanly with Node; no global `semctx` link or Bun runtime is required for agent use).
 - The project should be initialised and indexed once (prefer the **plugin MCP tool** — no global
   package install):
 
@@ -148,7 +145,7 @@ materializes the recorded state.
 semctx_setup { "repositoryRoot": "/abs/path", "confirm": true }
 
 # Shell fallbacks
-bun "<plugin-root>/dist/semctx.js" setup    # plugin-bundled CLI (same release as MCP)
+node "<plugin-root>/dist/semctx.js" setup    # plugin-bundled CLI (same release as MCP)
 semctx setup                                # optional global install
 ```
 
@@ -158,7 +155,7 @@ semctx setup                                # optional global install
 Preferred install/update from a target repository:
 
 ```powershell
-bunx semctx@latest install --host claude
+npx semctx@latest install --host claude
 ```
 
 Use `--skip-setup` for a machine-only refresh or `--dry-run` to preview. Manual install from this
@@ -179,8 +176,7 @@ If an older direct MCP registration is still present, remove it after the plugin
 
 - Every MCP call must pass the absolute project path as `repositoryRoot`; missing or relative roots
   are rejected.
-- Both host plugins ship byte-identical `dist/semctx-mcp.js` and `dist/semctx.js` entries plus the
-  fixed root `dist/semctx-shared.js` runtime chunk. Claude also binds `SEMCTX_ROOT`. Hosts that do
+- Both host plugins ship byte-identical `dist/semctx-mcp.js` and `dist/semctx.js` native launchers. Claude also binds `SEMCTX_ROOT`. Hosts that do
   not expand `${CLAUDE_PROJECT_DIR}` (Grok) leave that env value as a literal placeholder; the
   server treats it as unset and pins on the first absolute `repositoryRoot`. The shared skill
   still passes the explicit `repositoryRoot` required by the common Claude/Codex/Grok machine

@@ -369,12 +369,14 @@ describe("GitHub Release fallback", () => {
   test("requires the reviewed release notes before anything is published", () => {
     const verifySteps = workflow.jobs.verify?.steps.map((step) => step.name ?? step.uses ?? "") ?? [];
     const notesIndex = verifySteps.indexOf("Require reviewed release notes before anything is published");
-    const packageIndex = verifySteps.indexOf("Build and checksum the immutable npm package");
+    const packSteps = workflow.jobs["pack-npm"]?.steps.map((step) => step.name ?? step.uses ?? "") ?? [];
     expect(notesIndex).toBeGreaterThan(0);
-    expect(packageIndex).toBeGreaterThan(notesIndex);
+    expect(workflow.jobs["build-native"]?.needs).toBe("verify");
+    expect(workflow.jobs["pack-npm"]?.needs).toBe("build-native");
+    expect(packSteps).toContain("Assemble release checksums and immutable universal npm package");
     expect(releaseScript("verify", "Require reviewed release notes before anything is published"))
       .toContain('test -s "$notes_file"');
-    expect(workflow.jobs.publish?.needs).toBe("verify");
+    expect(workflow.jobs.publish?.needs).toBe("pack-npm");
     expect(stableScript).not.toContain("notes_file");
   });
 

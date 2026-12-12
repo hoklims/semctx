@@ -1,6 +1,6 @@
 # Run the packaged first-use demo
 
-From this repository, with Bun >=1.4.3 and Git available:
+From this repository, with Node >=22.12.0, Bun >=1.4.3 and Git available:
 
 ```sh
 bun install --frozen-lockfile

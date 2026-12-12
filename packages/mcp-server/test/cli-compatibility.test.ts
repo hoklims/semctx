@@ -22,7 +22,7 @@ describe("CLI compatibility MCP transport", () => {
       requiredVersion: "0.1.17",
       compatible: false,
       reason: "CLI_VERSION_MISMATCH",
-      upgradeCommand: "bun install -g semctx@0.1.17",
+      upgradeCommand: "npm install -g semctx@0.1.17",
     }));
 
     expect(report).toEqual({
@@ -33,7 +33,7 @@ describe("CLI compatibility MCP transport", () => {
       requiredVersion: "0.1.17",
       compatible: false,
       reason: "CLI_VERSION_MISMATCH",
-      upgradeCommand: "bun install -g semctx@0.1.17",
+      upgradeCommand: "npm install -g semctx@0.1.17",
     });
     expect(report).not.toHaveProperty("path");
   });

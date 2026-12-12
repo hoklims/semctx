@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "kind": "semantic_check",
+  "ok": false,
+  "reasonCodes": [
+    "SEMANTIC_DSL_INVALID",
+    "DUPLICATE_SEMANTIC_ID"
+  ],
+  "diagnostics": [
+    {
+      "file": ".semctx/semantic/a.sem",
+      "line": 3,
+      "column": 1,
+      "severity": "error",
+      "message": "unknown block kind \"unknown-a\" (expected one of goal, invariant, decision, assumption, unknown, change, evidence)"
+    },
+    {
+      "file": ".semctx/semantic/b.sem",
+      "line": 2,
+      "column": 1,
+      "severity": "warning",
+      "message": "tabs are not recommended for indentation; use spaces"
+    },
+    {
+      "file": ".semctx/semantic/z.sem",
+      "line": 1,
+      "column": 1,
+      "severity": "error",
+      "message": "unknown block kind \"unknown-z\" (expected one of goal, invariant, decision, assumption, unknown, change, evidence)"
+    }
+  ],
+  "duplicateIds": [
+    "goal.a"
+  ],
+  "invalidIds": [],
+  "danglingReferences": [],
+  "staleLinks": [],
+  "lifecycleFindings": [],
+  "anchorFindings": [],
+  "graphIndexed": false,
+  "counts": {
+    "nodes": 1,
+    "changes": 0,
+    "errors": 3,
+    "warnings": 1
+  }
+}

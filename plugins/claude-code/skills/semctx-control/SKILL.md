@@ -118,7 +118,7 @@ Do **not** auto-run setup merely because control status is `UNSEALED` or `STALE`
 and an explicit re-index policy instead of silent re-setup.
 
 Never auto-setup silently. Never invent `confirm: true` from a preflight payload alone.
-CLI fallbacks (`bun "<plugin-root>/dist/semctx.js" setup` or global `semctx setup`) remain
+CLI fallbacks (`node "<plugin-root>/dist/semctx.js" setup` or global `semctx setup`) remain
 valid when MCP is unavailable.
 
 ## CLI compatibility preflight
@@ -218,17 +218,17 @@ field remains uncertainty, never evidence of compatibility.
 Prefer MCP tools when they are connected. For shell fallbacks, resolve the CLI in this order
 (stop at the first that works):
 
-1. **Plugin-bundled CLI** (same release as the MCP bundle) — the `bun "…/dist/semctx.js"` path in
+1. **Plugin-bundled CLI** (same release as the MCP runtime) — the `node "…/dist/semctx.js"` path in
    the block below. Claude Code substitutes the plugin root into this skill **when the skill is
    loaded**, so the path you read is already absolute. Never expect `CLAUDE_PLUGIN_ROOT` to exist
    in the shell — where it is set at all, it is exported to hooks and MCP servers, not to your
    terminal. Do not try to guess the plugin directory, and do not assume the shell's cwd is the
    plugin package root: it is the user's repository.
-2. **Global `semctx` on PATH** (`bun install -g semctx@latest` / `bunx semctx@latest`) — keep it on the **same
+2. **Global `semctx` on PATH** (`npm install -g semctx@latest` / `npx semctx@latest`) — keep it on the **same
    version** as the plugin (`semctx --version` should match the marketplace plugin version).
 3. **Oh My Pi only**: OMP consumes this same plugin directory (ADR 0020) but never substitutes
    `${CLAUDE_PLUGIN_ROOT}` inside skill body text, so rung 1 above resolves to a dead path there.
-   Use `bun skill://semctx-control/scripts/omp-cli.mjs` instead — OMP's bash tool expands and
+   Use `node skill://semctx-control/scripts/omp-cli.mjs` instead — OMP's bash tool expands and
    shell-quotes that `skill://` URI to this skill's own absolute `scripts/omp-cli.mjs` before
    running the command; the skill text is never substituted, only the command OMP actually runs.
 4. If none of the above is available, say so and continue with MCP-only or ask the user to update
@@ -236,21 +236,21 @@ Prefer MCP tools when they are connected. For shell fallbacks, resolve the CLI i
 
 ```text
 # Plugin CLI (path substituted at skill load)
-bun "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" status --json
-bun "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" semantic check --json
-bun "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" semantic slice --change change.<slug> --format agent
-bun "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" control trace repo:<graph-id> --direction lift --to 6 --json
-bun "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" control plan change.<slug> --target target-architecture.json --json
-bun "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" verify diff --base origin/main
-bun "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" change verify change.<slug> --base origin/main
+node "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" status --json
+node "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" semantic check --json
+node "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" semantic slice --change change.<slug> --format agent
+node "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" control trace repo:<graph-id> --direction lift --to 6 --json
+node "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" control plan change.<slug> --target target-architecture.json --json
+node "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" verify diff --base origin/main
+node "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" change verify change.<slug> --base origin/main
 
 # Control Handoff v2 — manual shadow surface
-bun "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" control handoff <input.json> --json
-bun "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" control resume-handoff <capsule-hash> --json
+node "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" control handoff <input.json> --json
+node "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" control resume-handoff <capsule-hash> --json
 
 # Legacy Plane-B Handoff v1 compatibility
-bun "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" semantic handoff
-bun "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" semantic resume
+node "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" semantic handoff
+node "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" semantic resume
 
 # Global / CI fallback — same subcommands, no path
 semctx --version
@@ -259,7 +259,7 @@ semctx control handoff <input.json> --json
 semctx control resume-handoff <capsule-hash> --json
 
 # Oh My Pi only — skill:// URI, expanded by OMP's bash tool at run time (not skill-load time)
-bun skill://semctx-control/scripts/omp-cli.mjs status --json
-bun skill://semctx-control/scripts/omp-cli.mjs verify diff --base origin/main
+node skill://semctx-control/scripts/omp-cli.mjs status --json
+node skill://semctx-control/scripts/omp-cli.mjs verify diff --base origin/main
 ```
 <!-- END host-cli-ladder -->

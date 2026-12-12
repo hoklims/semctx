@@ -1,0 +1,230 @@
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"HELLO","diffBytes":{"a":{"b":"c"}}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"straße","diffBytes":true}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"abc","diffBytes":0}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a😀b😀c","diffBytes":"x"}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a","diffBytes":0}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"line1\nline2","diffBytes":true}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"","diffBytes":"x"}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a","diffBytes":{}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"﻿bomΣΊΣΥΦΟΣ","diffBytes":{"a":{"b":"c"}}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"emoji 👍🏽 mix","diffBytes":["a",1]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"日本語のテキスト","diffBytes":null}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a..b","diffBytes":{"a":"b"}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"日本語のテキスト","diffBytes":[]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"tab\tseparatedünïcödé","diffBytes":{"a":"b"}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a.b.c","diffBytes":"x"}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"straße","diffBytes":0}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"abc  padded  ","diffBytes":true}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"😀","diffBytes":{"a":{"b":"c"}}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a:b:c","diffBytes":"x"}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"日本語のテキストtab\tseparated","diffBytes":{"a":{"b":"c"}}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a.b.c","diffBytes":{"a":"b"}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a","diffBytes":"x"}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"a":{"b":"c"}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"{name} has {count} items","diffBytes":true}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a😀b😀c","diffBytes":0}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"tab\tseparated","diffBytes":true}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a😀b😀cİstanbul","diffBytes":{"a":"b"}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"line1\nline2","diffBytes":["a",1]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"key_name-1","diffBytes":true}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":":","diffBytes":"x"}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a.b.c","diffBytes":true}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"  padded  ","diffBytes":0}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a.b.c","diffBytes":[]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"Hello WorldHello World","diffBytes":0}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"line1\nline2","diffBytes":null}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"İstanbul","diffBytes":"x"}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"trailing.HELLO","diffBytes":0}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a..b","diffBytes":{"a":{"b":"c"}}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"ns:key.path","diffBytes":["a",1]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"tab\tseparated","diffBytes":{}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"{name} has {count} items","diffBytes":{"a":"b"}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a","diffBytes":["a",1]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"﻿bom","diffBytes":{}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a..btrailing.","diffBytes":{"a":{"b":"c"}}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"./x/**/*.json","diffBytes":["a",1]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a","diffBytes":null}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"ab","diffBytes":[]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"{name} has {count} items","diffBytes":"x"}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a","diffBytes":{"a":{"b":"c"}}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"😀","diffBytes":"x"}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"emoji 👍🏽 mix","diffBytes":{"a":"b"}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"{name} has {count} items","diffBytes":[]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"ünïcödé./x/**/*.json","diffBytes":0}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[null],"error":"null is not an object (evaluating 'args.diffBytes')","error_type":"TypeError","post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"hello","diffBytes":{}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"HELLOa.b.c","diffBytes":{}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a.b.c","diffBytes":null}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"trailing.","diffBytes":"x"}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[[]],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"﻿bom","diffBytes":true}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"line1\nline2","diffBytes":[]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"ab","diffBytes":{"a":{"b":"c"}}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"ΣΊΣΥΦΟΣ","diffBytes":[]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":".leading","diffBytes":0}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"😀line1\nline2","diffBytes":0}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"key_name-1","diffBytes":0}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"trailing.","diffBytes":true}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[0],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"ns:key.pathünïcödé","diffBytes":{}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"src/a/b.ts","diffBytes":null}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"./x/**/*.json","diffBytes":{}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"helloa","diffBytes":{"a":{"b":"c"}}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"Hello Worldtab\tseparated","diffBytes":["a",1]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"﻿bom","diffBytes":[]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"日本語のテキスト","diffBytes":true}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"😀","diffBytes":{"a":"b"}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"😀","diffBytes":null}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"","diffBytes":true}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"﻿bom","diffBytes":{"a":{"b":"c"}}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"straße","diffBytes":null}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[true],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"İstanbul😀","diffBytes":["a",1]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a{name} has {count} items","diffBytes":[]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"﻿bom","diffBytes":"x"}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"abemoji 👍🏽 mix","diffBytes":{"a":"b"}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"straße","diffBytes":{"a":"b"}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a..bHello World","diffBytes":{"a":{"b":"c"}}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"ünïcödé","diffBytes":{}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"","diffBytes":null}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":["x"],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"","diffBytes":{"a":"b"}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a:b:c","diffBytes":0}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"ns:key.path","diffBytes":{}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a..b","diffBytes":true}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"ab","diffBytes":{}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"src/a/b.ts./x/**/*.json","diffBytes":true}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"","diffBytes":{}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"﻿bomİstanbul","diffBytes":null}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"src/a/b.ts","diffBytes":[]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"trailing.","diffBytes":[]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"日本語のテキスト","diffBytes":{"a":"b"}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"a":"b"}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"日本語のテキスト","diffBytes":{"a":{"b":"c"}}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[["a",1]],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"straße","diffBytes":"x"}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a😀b😀c","diffBytes":true}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":".leading","diffBytes":{}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"  padded  ","diffBytes":{"a":{"b":"c"}}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":":","diffBytes":null}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a..b.leading","diffBytes":true}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"line1\nline2","diffBytes":"x"}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"ünïcödé","diffBytes":0}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"tab\tseparated","diffBytes":{"a":{"b":"c"}}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"{name} has {count} items","diffBytes":0}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"hello world","diffBytes":{"a":{"b":"c"}}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"abc","diffBytes":[]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"﻿bom","diffBytes":["a",1]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"ns:key.path","diffBytes":null}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"{name} has {count} items","diffBytes":["a",1]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"tab\tseparated","diffBytes":"x"}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"  padded  ","diffBytes":"x"}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"tab\tseparated","diffBytes":[]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"hello","diffBytes":[]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"src/a/b.ts","diffBytes":"x"}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"HELLO","diffBytes":[]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a😀b😀c","diffBytes":{}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":":","diffBytes":[]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"İstanbul","diffBytes":true}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"é","diffBytes":["a",1]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a:b:c","diffBytes":["a",1]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"ns:key.path","diffBytes":0}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"emoji 👍🏽 mixline1\nline2","diffBytes":"x"}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"emoji 👍🏽 mix","diffBytes":null}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a..b","diffBytes":0}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"tab\tseparated","diffBytes":null}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a😀b😀c","diffBytes":{"a":{"b":"c"}}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a😀b😀c﻿bom","diffBytes":"x"}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"😀{name} has {count} items","diffBytes":{"a":"b"}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"{name} has {count} items","diffBytes":{}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"ab","diffBytes":{"a":"b"}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"line1\nline2","diffBytes":{"a":"b"}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"","diffBytes":0}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"key_name-1","diffBytes":{}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"HELLO","diffBytes":null}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"abc","diffBytes":{"a":"b"}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"ΣΊΣΥΦΟΣ","diffBytes":{"a":"b"}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"straße","diffBytes":["a",1]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"trailing.","diffBytes":null}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a.b.c","diffBytes":["a",1]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"hello world","diffBytes":["a",1]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"  padded  ","diffBytes":["a",1]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"","diffBytes":{"a":{"b":"c"}}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"src/a/b.ts","diffBytes":0}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"Hello World","diffBytes":null}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"HELLOsrc/a/b.ts","diffBytes":{"a":"b"}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"ünïcödé{name} has {count} items","diffBytes":0}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"hello","diffBytes":{"a":"b"}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"./x/**/*.json","diffBytes":[]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"hello","diffBytes":null}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a.b.cab","diffBytes":null}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"HELLO","diffBytes":true}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"ns:key.path","diffBytes":{"a":"b"}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"Hello World","diffBytes":{"a":"b"}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"key_name-1","diffBytes":"x"}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"hello worldHELLO","diffBytes":true}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"ünïcödé","diffBytes":null}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"./x/**/*.json","diffBytes":null}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"hello","diffBytes":0}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"﻿bomsrc/a/b.ts","diffBytes":["a",1]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a:b:c","diffBytes":{"a":"b"}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"tab\tseparated﻿bom","diffBytes":{"a":{"b":"c"}}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":":","diffBytes":{}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a:b:c","diffBytes":{}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":".leading","diffBytes":[]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"﻿boma..b","diffBytes":null}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":".leading","diffBytes":{"a":{"b":"c"}}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"trailing.straße","diffBytes":null}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"hello","diffBytes":["a",1]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"İstanbul","diffBytes":0}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"Hello World","diffBytes":0}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a😀b😀c﻿bom","diffBytes":0}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"ns:key.path","diffBytes":true}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"src/a/b.tsabc","diffBytes":"x"}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"  padded  ","diffBytes":null}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"line1\nline2😀","diffBytes":[]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"trailing.hello world","diffBytes":{"a":{"b":"c"}}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":":","diffBytes":0}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"﻿bom","diffBytes":0}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a.b.c","diffBytes":0}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"ünïcödé","diffBytes":"x"}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"line1\nline2","diffBytes":{}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"emoji 👍🏽 mix","diffBytes":"x"}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a😀b😀c","diffBytes":[]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"tab\tseparated","diffBytes":["a",1]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"./x/**/*.json","diffBytes":{"a":"b"}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"key_name-1.leading","diffBytes":["a",1]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"日本語のテキスト","diffBytes":["a",1]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a😀b😀c","diffBytes":["a",1]}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"a😀b😀chello","diffBytes":{"a":"b"}}],"ok":[],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"repo:x","diffBytes":{"$bytes":[64,64,32,45,49,32,43,49,32,64,64,10,45,111,108,100,10,43,110,101,119,10]}}],"error":"observed diff hunk is missing a repository-relative path","error_type":"Error","post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"repo:x","diffBytes":{"$bytes":[45,45,45,32,97,47,120,10,43,43,43,32,98,47,120,10,64,64,32,45,110,32,43,49,32,64,64,10]}}],"error":"invalid unified diff hunk header","error_type":"Error","post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"repo:x","diffBytes":{"$bytes":[45,45,45,32,97,47,120,10,43,43,43,32,98,47,120,10,64,64,32,45,52,50,57,52,57,54,55,50,57,54,32,43,49,32,64,64,10]}}],"error":"diff range must be an unsigned 32-bit integer","error_type":"RangeError","post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"repo:x","diffBytes":{"$bytes":[45,45,45,32,97,47,120,10,43,43,43,32,98,47,120,10,64,64,32,45,48,48,48,48,48,48,48,48,48,48,48,48,48,48,48,48,48,48,48,48,48,48,48,48,48,48,49,32,43,49,32,64,64,10,45,111,108,100,10,43,110,101,119,10]}}],"ok":[{"schemaVersion":1,"repositoryIdentity":"repo:x","normalizedPath":"x","oldRange":{"start":1,"lines":1},"newRange":{"start":1,"lines":1},"oldBlobId":null,"newBlobId":null,"rawHunkBytes":{"$bytes":[64,64,32,45,48,48,48,48,48,48,48,48,48,48,48,48,48,48,48,48,48,48,48,48,48,48,48,48,48,48,49,32,43,49,32,64,64,10,45,111,108,100,10,43,110,101,119,10]},"identity":"sha256:0e1e89cd326e7274612a70173c0af499123d113b8bb068b41851d80029ee4f2d"}],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"repo:x","diffBytes":{"$bytes":[45,45,45,32,97,47,120,10,43,43,43,32,98,47,120,10,64,64,32,45,49,32,43,49,32,64,64,10,33,10]}}],"error":"invalid observed diff hunk body marker for x","error_type":"Error","post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"repo:x","diffBytes":{"$bytes":[45,45,45,32,97,47,120,10,43,43,43,32,98,47,120,10,64,64,32,45,49,32,43,49,32,64,64,10,45,111,110,101,10,45,116,119,111,10]}}],"error":"observed diff hunk body exceeds declared ranges for x","error_type":"Error","post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"repo:x","diffBytes":{"$bytes":[45,45,45,32,97,47,120,10,43,43,43,32,98,47,120,10,64,64,32,45,49,32,43,49,32,64,64,10,45,111,110,101,10,43,116,119,111,10]}}],"ok":[{"schemaVersion":1,"repositoryIdentity":"repo:x","normalizedPath":"x","oldRange":{"start":1,"lines":1},"newRange":{"start":1,"lines":1},"oldBlobId":null,"newBlobId":null,"rawHunkBytes":{"$bytes":[64,64,32,45,49,32,43,49,32,64,64,10,45,111,110,101,10,43,116,119,111,10]},"identity":"sha256:5c5701fd3796095e997ba93da400ff6892b1c303f6314794787033e0a73e60c2"}],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"","diffBytes":{"$bytes":[45,45,45,32,97,47,120,10,43,43,43,32,98,47,120,10,64,64,32,45,49,32,43,49,32,64,64,10,45,111,110,101,10,43,116,119,111,10]}}],"error":"repositoryIdentity must not be empty","error_type":"Error","post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"repo:x","diffBytes":{"$bytes":[45,45,45,32,120,10,43,43,43,32,98,47,120,10]}}],"error":"observed diff --- path must use a/ or /dev/null","error_type":"Error","post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"repo:x","diffBytes":{"$bytes":[45,45,45,32,97,47,255,10]}}],"error":"The encoded data was not valid for encoding utf-8","error_type":"TypeError","post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"repo:x","diffBytes":{"$bytes":[45,45,45,32,97,47,120,10,43,43,43,32,98,47,120,10,64,64,32,45,49,32,43,49,32,64,64,10,45,255,10,43,254,10]}}],"ok":[{"schemaVersion":1,"repositoryIdentity":"repo:x","normalizedPath":"x","oldRange":{"start":1,"lines":1},"newRange":{"start":1,"lines":1},"oldBlobId":null,"newBlobId":null,"rawHunkBytes":{"$bytes":[64,64,32,45,49,32,43,49,32,64,64,10,45,255,10,43,254,10]},"identity":"sha256:56da815a2392ad78b7412da8787d6ad66f264e36180657099dc6589adc49c4cc"}],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"repo:x","diffBytes":{"$bytes":[105,110,100,101,120,32,65,48,46,46,70,70,194,160,49,48,48,54,52,52,10,45,45,45,32,97,47,120,10,43,43,43,32,98,47,120,10,64,64,32,45,49,32,43,49,32,64,64,10,45,111,110,101,10,43,116,119,111,10]}}],"ok":[{"schemaVersion":1,"repositoryIdentity":"repo:x","normalizedPath":"x","oldRange":{"start":1,"lines":1},"newRange":{"start":1,"lines":1},"oldBlobId":"A0","newBlobId":"FF","rawHunkBytes":{"$bytes":[64,64,32,45,49,32,43,49,32,64,64,10,45,111,110,101,10,43,116,119,111,10]},"identity":"sha256:255e2ece5f819996adf61de65e03e35eaf6e569784cb96c7d82a01393be5a5e1"}],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":{"$utf16":[114,58,55296]},"diffBytes":{"$bytes":[45,45,45,32,97,47,120,10,43,43,43,32,98,47,120,10,64,64,32,45,49,32,43,49,32,64,64,10,45,111,108,100,10,43,110,101,119,10]}}],"ok":[{"schemaVersion":1,"repositoryIdentity":{"$utf16":[114,58,55296]},"normalizedPath":"x","oldRange":{"start":1,"lines":1},"newRange":{"start":1,"lines":1},"oldBlobId":null,"newBlobId":null,"rawHunkBytes":{"$bytes":[64,64,32,45,49,32,43,49,32,64,64,10,45,111,108,100,10,43,110,101,119,10]},"identity":"sha256:814745800ed4af1fee43bc080c5aed80e152d9215985b09f0a505fd05e7a95e7"}],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"repo:semctx","diffBytes":{"$buffer":[100,105,102,102,32,45,45,103,105,116,32,97,47,112,97,99,107,97,103,101,115,47,100,101,109,111,46,116,120,116,32,98,47,112,97,99,107,97,103,101,115,47,100,101,109,111,46,116,120,116,10,110,101,119,32,102,105,108,101,32,109,111,100,101,32,49,48,48,54,52,52,10,105,110,100,101,120,32,48,48,48,48,48,48,48,46,46,97,98,99,49,50,51,10,45,45,45,32,47,100,101,118,47,110,117,108,108,10,43,43,43,32,98,47,112,97,99,107,97,103,101,115,47,100,101,109,111,46,116,120,116,10,64,64,32,45,49,44,50,32,43,49,44,50,32,64,64,10,45,111,108,100,10,43,110,101,119,10,32,107,101,101,112,10]}}],"ok":[{"schemaVersion":1,"repositoryIdentity":"repo:semctx","normalizedPath":"packages/demo.txt","oldRange":{"start":1,"lines":2},"newRange":{"start":1,"lines":2},"oldBlobId":null,"newBlobId":"abc123","rawHunkBytes":{"$bytes":[64,64,32,45,49,44,50,32,43,49,44,50,32,64,64,10,45,111,108,100,10,43,110,101,119,10,32,107,101,101,112,10]},"identity":"sha256:8e5c558849431b16e62d642bda29b2d82c26030eb6c9cc1bbed19bab37284562"}],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"repo:semctx","diffBytes":{"$buffer":[100,105,102,102,32,45,45,103,105,116,32,97,47,112,97,99,107,97,103,101,115,47,99,97,102,101,204,129,46,116,120,116,32,98,47,112,97,99,107,97,103,101,115,47,99,97,102,101,204,129,46,116,120,116,10,105,110,100,101,120,32,100,101,97,100,98,101,101,46,46,102,101,101,100,49,50,51,32,49,48,48,54,52,52,10,45,45,45,32,97,47,112,97,99,107,97,103,101,115,47,99,97,102,101,204,129,46,116,120,116,10,43,43,43,32,98,47,112,97,99,107,97,103,101,115,47,99,97,102,101,204,129,46,116,120,116,10,64,64,32,45,52,44,49,32,43,52,44,49,32,64,64,32,99,111,110,116,101,120,116,101,10,45,99,97,102,195,169,10,43,99,97,102,101,204,129,10]}}],"ok":[{"schemaVersion":1,"repositoryIdentity":"repo:semctx","normalizedPath":"packages/café.txt","oldRange":{"start":4,"lines":1},"newRange":{"start":4,"lines":1},"oldBlobId":"deadbee","newBlobId":"feed123","rawHunkBytes":{"$bytes":[64,64,32,45,52,44,49,32,43,52,44,49,32,64,64,32,99,111,110,116,101,120,116,101,10,45,99,97,102,195,169,10,43,99,97,102,101,204,129,10]},"identity":"sha256:113b47f65464cb23d1aa0bb5afaed1e9657b5ac8f9cff7a59cd126993d23607a"}],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"repo:semctx","diffBytes":{"$buffer":[100,105,102,102,32,45,45,103,105,116,32,97,47,112,97,99,107,97,103,101,115,47,99,97,102,101,204,129,46,116,120,116,32,98,47,112,97,99,107,97,103,101,115,47,99,97,102,101,204,129,46,116,120,116,13,10,105,110,100,101,120,32,100,101,97,100,98,101,101,46,46,102,101,101,100,49,50,51,32,49,48,48,54,52,52,13,10,45,45,45,32,97,47,112,97,99,107,97,103,101,115,47,99,97,102,101,204,129,46,116,120,116,13,10,43,43,43,32,98,47,112,97,99,107,97,103,101,115,47,99,97,102,101,204,129,46,116,120,116,13,10,64,64,32,45,52,44,49,32,43,52,44,49,32,64,64,32,99,111,110,116,101,120,116,101,13,10,45,99,97,102,195,169,13,10,43,99,97,102,101,204,129,13,10]}}],"ok":[{"schemaVersion":1,"repositoryIdentity":"repo:semctx","normalizedPath":"packages/café.txt","oldRange":{"start":4,"lines":1},"newRange":{"start":4,"lines":1},"oldBlobId":"deadbee","newBlobId":"feed123","rawHunkBytes":{"$bytes":[64,64,32,45,52,44,49,32,43,52,44,49,32,64,64,32,99,111,110,116,101,120,116,101,13,10,45,99,97,102,195,169,13,10,43,99,97,102,101,204,129,13,10]},"identity":"sha256:3586515fae2129278d7bd9a357ab8e73141526b703e8372943aa79c1ef487d08"}],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"repo:x","diffBytes":{"$bytes":[100,105,102,102,32,45,45,103,105,116,32,97,47,120,32,98,47,120,10,45,45,45,32,97,47,120,10,43,43,43,32,98,47,112,97,99,107,97,103,101,115,92,99,97,102,101,204,129,46,116,120,116,10,64,64,32,45,49,32,43,49,32,64,64,10,45,97,10,43,98,10]}}],"ok":[{"schemaVersion":1,"repositoryIdentity":"repo:x","normalizedPath":"packages/café.txt","oldRange":{"start":1,"lines":1},"newRange":{"start":1,"lines":1},"oldBlobId":null,"newBlobId":null,"rawHunkBytes":{"$bytes":[64,64,32,45,49,32,43,49,32,64,64,10,45,97,10,43,98,10]},"identity":"sha256:0c26ba2a49821c6a9adac23b71441462871bdd049cb829a0bd49025e884fbec7"}],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"repo:x","diffBytes":{"$bytes":[100,105,102,102,32,45,45,103,105,116,32,97,47,122,46,116,115,32,98,47,122,46,116,115,10,105,110,100,101,120,32,49,49,49,46,46,50,50,50,32,49,48,48,54,52,52,10,45,45,45,32,97,47,122,46,116,115,10,43,43,43,32,98,47,122,46,116,115,10,64,64,32,45,57,32,43,57,32,64,64,10,45,97,10,43,98,10,100,105,102,102,32,45,45,103,105,116,32,97,47,97,46,116,115,32,98,47,97,46,116,115,10,105,110,100,101,120,32,51,51,51,46,46,52,52,52,32,49,48,48,54,52,52,10,45,45,45,32,97,47,97,46,116,115,10,43,43,43,32,98,47,97,46,116,115,10,64,64,32,45,50,32,43,50,32,64,64,10,45,99,10,43,100,10]}}],"ok":[{"schemaVersion":1,"repositoryIdentity":"repo:x","normalizedPath":"a.ts","oldRange":{"start":2,"lines":1},"newRange":{"start":2,"lines":1},"oldBlobId":"333","newBlobId":"444","rawHunkBytes":{"$bytes":[64,64,32,45,50,32,43,50,32,64,64,10,45,99,10,43,100,10]},"identity":"sha256:637e59098ab6296ddcfadc9e759d7de97b20222bf7d4a0866e69693faaac563d"},{"schemaVersion":1,"repositoryIdentity":"repo:x","normalizedPath":"z.ts","oldRange":{"start":9,"lines":1},"newRange":{"start":9,"lines":1},"oldBlobId":"111","newBlobId":"222","rawHunkBytes":{"$bytes":[64,64,32,45,57,32,43,57,32,64,64,10,45,97,10,43,98,10]},"identity":"sha256:118f3f9863d69e813c4324924334c703552fb05f1bbb41413775c8385ff41904"}],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"repo:x","diffBytes":{"$bytes":[100,105,102,102,32,45,45,103,105,116,32,97,47,103,111,110,101,46,116,115,32,98,47,103,111,110,101,46,116,115,10,100,101,108,101,116,101,100,32,102,105,108,101,32,109,111,100,101,32,49,48,48,54,52,52,10,105,110,100,101,120,32,97,98,99,100,101,102,48,46,46,48,48,48,48,48,48,48,10,45,45,45,32,97,47,103,111,110,101,46,116,115,10,43,43,43,32,47,100,101,118,47,110,117,108,108,10,64,64,32,45,49,44,50,32,43,48,44,48,32,64,64,10,45,45,45,45,32,108,111,111,107,115,32,108,105,107,101,32,97,32,102,105,108,101,32,104,101,97,100,101,114,10,45,108,97,115,116,10,92,32,78,111,32,110,101,119,108,105,110,101,32,97,116,32,101,110,100,32,111,102,32,102,105,108,101,10,64,64,32,45,56,44,48,32,43,54,44,49,32,64,64,10,43,117,110,114,101,97,99,104,97,98,108,101,45,98,117,116,45,118,97,108,105,100,45,115,101,99,111,110,100,45,104,117,110,107,10]}}],"ok":[{"schemaVersion":1,"repositoryIdentity":"repo:x","normalizedPath":"gone.ts","oldRange":{"start":1,"lines":2},"newRange":{"start":0,"lines":0},"oldBlobId":"abcdef0","newBlobId":null,"rawHunkBytes":{"$bytes":[64,64,32,45,49,44,50,32,43,48,44,48,32,64,64,10,45,45,45,45,32,108,111,111,107,115,32,108,105,107,101,32,97,32,102,105,108,101,32,104,101,97,100,101,114,10,45,108,97,115,116,10,92,32,78,111,32,110,101,119,108,105,110,101,32,97,116,32,101,110,100,32,111,102,32,102,105,108,101,10]},"identity":"sha256:9d321226f2615894797717eb987e821f85c945990d3843b26c81cca0949c28b2"},{"schemaVersion":1,"repositoryIdentity":"repo:x","normalizedPath":"gone.ts","oldRange":{"start":8,"lines":0},"newRange":{"start":6,"lines":1},"oldBlobId":"abcdef0","newBlobId":null,"rawHunkBytes":{"$bytes":[64,64,32,45,56,44,48,32,43,54,44,49,32,64,64,10,43,117,110,114,101,97,99,104,97,98,108,101,45,98,117,116,45,118,97,108,105,100,45,115,101,99,111,110,100,45,104,117,110,107,10]},"identity":"sha256:8f581ca01a0932ee0ee82c557cbde9889345dcc4cbe5a18101397805ea0771b0"}],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"repo:x","diffBytes":{"$bytes":[100,105,102,102,32,45,45,103,105,116,32,97,47,120,32,98,47,120,10,45,45,45,32,97,47,120,10,43,43,43,32,98,47,47,114,111,111,116,46,116,115,10,64,64,32,45,49,32,43,49,32,64,64,10,45,97,10,43,98,10]}}],"error":"observed diff path must be a non-empty repository-relative normalized path","error_type":"Error","post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"repo:x","diffBytes":{"$bytes":[100,105,102,102,32,45,45,103,105,116,32,97,47,120,32,98,47,120,10,45,45,45,32,97,47,120,10,43,43,43,32,98,47,46,46,47,114,111,111,116,46,116,115,10,64,64,32,45,49,32,43,49,32,64,64,10,45,97,10,43,98,10]}}],"error":"observed diff path must be a non-empty repository-relative normalized path","error_type":"Error","post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"repo:x","diffBytes":{"$bytes":[100,105,102,102,32,45,45,103,105,116,32,97,47,120,32,98,47,120,10,45,45,45,32,97,47,120,10,43,43,43,32,98,47,97,47,47,98,46,116,115,10,64,64,32,45,49,32,43,49,32,64,64,10,45,97,10,43,98,10]}}],"error":"observed diff path must be a non-empty repository-relative normalized path","error_type":"Error","post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"repo:x","diffBytes":{"$bytes":[100,105,102,102,32,45,45,103,105,116,32,97,47,120,32,98,47,120,10,45,45,45,32,97,47,120,10,43,43,43,32,98,47,67,58,92,114,111,111,116,46,116,115,10,64,64,32,45,49,32,43,49,32,64,64,10,45,97,10,43,98,10]}}],"error":"observed diff path must be a non-empty repository-relative normalized path","error_type":"Error","post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"repo:x","diffBytes":{"$bytes":[100,105,102,102,32,45,45,103,105,116,32,97,47,120,32,98,47,120,10,45,45,45,32,97,47,120,10,43,43,43,32,98,47,92,92,115,101,114,118,101,114,92,115,104,97,114,101,46,116,115,10,64,64,32,45,49,32,43,49,32,64,64,10,45,97,10,43,98,10]}}],"error":"observed diff path must be a non-empty repository-relative normalized path","error_type":"Error","post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"repo:x","diffBytes":{"$bytes":[100,105,102,102,32,45,45,103,105,116,32,97,47,120,32,98,47,120,10,45,45,45,32,97,47,120,10,43,43,43,32,98,47,120,10,64,64,32,45,49,44,50,32,43,49,44,49,32,64,64,10,45,111,108,100,10,43,110,101,119,10]}}],"error":"observed diff hunk body does not match declared ranges for x","error_type":"Error","post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"repo:x","diffBytes":{"$bytes":[100,105,102,102,32,45,45,103,105,116,32,97,47,120,32,98,47,120,13,10,45,45,45,32,97,47,120,13,10,43,43,43,32,98,47,120,13,10,64,64,32,45,49,32,43,49,32,64,64,13,10,45,111,108,100,13,10,92,32,78,111,32,110,101,119,108,105,110,101,32,97,116,32,101,110,100,32,111,102,32,102,105,108,101,13,10,43,110,101,119,13,10,92,32,78,111,32,110,101,119,108,105,110,101,32,97,116,32,101,110,100,32,111,102,32,102,105,108,101,13,10]}}],"ok":[{"schemaVersion":1,"repositoryIdentity":"repo:x","normalizedPath":"x","oldRange":{"start":1,"lines":1},"newRange":{"start":1,"lines":1},"oldBlobId":null,"newBlobId":null,"rawHunkBytes":{"$bytes":[64,64,32,45,49,32,43,49,32,64,64,13,10,45,111,108,100,13,10,92,32,78,111,32,110,101,119,108,105,110,101,32,97,116,32,101,110,100,32,111,102,32,102,105,108,101,13,10,43,110,101,119,13,10,92,32,78,111,32,110,101,119,108,105,110,101,32,97,116,32,101,110,100,32,111,102,32,102,105,108,101,13,10]},"identity":"sha256:3be908bcd62c17b77c4505a78fd8d452f3c48821c56f7a5d6d9ce0884d217697"}],"post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"repo:x","diffBytes":{"$bytes":[100,105,102,102,32,45,45,103,105,116,32,97,47,120,32,98,47,120,10,45,45,45,32,97,47,120,10,43,43,43,32,98,47,120,10,64,64,32,45,49,32,43,49,32,64,64,10,45,111,108,100,10,92,32,97,114,98,105,116,114,97,114,121,32,109,97,114,107,101,114,10,43,110,101,119,10]}}],"error":"invalid observed diff no-newline marker for x","error_type":"Error","post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"repo:x","diffBytes":{"$bytes":[100,105,102,102,32,45,45,103,105,116,32,97,47,120,32,98,47,120,10,45,45,45,32,97,47,120,10,43,43,43,32,98,47,120,10,64,64,32,45,49,32,43,49,32,64,64,10,45,111,108,100,10,92,32,78,111,32,110,101,119,108,105,110,101,32,97,116,32,101,110,100,32,111,102,32,102,105,108,101,32,10,43,110,101,119,10]}}],"error":"invalid observed diff no-newline marker for x","error_type":"Error","post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"repo:x","diffBytes":{"$bytes":[100,105,102,102,32,45,45,103,105,116,32,97,47,120,32,98,47,120,10,45,45,45,32,97,47,120,10,43,43,43,32,98,47,120,10,64,64,32,45,49,32,43,49,32,64,64,10,45,111,108,100,10,92,32,78,111,32,110,101,119,108,105,110,101,32,97,116,32,101,110,100,32,111,102,32,102,105,108,101,32,115,117,102,102,105,120,10,43,110,101,119,10]}}],"error":"invalid observed diff no-newline marker for x","error_type":"Error","post":true}
+{"fn":"parseObservedDiffHunks","args":[{"repositoryIdentity":"repo:legacy-diff-projection","diffBytes":{"$buffer":[100,105,102,102,32,45,45,103,105,116,32,97,47,112,97,99,107,97,103,101,115,47,100,101,109,111,46,116,120,116,32,98,47,112,97,99,107,97,103,101,115,47,100,101,109,111,46,116,120,116,10,110,101,119,32,102,105,108,101,32,109,111,100,101,32,49,48,48,54,52,52,10,105,110,100,101,120,32,48,48,48,48,48,48,48,46,46,97,98,99,49,50,51,10,45,45,45,32,47,100,101,118,47,110,117,108,108,10,43,43,43,32,98,47,112,97,99,107,97,103,101,115,47,100,101,109,111,46,116,120,116,10,64,64,32,45,49,44,50,32,43,49,44,50,32,64,64,10,45,111,108,100,10,43,110,101,119,10,32,107,101,101,112,10]}}],"ok":[{"schemaVersion":1,"repositoryIdentity":"repo:legacy-diff-projection","normalizedPath":"packages/demo.txt","oldRange":{"start":1,"lines":2},"newRange":{"start":1,"lines":2},"oldBlobId":null,"newBlobId":"abc123","rawHunkBytes":{"$bytes":[64,64,32,45,49,44,50,32,43,49,44,50,32,64,64,10,45,111,108,100,10,43,110,101,119,10,32,107,101,101,112,10]},"identity":"sha256:c3305a7f328bdf3368f8fd545d55636164935a467a554e2401265e2df7b444fd"}],"post":true}

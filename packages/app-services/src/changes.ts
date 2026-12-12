@@ -78,7 +78,7 @@ function repositoryFacts(root: string): RepositoryFacts {
   }
 }
 
-export function openChange(root: string, command: OpenChangeCommand): ChangeContract {
+export function openChange(root: string, command: OpenChangeCommand, signal?: AbortSignal): ChangeContract {
   const id = normalizeChangeId(command.id);
   const contract = newChangeContract({
     id,
@@ -93,13 +93,14 @@ export function openChange(root: string, command: OpenChangeCommand): ChangeCont
     tags: command.tags ?? [],
     file: `.semctx/semantic/changes/${id}.sem`,
   });
+  signal?.throwIfAborted();
   ensureSemanticGitignore(root);
   writeChangeFile(root, contract);
   writeActiveChange(root, contract);
   return contract;
 }
 
-export function updateChange(root: string, command: UpdateChangeCommand): ChangeContract {
+export function updateChange(root: string, command: UpdateChangeCommand, signal?: AbortSignal): ChangeContract {
   const { id, change, model } = requireChange(root, command.id);
   if (command.lifecycle === "verified") {
     throw new SemctxError(
@@ -120,6 +121,7 @@ export function updateChange(root: string, command: UpdateChangeCommand): Change
     addLinks: command.addLinks ?? [],
     addTags: command.addTags ?? [],
   });
+  signal?.throwIfAborted();
   writeChangeFile(root, updated);
   if (loadActiveChange(root)?.id === id) writeActiveChange(root, updated);
   return updated;
@@ -137,7 +139,8 @@ export function verifyAuthoredChange(root: string, rawId: string, source: Verify
   });
 }
 
-export function closeChange(root: string, command: { id: string; superseded?: boolean; source?: VerifySource }): ChangeContract {
+export function closeChange(root: string, command: { id: string; superseded?: boolean; source?: VerifySource }, signal?: AbortSignal): ChangeContract {
+  signal?.throwIfAborted();
   const { id, change } = requireChange(root, command.id);
   const lifecycle: ChangeLifecycle = command.superseded === true ? "superseded" : "verified";
   if (lifecycle === "verified") {
@@ -150,6 +153,7 @@ export function closeChange(root: string, command: { id: string; superseded?: bo
     }
   }
   const closed = { ...change, lifecycle };
+  signal?.throwIfAborted();
   writeChangeFile(root, closed);
   if (loadActiveChange(root)?.id === id) clearActiveChange(root);
   return closed;

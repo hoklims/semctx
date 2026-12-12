@@ -1,0 +1,26 @@
+{
+  "unit": "packages/semantic-dsl/src/target-binding.ts",
+  "files": 1,
+  "fingerprint": "400e950eb24eb894",
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false
+  },
+  "cases": 250,
+  "cases_hash": "6539e1b2bc1329a4",
+  "coverage": {
+    "lines": 27,
+    "reached": 27,
+    "files": [
+      {
+        "file": "packages/semantic-dsl/src/target-binding.ts",
+        "lines": 27,
+        "reached": 27,
+        "missed": ""
+      }
+    ]
+  },
+  "generated": 250,
+  "dropped": 0,
+  "inapplicable": 0
+}

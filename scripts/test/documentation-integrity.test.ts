@@ -29,8 +29,6 @@ function fixture(): string {
     "packages/github-action/README.md",
     "apps/cli/src/commands/preset.ts",
     "apps/cli/test/init-preset.test.ts",
-    "plugins/claude-code/dist/semctx.js",
-    "plugins/semctx-control/dist/semctx.js",
   ]) {
     write(root, path, `${action}\n`);
   }
@@ -63,7 +61,7 @@ function fixture(): string {
     "site/landing/index.html",
     `<span>${version} ·</span><code>semctx@${version} install</code><code>github-action@v${version}</code>`
       + `<a href="https://github.com/hoklims/semctx/releases/tag/v${version}">release</a>`
-      + `<p>Bun 1.4.3 or newer</p><style>@media (prefers-reduced-motion: reduce) {} @media (max-width: 640px) {}
+      + `<p>Node 22.12.0 or newer</p><style>@media (prefers-reduced-motion: reduce) {} @media (max-width: 640px) {}
   @supports not (animation-timeline: view()) {
     .scene, .reveal { animation: none !important; opacity: 1 !important; transform: none !important; }
     .graph line, .graph path { stroke-dashoffset: 0 !important; }
@@ -76,7 +74,7 @@ function fixture(): string {
   write(
     root,
     `docs/releases/v${version}.md`,
-    `bunx semctx@${version} install\nhttps://hoklims.github.io/semctx/demo/\n`
+    `npx semctx@${version} install\nhttps://hoklims.github.io/semctx/demo/\n`
       + `https://www.npmjs.com/package/semctx/v/${version}\n`
       + "https://github.com/hoklims/semctx/actions/runs/34664142432\n"
       + `https://github.com/hoklims/semctx/releases/tag/v${version}\n`
@@ -303,10 +301,10 @@ describe("documentation integrity", () => {
     });
   });
 
-  test("rejects a stale pin embedded in a generated plugin bundle", () => {
+  test("rejects a stale pin on a current Action preset surface", () => {
     const root = fixture();
-    write(root, "plugins/claude-code/dist/semctx.js", "uses: hoklims/semctx/packages/github-action@v0.1.18\n");
-    const problems = checkDocumentation(root).filter((problem) => problem.file === "plugins/claude-code/dist/semctx.js");
+    write(root, "apps/cli/src/commands/preset.ts", "uses: hoklims/semctx/packages/github-action@v0.1.18\n");
+    const problems = checkDocumentation(root).filter((problem) => problem.file === "apps/cli/src/commands/preset.ts");
     expect(problems.map((problem) => problem.message)).toEqual([
       `current Action pin must be ${action}`,
       "stale or mutable current Action pin: hoklims/semctx/packages/github-action@v0.1.18",
@@ -525,7 +523,7 @@ describe("documentation integrity", () => {
     const root = fixture();
     write(root, `docs/releases/v${version}.md`, "What's Changed\n* one pull request\n");
     const problems = checkDocumentation(root).filter((problem) => problem.file === `docs/releases/v${version}.md`);
-    expect(problems.some((problem) => problem.message.includes("bunx semctx"))).toBe(true);
+    expect(problems.some((problem) => problem.message.includes("semctx@"))).toBe(true);
     expect(problems.some((problem) => problem.message.includes("rollback"))).toBe(true);
     expect(problems.some((problem) => problem.message.includes("NOT_MEASURED"))).toBe(true);
   });

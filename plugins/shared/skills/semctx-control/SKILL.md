@@ -80,7 +80,7 @@ Do **not** auto-run setup merely because control status is `UNSEALED` or `STALE`
 and an explicit re-index policy instead of silent re-setup.
 
 Never auto-setup silently. Never invent `confirm: true` from a preflight payload alone.
-CLI fallbacks (`bun "<plugin-root>/dist/semctx.js" setup` or global `semctx setup`) remain
+CLI fallbacks (`node "<plugin-root>/dist/semctx.js" setup` or global `semctx setup`) remain
 valid when MCP is unavailable.
 
 ## CLI compatibility preflight

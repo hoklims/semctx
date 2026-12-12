@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { buildCliPackage } from "./build-cli-package";
 import { MANIFEST_FILENAME, runContinuityDemo } from "./continuity-demo/runner";
 
 const repoRoot = resolve(import.meta.dir, "..");
@@ -27,32 +28,37 @@ const freshOut = (name: string) => fresh(name);
  * is the same isolated-child `buildPortableBundle` pattern first-use-demo.test.ts uses, so the
  * "packaged" claim here is a real built bundle, not `apps/cli/src/index.ts` source.
  */
+let controlHelpersHref: string | undefined;
 let packagedCliPromise: Promise<string> | undefined;
 function packagedCli(): Promise<string> {
   packagedCliPromise ??= buildPackagedCliOnce();
   return packagedCliPromise;
 }
 async function buildPackagedCliOnce(): Promise<string> {
-  const runtime = fresh("packaged-cli-runtime");
-  mkdirSync(runtime);
-  const builder = `
-import { join } from "node:path";
-import { buildPortableBundle, CLI_BUNDLE_SPEC, INDEX_WORKER_BUNDLE_SPEC, writePortableTypeScriptLibs } from ${JSON.stringify(pathToFileURL(join(repoRoot, "scripts", "build-plugin-runtime.ts")).href)};
-const runtime = ${JSON.stringify(runtime)};
-await Bun.write(join(runtime, "index.js"), await buildPortableBundle(CLI_BUNDLE_SPEC));
-await Bun.write(join(runtime, INDEX_WORKER_BUNDLE_SPEC.name), await buildPortableBundle(INDEX_WORKER_BUNDLE_SPEC));
-writePortableTypeScriptLibs(runtime);
-`;
-  const child = Bun.spawn([process.execPath, "--eval", builder], {
+  const helperSrc = join(scratch, "control-model-entry.ts");
+  const helperOut = join(scratch, "control-model-helpers.mjs");
+  writeFileSync(
+    helperSrc,
+    [
+      `export { computeControlContinuationReportV1Hash, ControlContinuationExplainResultV1Schema } from ${JSON.stringify(join(repoRoot, "packages", "control-model", "src", "control-continuation.ts"))};`,
+      `export { computeReconcileDiffReportV1Hash, ReconcileDiffReportV1Schema, serializeControlReport } from ${JSON.stringify(join(repoRoot, "packages", "control-model", "src", "reconciliation.ts"))};`,
+      `export { computeControlHandoffCapsuleV2Hash, ControlHandoffRecordV2Schema, ControlHandoffCaptureResultV2Schema } from ${JSON.stringify(join(repoRoot, "packages", "control-model", "src", "control-handoff.ts"))};`,
+      `export { computeSemanticChangeSetV1Hash, computePlanningBundleV1Hash } from ${JSON.stringify(join(repoRoot, "packages", "control-model", "src", "task-envelope-canonical.ts"))};`,
+      `export { PlanningBundleV1Schema } from ${JSON.stringify(join(repoRoot, "packages", "control-model", "src", "task-envelope-schemas.ts"))};`,
+    ].join("\n"),
+  );
+  const child = Bun.spawn([process.execPath, "build", helperSrc, "--outfile", helperOut, "--target", "node", "--format", "esm"], {
     cwd: repoRoot, stdin: "ignore", stdout: "pipe", stderr: "pipe",
   });
   const [stdout, stderr, exitCode] = await Promise.all([
     new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
   ]);
   if (exitCode !== 0) {
-    throw new Error(`isolated demo build failed\nstdout:\n${stdout}\nstderr:\n${stderr}`);
+    throw new Error(`isolated helper bundle failed\nstdout:\n${stdout}\nstderr:\n${stderr}`);
   }
-  return join(runtime, "index.js");
+  controlHelpersHref = pathToFileURL(helperOut).href;
+  const runtime = fresh("packaged-cli-runtime");
+  return await buildCliPackage(repoRoot, runtime);
 }
 
 type WrapperMutation =
@@ -100,17 +106,15 @@ function wrapperCli(
   const stateDir = fresh("wrapper-cli-state");
   mkdirSync(stateDir);
   const counterPath = join(stateDir, "explain-count.json");
-  const continuationModuleHref = pathToFileURL(
-    join(repoRoot, "packages", "control-model", "src", "control-continuation.ts"),
-  ).href;
-  const reconciliationModuleHref = pathToFileURL(join(repoRoot, "packages", "control-model", "src", "reconciliation.ts")).href;
-  const handoffModuleHref = pathToFileURL(join(repoRoot, "packages", "control-model", "src", "control-handoff.ts")).href;
-  const planningCanonicalHref = pathToFileURL(join(repoRoot, "packages", "control-model", "src", "task-envelope-canonical.ts")).href;
-  const planningSchemaHref = pathToFileURL(join(repoRoot, "packages", "control-model", "src", "task-envelope-schemas.ts")).href;
+  if (controlHelpersHref === undefined) {
+    throw new Error("controlHelpersHref must be initialized by packagedCli() before wrapperCli()");
+  }
+  const helpersHref = controlHelpersHref;
   writeFileSync(path, `
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const realCli = ${JSON.stringify(realCliPath)};
 const args = process.argv.slice(2);
@@ -153,15 +157,16 @@ if (matches && targetCommand === "explain") {
   matches = occurrence === (phase === "before" ? 1 : 2);
 }
 
-const child = spawnSync(process.execPath, [realCli, ...args], { cwd: process.cwd(), env: process.env, encoding: "utf8" });
+const child = /\\.(?:m?js|cjs)$/i.test(realCli)
+  ? spawnSync("node", [realCli, ...args], { cwd: process.cwd(), env: process.env, encoding: "utf8" })
+  : spawnSync(realCli, args, { cwd: process.cwd(), env: process.env, encoding: "utf8" });
 let stdout = child.stdout ?? "";
 const stderr = child.stderr ?? "";
 let code = child.status;
 
 if (matches && ["wrong-plan-delete", "wrong-plan-statement", "wrong-plan-rollback"].includes(mutation)) {
   const parsed = JSON.parse(stdout);
-  const { computeSemanticChangeSetV1Hash, computePlanningBundleV1Hash } = await import(${JSON.stringify(planningCanonicalHref)});
-  const { PlanningBundleV1Schema } = await import(${JSON.stringify(planningSchemaHref)});
+  const { computeSemanticChangeSetV1Hash, computePlanningBundleV1Hash, PlanningBundleV1Schema } = await import(${JSON.stringify(helpersHref)});
   if (mutation === "wrong-plan-delete") {
     const edit = parsed.semanticChangeSet.repositoryEditExpectations[0];
     edit.kind = "delete";
@@ -177,7 +182,7 @@ if (matches && ["wrong-plan-delete", "wrong-plan-statement", "wrong-plan-rollbac
   stdout = JSON.stringify(PlanningBundleV1Schema.parse(parsed));
 } else if (matches && ["wrong-diff-refs", "wrong-current-head", "wrong-current-repository"].includes(mutation)) {
   const parsed = JSON.parse(stdout);
-  const { computeControlContinuationReportV1Hash, ControlContinuationExplainResultV1Schema } = await import(${JSON.stringify(continuationModuleHref)});
+  const { computeControlContinuationReportV1Hash, ControlContinuationExplainResultV1Schema } = await import(${JSON.stringify(helpersHref)});
   if (mutation === "wrong-diff-refs") {
     const diff = parsed.report.dependencies.find((dependency) => dependency.dependencyKind === "diff");
     diff.baselineRef = parsed.report.historicalSource.observedWorkingDiffHash;
@@ -191,8 +196,7 @@ if (matches && ["wrong-plan-delete", "wrong-plan-statement", "wrong-plan-rollbac
   stdout = JSON.stringify(ControlContinuationExplainResultV1Schema.parse(parsed));
 } else if (matches && mutation === "wrong-capsule-reconciliation") {
   const parsed = JSON.parse(stdout);
-  const { computeControlHandoffCapsuleV2Hash, ControlHandoffRecordV2Schema, ControlHandoffCaptureResultV2Schema } = await import(${JSON.stringify(handoffModuleHref)});
-  const { serializeControlReport } = await import(${JSON.stringify(reconciliationModuleHref)});
+  const { computeControlHandoffCapsuleV2Hash, ControlHandoffRecordV2Schema, ControlHandoffCaptureResultV2Schema, serializeControlReport } = await import(${JSON.stringify(helpersHref)});
   const directory = join(rootArg(), ".semctx", "working", "handoffs", "v2");
   const stored = JSON.parse(readFileSync(join(directory, parsed.capsule.capsuleHash.slice("sha256:".length) + ".json"), "utf8"));
   parsed.capsule.seals.reconciliationReportHash = "sha256:" + "f".repeat(64);
@@ -202,7 +206,7 @@ if (matches && ["wrong-plan-delete", "wrong-plan-statement", "wrong-plan-rollbac
   stdout = JSON.stringify(ControlHandoffCaptureResultV2Schema.parse(parsed));
 } else if (matches && mutation === "wrong-realized-verdict") {
   const parsed = JSON.parse(stdout);
-  const { computeReconcileDiffReportV1Hash, ReconcileDiffReportV1Schema } = await import(${JSON.stringify(reconciliationModuleHref)});
+  const { computeReconcileDiffReportV1Hash, ReconcileDiffReportV1Schema } = await import(${JSON.stringify(helpersHref)});
   parsed.terminalStatus = "REALIZED";
   parsed.primaryReason = null;
   parsed.reasonCodes = [];
@@ -216,13 +220,13 @@ if (matches && ["wrong-plan-delete", "wrong-plan-statement", "wrong-plan-rollbac
   code = 0;
 } else if (matches && mutation === "wrong-reconcile-identity") {
   const parsed = JSON.parse(stdout);
-  const { computeReconcileDiffReportV1Hash, ReconcileDiffReportV1Schema } = await import(${JSON.stringify(reconciliationModuleHref)});
+  const { computeReconcileDiffReportV1Hash, ReconcileDiffReportV1Schema } = await import(${JSON.stringify(helpersHref)});
   parsed.changeSetHash = "sha256:" + "f".repeat(64);
   parsed.reportHash = computeReconcileDiffReportV1Hash(parsed);
   stdout = JSON.stringify(ReconcileDiffReportV1Schema.parse(parsed));
 } else if (matches && mutation === "wrong-historical-identity") {
   const parsed = JSON.parse(stdout);
-  const { computeControlContinuationReportV1Hash, ControlContinuationExplainResultV1Schema } = await import(${JSON.stringify(continuationModuleHref)});
+  const { computeControlContinuationReportV1Hash, ControlContinuationExplainResultV1Schema } = await import(${JSON.stringify(helpersHref)});
   parsed.report.historicalSource.planningBundleHash = "sha256:" + "f".repeat(64);
   parsed.report.reportHash = computeControlContinuationReportV1Hash(parsed.report);
   stdout = JSON.stringify(ControlContinuationExplainResultV1Schema.parse(parsed));
@@ -250,7 +254,7 @@ if (matches && ["wrong-plan-delete", "wrong-plan-statement", "wrong-plan-rollbac
       if (dependency !== undefined) {
         dependency.status = "UNKNOWN";
         dependency.closedReason = "DEPENDENCY_UNVERIFIED";
-        const { computeControlContinuationReportV1Hash } = await import(${JSON.stringify(continuationModuleHref)});
+        const { computeControlContinuationReportV1Hash } = await import(${JSON.stringify(helpersHref)});
         parsed.report.reportHash = computeControlContinuationReportV1Hash(parsed.report);
       }
     } else if (mutation === "wrong-resume-reason" && Array.isArray(parsed.reasonCodes) && parsed.reasonCodes.includes("HANDOFF_DIFF_STALE")) {
@@ -261,7 +265,7 @@ if (matches && ["wrong-plan-delete", "wrong-plan-statement", "wrong-plan-rollbac
 } else if (matches && mutation === "malformed-json") {
   stdout = "not-json-output";
 } else if (matches && mutation === "runtime-drift") {
-  appendFileSync(import.meta.path, "\\n// runtime drift injected by a hostile test wrapper");
+  appendFileSync(fileURLToPath(import.meta.url), "\\n// runtime drift injected by a hostile test wrapper");
 } else if (matches && mutation === "link-source-after-mutation") {
   const root = rootArg();
   const srcDir = join(root, "src");

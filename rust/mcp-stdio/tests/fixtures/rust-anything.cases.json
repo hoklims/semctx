@@ -1,0 +1,48 @@
+{
+  "schema": "rust-anything-cases/1",
+  "original": {
+    "runtime": "bun 1.4.5"
+  },
+  "cases": {
+    "envelope-refusals": {
+      "digest": "6062f2ebb3fb3f92d0ed1a309ea0ea83b8f82be44b3121991c19791ef7e6e9ef",
+      "wild": []
+    },
+    "legacy": {
+      "digest": "04d99f068fbd7a40e13232c8a619c88fd7421ce0805b13eecc4957eabdd290cc",
+      "wild": []
+    },
+    "legacy-resources": {
+      "digest": "3caa1577641cdf4513158f9056fa2bc502ed3ec1d07ebf6fcda396773820ea28",
+      "wild": []
+    },
+    "malformed-frames": {
+      "digest": "4e3b7e3c4c41ce6e55eeb0542fa4f006006ac546a0d9fb78a8c32a6afb7054f0",
+      "wild": []
+    },
+    "modern": {
+      "digest": "73fda271775dfa8de2f0e392e029c3ffcd836f4c6b65cc6d5b5a6b6ecd2bcec5",
+      "wild": []
+    },
+    "modern-resources": {
+      "digest": "21dda421857cb1342f074b09e905bde4b5b226f39d011318b3bfb32834c36f3a",
+      "wild": []
+    },
+    "pinned-envelope": {
+      "digest": "85fc5eda03512c8324003d3226677295f64e27db296122484209b0aaecf8df7d",
+      "wild": []
+    },
+    "probe-fallback": {
+      "digest": "ba2df55e594dbd95f20a0db9cce1c48beaea9e2d6959e32ab82fb0467f37743c",
+      "wild": []
+    },
+    "refusals": {
+      "digest": "dd3e33ed4bab294859a6ce1e399dc492223003dd14bc06804fdb3906c3d94913",
+      "wild": []
+    },
+    "subscriptions": {
+      "digest": "652cd1f5669bc439be6a5d71dd5afb51771811ed6f2c77682283d31912ad8cc4",
+      "wild": []
+    }
+  }
+}

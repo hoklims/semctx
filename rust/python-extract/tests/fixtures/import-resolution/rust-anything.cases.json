@@ -1,0 +1,24 @@
+{
+  "schema": "rust-anything-cases/1",
+  "original": {
+    "runtime": "bun 1.4.5"
+  },
+  "cases": {
+    "python-ambiguous-imports": {
+      "digest": "b3b87267658bbc0f0a8c8f925ef7a1242aa574e7ef43d47423bf733e57693190",
+      "wild": []
+    },
+    "python-no-imports": {
+      "digest": "fc4d53d2bb40db0e6e1008fbf5f958b40801879503e73ce5eba009ff7dcb7fee",
+      "wild": []
+    },
+    "python-pluggy-imports": {
+      "digest": "de1e09888b64cce145ef6debee166ef43b87594803d1820808ed2abe9859dcf8",
+      "wild": []
+    },
+    "python-selected-imports": {
+      "digest": "9cff1b3d5b7e10ebf4d94d5ae68eeff55f328c0ea172ffcc205d8170ad75b561",
+      "wild": []
+    }
+  }
+}

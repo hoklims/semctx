@@ -1,0 +1,1 @@
+[{"relPath": "src/domain.py", "source": "# @invariant preserve-state: State remains intact\n@audit\nclass Domain:\n    # @tag ingest @boundedContext billing\n    async def accept(self):\n        return 1\n"}]

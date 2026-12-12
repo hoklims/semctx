@@ -116,6 +116,39 @@ describe("immutable target architecture artifacts", () => {
     expect(readdirSync(outside)).toEqual([]);
   });
 
+  it("cleans staged bytes when cancelled before the immutable link", () => {
+    const root = newRoot();
+    const path = targetArtifactPath(root, "target.checkout", 1);
+    mkdirSync(dirname(path), { recursive: true });
+    const controller = new AbortController();
+    const reason = new Error("cancel target proposal before publication");
+    setTargetArtifactWriteTestHookForTesting((stage) => {
+      if (stage !== "before_link") return;
+      expect(readdirSync(dirname(path))).toEqual([expect.stringMatching(/^r1\.target\.json\.tmp-/u)]);
+      expect(existsSync(path)).toBe(false);
+      controller.abort(reason);
+    });
+
+    expect(() => createTargetProposal(root, proposalInput(), controller.signal)).toThrow(reason);
+    expect(readdirSync(dirname(path))).toEqual([]);
+  });
+
+  it("keeps a published revision when cancellation follows its immutable link", () => {
+    const root = newRoot();
+    const path = targetArtifactPath(root, "target.checkout", 1);
+    const controller = new AbortController();
+    setTargetArtifactWriteTestHookForTesting((stage) => {
+      if (stage !== "after_link_before_identity") return;
+      expect(existsSync(path)).toBe(true);
+      controller.abort();
+    });
+
+    const artifact = createTargetProposal(root, proposalInput(), controller.signal);
+    expect(controller.signal.aborted).toBe(true);
+    expect(loadTargetArtifacts(root)).toEqual([artifact]);
+    expect(readdirSync(dirname(path))).toEqual(["r1.target.json"]);
+  });
+
   it("domain-separates artifact identity from architecture payload identity", () => {
     const root = newRoot();
     const proposal = createTargetProposal(root, proposalInput());

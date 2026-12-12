@@ -1,0 +1,17 @@
+
+Verdict: PASS
+  range         : working tree
+  changed files : 1
+  impacted nodes: 1
+
+Recommended tests
+  none
+
+Unknowns
+  ? Could not confirm index binding (UNSEALED: SEMANTIC_LIFECYCLE_INVALID); impact is reported without a freshness proof. Run semctx semantic check; for EVIDENCE_BASELINE_STALE, recover with semctx index --record.
+
+Findings
+  none
+
+OK no blocking violations
+recorded verification state -> .semctx/verification-state.json

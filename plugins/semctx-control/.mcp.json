@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "semctx": {
-      "command": "bun",
+      "command": "node",
       "args": ["./dist/semctx-mcp.js"],
       "cwd": ".",
       "default_tools_approval_mode": "writes"

@@ -1,0 +1,414 @@
+{
+  "name": "semctx_control_target_propose",
+  "title": "Propose a target architecture",
+  "description": "Creates one immutable, agent-authored Plane-B target proposal bound to the current FRESH commit and graph seal. The proposal remains hypothetical and non-certifying; it does not accept the target or grant execution authority.",
+  "inputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "repositoryRoot": {
+        "description": "absolute repository root; required on every call so plugin-cache launch directories cannot become implicit targets",
+        "type": "string",
+        "minLength": 1
+      },
+      "command": {
+        "type": "object",
+        "properties": {
+          "schemaVersion": {
+            "type": "number",
+            "const": 1
+          },
+          "targetId": {
+            "type": "string",
+            "pattern": "^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$"
+          },
+          "revision": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
+          "statement": {
+            "type": "string",
+            "minLength": 1
+          },
+          "elements": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^repo:.+$"
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^semantic:.+$"
+                    }
+                  ]
+                },
+                "level": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 6
+                },
+                "category": {
+                  "type": "string",
+                  "enum": [
+                    "syntax",
+                    "code_entity",
+                    "module",
+                    "bounded_context",
+                    "capability",
+                    "invariant",
+                    "policy",
+                    "goal",
+                    "decision",
+                    "system",
+                    "strategy"
+                  ]
+                },
+                "fingerprint": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "id",
+                "level",
+                "category",
+                "fingerprint"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "relations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "from": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^repo:.+$"
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^semantic:.+$"
+                    }
+                  ]
+                },
+                "to": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^repo:.+$"
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^semantic:.+$"
+                    }
+                  ]
+                },
+                "relation": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "fingerprint": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "from",
+                "to",
+                "relation",
+                "fingerprint"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "preservedInvariantIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "required": [
+          "schemaVersion",
+          "targetId",
+          "revision",
+          "statement",
+          "elements",
+          "relations",
+          "preservedInvariantIds"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "required": [
+      "repositoryRoot",
+      "command"
+    ]
+  },
+  "outputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "description": "Target-proposal result schema version.",
+        "type": "number",
+        "const": 1
+      },
+      "kind": {
+        "description": "Result kind.",
+        "type": "string",
+        "const": "target_architecture_proposal"
+      },
+      "certifying": {
+        "description": "Proposal is non-certifying.",
+        "type": "boolean",
+        "const": false
+      },
+      "executionAuthority": {
+        "description": "Proposal grants no execution authority.",
+        "type": "string",
+        "const": "none"
+      },
+      "relativePath": {
+        "description": "Repository-relative immutable artifact path.",
+        "type": "string"
+      },
+      "artifact": {
+        "description": "Persisted target architecture artifact.",
+        "type": "object",
+        "properties": {
+          "schemaVersion": {
+            "type": "number",
+            "const": 1
+          },
+          "kind": {
+            "type": "string",
+            "const": "target_architecture"
+          },
+          "targetId": {
+            "type": "string",
+            "pattern": "^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$"
+          },
+          "revision": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
+          "statement": {
+            "type": "string",
+            "minLength": 1
+          },
+          "baseCommit": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sourceGraphSeal": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "elements": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^repo:.+$"
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^semantic:.+$"
+                    }
+                  ]
+                },
+                "level": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 6
+                },
+                "category": {
+                  "type": "string",
+                  "enum": [
+                    "syntax",
+                    "code_entity",
+                    "module",
+                    "bounded_context",
+                    "capability",
+                    "invariant",
+                    "policy",
+                    "goal",
+                    "decision",
+                    "system",
+                    "strategy"
+                  ]
+                },
+                "fingerprint": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "id",
+                "level",
+                "category",
+                "fingerprint"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "relations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "from": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^repo:.+$"
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^semantic:.+$"
+                    }
+                  ]
+                },
+                "to": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^repo:.+$"
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^semantic:.+$"
+                    }
+                  ]
+                },
+                "relation": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "fingerprint": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "from",
+                "to",
+                "relation",
+                "fingerprint"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "preservedInvariantIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "authorshipOrigin": {
+            "type": "string",
+            "enum": [
+              "human",
+              "agent",
+              "imported"
+            ]
+          },
+          "normativeStatus": {
+            "type": "string",
+            "enum": [
+              "proposed",
+              "accepted"
+            ]
+          },
+          "reviewAttestationRef": {
+            "type": "string",
+            "minLength": 1
+          },
+          "supersedesRef": {
+            "type": "object",
+            "properties": {
+              "targetId": {
+                "type": "string",
+                "pattern": "^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$"
+              },
+              "revision": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "artifactHash": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              }
+            },
+            "required": [
+              "targetId",
+              "revision",
+              "artifactHash"
+            ],
+            "additionalProperties": false
+          },
+          "artifactHash": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          }
+        },
+        "required": [
+          "schemaVersion",
+          "kind",
+          "targetId",
+          "revision",
+          "statement",
+          "baseCommit",
+          "sourceGraphSeal",
+          "elements",
+          "relations",
+          "preservedInvariantIds",
+          "authorshipOrigin",
+          "normativeStatus",
+          "artifactHash"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "kind",
+      "certifying",
+      "executionAuthority",
+      "relativePath",
+      "artifact"
+    ],
+    "additionalProperties": false
+  },
+  "annotations": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false
+  },
+  "_meta": {
+    "ui": {
+      "visibility": [
+        "model"
+      ]
+    }
+  }
+}

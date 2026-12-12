@@ -4,15 +4,16 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { parseContributorArgs, runFullCommand } from "../contributor";
 import { runContributorCheck, parseBunTestCount } from "../contributor/check";
-import { evaluateBunRuntime, evaluateJsDependencies, evaluatePythonInterpreter, evaluatePythonTool, parseRequirementsQualityPins } from "../contributor/inspect";
+import { evaluateJsDependencies, evaluateNodeRuntime, evaluatePythonInterpreter, evaluatePythonTool, parseRequirementsQualityPins } from "../contributor/inspect";
 import { applyRecipeMutation, runRegressionRecipe, RECIPE_TARGET_TEST_ANCHOR, type RecipeRuntimeDependencies } from "../contributor/regression-recipe";
 import { buildContributorCheckReport } from "../contributor/report";
 
 const root = resolve(import.meta.dir, "../..");
 test("diagnoses missing, incompatible and failed prerequisites", () => {
-  expect(evaluateBunRuntime({ version: "1.3.0", requiredRange: ">=1.4.0" }).status).toBe("incompatible");
-  expect(evaluateBunRuntime({ version: "bad", requiredRange: ">=1.4.0" }).status).toBe("unknown");
-  expect(evaluateBunRuntime({ version: "1.4.0", requiredRange: "unknown" }).status).toBe("unknown");
+  expect(evaluateNodeRuntime({ which: null, queryOk: false, rawVersion: null, requiredRange: ">=22.12.0" }).status).toBe("absent");
+  expect(evaluateNodeRuntime({ which: "/node", queryOk: true, rawVersion: "v20.0.0\n", requiredRange: ">=22.12.0" }).status).toBe("incompatible");
+  expect(evaluateNodeRuntime({ which: "/node", queryOk: true, rawVersion: "bad", requiredRange: ">=22.12.0" }).status).toBe("unknown");
+  expect(evaluateNodeRuntime({ which: "/node", queryOk: true, rawVersion: "v22.12.0\n", requiredRange: "unknown" }).status).toBe("unknown");
   expect(evaluateJsDependencies({ nodeModulesPresent: false, checkedPackages: ["typescript"], missingPackages: ["typescript"] }).status).toBe("absent");
   expect(evaluateJsDependencies({ nodeModulesPresent: true, checkedPackages: ["typescript"], missingPackages: ["typescript"] }).status).toBe("incompatible");
   expect(evaluatePythonInterpreter({ which: null, queryOk: false, rawVersion: null }).status).toBe("absent");

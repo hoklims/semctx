@@ -69,6 +69,10 @@
       "classification": "portable",
       "reason": "Bundled test uses repository code and isolated fixtures; no installed host or provider required."
     },
+    "test_gateway.GatewayProtocolTests.test_native_intent_uses_only_the_current_host_receipt_and_matching_seal": {
+      "classification": "portable",
+      "reason": "Isolated filesystem, consumer receipt and command doubles exercise routing without an installed host or provider."
+    },
     "test_gateway.GatewayProtocolTests.test_status_exposes_the_observation_axis": {
       "classification": "portable",
       "reason": "Bundled test uses repository code and isolated fixtures; no installed host or provider required."

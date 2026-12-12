@@ -1,0 +1,3 @@
+*.stdout whitespace=-blank-at-eof
+dsl-scan-layout.in/fixture-repo/.semctx/semantic/fixture.sem -text whitespace=cr-at-eol
+semantic-check-native-crlf-warning.in/fixture-repo/.semctx/semantic/fixture.sem -text whitespace=cr-at-eol

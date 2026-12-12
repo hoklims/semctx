@@ -2,8 +2,8 @@ import { afterAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import type { VerifyReport } from "@semantic-context/core";
+import { buildCliPackage } from "./build-cli-package";
 import { FIXTURE_CASES } from "./first-use-demo/fixture";
 import { identifyPackagedCli, sha256Hex } from "./first-use-demo/identity";
 import { runChild } from "./first-use-demo/process";
@@ -68,14 +68,16 @@ function fakeCli(options: {
 } = {}): string {
   const folder = fresh("fake-runtime"); mkdirSync(folder);
   const path = join(folder, "index.js");
-  writeFileSync(path, `import { appendFileSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+  writeFileSync(path, `import { execFileSync } from 'node:child_process';
+import { appendFileSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 const cmd = process.argv[2];
 const mutation = ${JSON.stringify(options.fixtureMutation ?? null)};
 const mutateFixture = (phase) => {
   if (mutation === phase + '-edit') appendFileSync('src/greeting.ts', '\\n// changed by selected CLI');
   if (mutation === 'index-edit-verify-restore' && phase === 'index') appendFileSync('src/greeting.ts', '\\n// changed by selected CLI');
   if (mutation === 'index-edit-verify-restore' && phase === 'verify') writeFileSync('src/greeting.ts', ${JSON.stringify(FIXTURE_CASES[0]!.file.changed)});
-  if (mutation === phase + '-staged') { appendFileSync('src/cart.ts', '\\n// staged by selected CLI'); Bun.spawnSync(['git', 'add', 'src/cart.ts'], { cwd: process.cwd() }); }
+  if (mutation === phase + '-staged') { appendFileSync('src/cart.ts', '\\n// staged by selected CLI'); execFileSync('git', ['add', 'src/cart.ts'], { cwd: process.cwd() }); }
   if (mutation === phase + '-delete') rmSync('src/pricing.ts');
   if (mutation === phase + '-rename') renameSync('src/pricing.ts', 'src/renamed.ts');
   if (mutation === phase + '-inject') writeFileSync('src/injected.ts', 'export const injected = true;\\n');
@@ -100,8 +102,8 @@ else if (cmd === 'index') {
 }
 else if (cmd === 'verify') {
   mutateFixture('verify'); writeMetadata('verify');
-  if (${options.drift ?? false}) appendFileSync(import.meta.path, '\\n// drift');
-  if (${options.headDrift ?? false}) Bun.spawnSync(['git', '-c', 'user.name=Semctx Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-q', '-m', 'unexpected head move'], { cwd: process.cwd() });
+  if (${options.drift ?? false}) appendFileSync(fileURLToPath(import.meta.url), '\\n// drift');
+  if (${options.headDrift ?? false}) execFileSync('git', ['-c', 'user.name=Semctx Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-q', '-m', 'unexpected head move'], { cwd: process.cwd() });
   console.log(${JSON.stringify(options.verify ?? JSON.stringify(report()))}); process.exit(${options.verifyCode ?? 0});
 } else process.exit(9);
 `);
@@ -125,25 +127,8 @@ function gitRevParseWrapper(mode: "fail" | "malformed"): string {
 }
 
 test("three controlled changes produce the actual packaged warning and no fabricated per-file verdict", async () => {
-  const runtime = fresh("golden-runtime"); mkdirSync(runtime);
-  const cliPath = join(runtime, "index.js");
-  // Bun.build can poison the test runner's workspace resolver on POSIX. Keep both
-  // the compiler process and its output isolated, as in plugins/plugin-build.test.ts.
-  const builder = `
-import { join } from "node:path";
-import { buildPortableBundle, CLI_BUNDLE_SPEC, INDEX_WORKER_BUNDLE_SPEC, writePortableTypeScriptLibs } from ${JSON.stringify(pathToFileURL(join(repoRoot, "scripts", "build-plugin-runtime.ts")).href)};
-const runtime = ${JSON.stringify(runtime)};
-await Bun.write(join(runtime, "index.js"), await buildPortableBundle(CLI_BUNDLE_SPEC));
-await Bun.write(join(runtime, INDEX_WORKER_BUNDLE_SPEC.name), await buildPortableBundle(INDEX_WORKER_BUNDLE_SPEC));
-writePortableTypeScriptLibs(runtime);
-`;
-  const child = Bun.spawn([process.execPath, "--eval", builder], {
-    cwd: repoRoot, stdin: "ignore", stdout: "pipe", stderr: "pipe",
-  });
-  const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
-  ]);
-  expect(exitCode, `isolated demo build failed\nstdout:\n${stdout}\nstderr:\n${stderr}`).toBe(0);
+  const runtime = fresh("golden-runtime");
+  const cliPath = await buildCliPackage(repoRoot, runtime);
   const outDir = fresh("golden");
   const outcome = runFirstUseDemo({ cliPath, outDir });
   expect(outcome.status, outcome.detail ?? "").toBe("COMPLETED");
@@ -154,7 +139,7 @@ writePortableTypeScriptLibs(runtime);
   expect(outcome.cases.every(c => c.matchedExpectation)).toBe(true);
   expect(outcome.workingDiffDigest).toMatch(/^[a-f0-9]{64}$/);
   expect(outcome.fixtureHeadCommit).toMatch(/^[a-f0-9]{40}$/);
-  expect(outcome.cli.runtimeFiles.some(f => f.path.startsWith("typescript-lib/"))).toBe(true);
+  expect(outcome.cli.runtimeFiles.some(f => f.path.includes("typescript-lib/"))).toBe(true);
   expect(outcome.cli.authenticatedSource).toBe("UNKNOWN");
   expect(outcome.packageVersion).toMatch(/^\d+\.\d+\.\d+/);
   const markdown = readFileSync(join(outDir, "report.md"), "utf8");

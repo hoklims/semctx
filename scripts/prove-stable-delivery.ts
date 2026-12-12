@@ -1381,9 +1381,9 @@ export function cliSmoke(
   options: ProofOptions,
   env: Record<string, string | undefined>,
 ): SmokeOutcome {
-  const detail = `bun ${entry} doctor --root <foreign> --json`;
+  const detail = `node ${entry} doctor --root <foreign> --json`;
   const result = runtime.run(
-    ["bun", entry, "doctor", "--root", options.foreignRepository, "--json"],
+    ["node", entry, "doctor", "--root", options.foreignRepository, "--json"],
     options.foreignRepository,
     env,
   );
@@ -1404,7 +1404,7 @@ export async function mcpSmoke(
   options: ProofOptions,
   env: Record<string, string | undefined>,
 ): Promise<SmokeOutcome> {
-  const detail = `bun ${entry}: stdio initialize, tools/list, ${CONTROL_STATUS_TOOL} from <foreign>`;
+  const detail = `node ${entry}: stdio initialize, tools/list, ${CONTROL_STATUS_TOOL} from <foreign>`;
   const handshake = await runtime.mcpHandshake(entry, options.foreignRepository, options.foreignRepository, env);
   if (!handshake.ok) return { ran: true, ok: false, detail: `${detail}: ${handshake.detail}` };
   if (handshake.toolCount <= 0) {
@@ -2099,14 +2099,35 @@ async function within<T>(task: Promise<T>, ms: number): Promise<T | "timeout"> {
   * retained are capped, with a polite termination escalated to a forced one. This does not claim a
   * process-tree sandbox: the archived PID is the direct child whose exit is observed.
  */
-export async function defaultMcpHandshake(
+export function defaultMcpHandshake(
   bundlePath: string,
   cwd: string,
   repositoryRoot: string,
   env: Record<string, string | undefined>,
   limits: McpLimits = DEFAULT_MCP_LIMITS,
 ): Promise<McpHandshakeOutcome> {
-  const child = Bun.spawn(["bun", bundlePath], {
+  return handshakeCommand(["node", bundlePath], cwd, repositoryRoot, env, limits, "terminate");
+}
+
+export function installedMcpHandshake(
+  command: readonly string[],
+  cwd: string,
+  repositoryRoot: string,
+  env: Record<string, string | undefined>,
+  limits: McpLimits = DEFAULT_MCP_LIMITS,
+): Promise<McpHandshakeOutcome> {
+  return handshakeCommand(command, cwd, repositoryRoot, env, limits, "require-eof");
+}
+
+async function handshakeCommand(
+  command: readonly string[],
+  cwd: string,
+  repositoryRoot: string,
+  env: Record<string, string | undefined>,
+  limits: McpLimits,
+  shutdown: "terminate" | "require-eof",
+): Promise<McpHandshakeOutcome> {
+  const child = Bun.spawn([...command], {
     cwd,
     env: env as Record<string, string>,
     stdin: "pipe",
@@ -2281,18 +2302,21 @@ export async function defaultMcpHandshake(
     return { ok: true, toolCount, detail: called.detail, verdict: called.verdict };
   })();
 
+  let outcome: McpHandshakeOutcome;
+  let exitedCleanly: boolean;
+  let closedStreams: boolean;
   try {
     const settled = await within(exchange.catch((cause: unknown) => {
       const message = cause instanceof Error ? cause.message : String(cause);
       return { ok: false, toolCount: 0, detail: message, verdict: null } satisfies ExchangeVerdict;
     }), limits.exchangeDeadlineMs);
     if (settled === "timeout") {
-      return seal({ ok: false, toolCount: 0, detail: "exceeded the exchange deadline" + trailer(), verdict: null });
+      outcome = seal({ ok: false, toolCount: 0, detail: "exceeded the exchange deadline" + trailer(), verdict: null });
+    } else if (overflowed && settled.ok) {
+      outcome = seal({ ok: false, toolCount: settled.toolCount, detail: "server flooded stdout", verdict: null });
+    } else {
+      outcome = seal(settled.ok ? settled : { ...settled, detail: settled.detail + trailer() });
     }
-    if (overflowed && settled.ok) {
-      return seal({ ok: false, toolCount: settled.toolCount, detail: "server flooded stdout", verdict: null });
-    }
-    return seal(settled.ok ? settled : { ...settled, detail: settled.detail + trailer() });
   } finally {
     // Every timer is cleared, every waiter released, and the child is terminated then forced: a
     // server that ignores the polite signal must not keep the release runner open.
@@ -2300,16 +2324,26 @@ export async function defaultMcpHandshake(
     timers.clear();
     failAll(new Error("handshake finished"));
     try { void child.stdin.end(); } catch { /* the pipe may already be gone */ }
-    child.kill();
-    if (await within(child.exited.catch(() => 0), limits.terminateGraceMs) === "timeout") {
+    if (shutdown === "terminate") child.kill();
+    const exit = await within(child.exited.catch(() => null), limits.terminateGraceMs);
+    exitedCleanly = exit === 0;
+    if (exit === "timeout") {
       // A child that ignores the polite signal must still not survive the job. SIGKILL cannot be
       // caught or ignored; on Windows Bun maps it to a forced termination.
       try { child.kill("SIGKILL"); } catch { /* already reaped */ }
       await within(child.exited.catch(() => 0), limits.teardownMs);
     }
-    await within(reader.catch(() => undefined), limits.teardownMs);
-    await within(drain.catch(() => undefined), limits.teardownMs);
+    const stdoutClosed = await within(reader.then(() => true, () => false), limits.teardownMs);
+    const stderrClosed = await within(drain.then(() => true, () => false), limits.teardownMs);
+    closedStreams = stdoutClosed === true && stderrClosed === true;
   }
+  if (shutdown === "require-eof" && outcome.ok && !exitedCleanly) {
+    return { ...outcome, ok: false, detail: "installed MCP did not exit cleanly after stdin closed", verdict: null };
+  }
+  if (shutdown === "require-eof" && outcome.ok && (!closedStreams || overflowed)) {
+    return { ...outcome, ok: false, detail: "installed MCP did not close its output streams within their bounds", verdict: null };
+  }
+  return outcome;
 }
 
 export function defaultProofRuntime(limits: McpLimits = DEFAULT_MCP_LIMITS): DeliveryProofRuntime {

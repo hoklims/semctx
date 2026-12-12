@@ -1,0 +1,5 @@
+bin.name = "semctx"
+args = ["status", "--json"]
+status.code = 3
+fs.sandbox = true
+fs.base = "status-default-uninitialized.in"

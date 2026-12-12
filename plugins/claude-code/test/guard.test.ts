@@ -48,11 +48,11 @@ const hasHostCompatibleBash = (() => {
     return false;
   }
 })();
-const bashCanRunBun =
+const bashCanRunNode =
   hasHostCompatibleBash &&
   (() => {
     try {
-      execFileSync("bash", ["-c", "command -v bun >/dev/null"], { stdio: "ignore" });
+      execFileSync("bash", ["-c", "command -v node >/dev/null"], { stdio: "ignore" });
       return true;
     } catch {
       return false;
@@ -112,7 +112,7 @@ async function isolatedRecoveryFixture() {
   copyFileSync(join(dirname(GUARD_SCRIPT), "process-budget.mjs"), join(dirname(hook), "process-budget.mjs"));
   writeFileSync(join(root, ".claude-plugin", "plugin.json"), JSON.stringify({ version: PLUGIN_VERSION }));
   const guard = await import(pathToFileURL(hook).href);
-  return { root, guard, env: { ...process.env, PATH: dirname(process.execPath) } };
+  return { root, guard, env: { ...process.env, PATH: dirname(Bun.which("node") ?? process.execPath) } };
 }
 
 function canonicalGitRoot(root: string) {
@@ -602,8 +602,8 @@ describe("guardDecision — diff-hash gate (ADR 0007)", () => {
       writeFileSync(join(root, "hooks", "guard.mjs"), readFileSync(resolve(import.meta.dir, "../hooks/semctx-guard.mjs")));
       copyFileSync(resolve(import.meta.dir, "../hooks/process-budget.mjs"), join(root, "hooks/process-budget.mjs"));
       const isolated = await import(pathToFileURL(join(root, "hooks", "guard.mjs")).href);
-      const bunRoot = dirname(process.execPath);
-      const env = { PATH: bunRoot, CLAUDE_PLUGIN_ROOT: root };
+      const nodeRoot = dirname(Bun.which("node") ?? process.execPath);
+      const env = { PATH: nodeRoot, CLAUDE_PLUGIN_ROOT: root };
       expect(isolated.verifyRecordCommand(env, undefined, root)).toContain("metadata is missing or invalid");
       writeFileSync(join(root, ".claude-plugin", "plugin.json"), JSON.stringify({ version: PLUGIN_VERSION }));
       for (const body of [
@@ -667,7 +667,7 @@ describe("guardDecision — diff-hash gate (ADR 0007)", () => {
       writeFileSync(join(root, ".claude-plugin", "plugin.json"), JSON.stringify({ version: nativeVersion }));
       const command = guard.verifyRecordCommand({ ...env, PATH: bin }, undefined, root);
       expect(command).toContain(`${shellQuote(native)} verify diff --record`);
-      expect(guard.bunOnPath({ PATH: bin })).toBe(false);
+      expect(guard.nodeOnPath({ PATH: bin })).toBe(false);
       const hookUrl = pathToFileURL(join(root, "hooks", "guard.mjs")).href;
       const probe = `import { verifyRecordCommand } from ${JSON.stringify(hookUrl)}; console.log(verifyRecordCommand(process.env, undefined, process.cwd()));`;
       const shadowed = spawnSync(process.execPath, ["-e", probe], { cwd: bin, env: { ...process.env, PATH: "." }, encoding: "utf8" });
@@ -691,7 +691,7 @@ describe("guardDecision — diff-hash gate (ADR 0007)", () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
-  it.skipIf(!bashCanRunBun)("targets a quoted linked worktree instead of the session repository", async () => {
+  it.skipIf(!bashCanRunNode)("targets a quoted linked worktree instead of the session repository", async () => {
     const { root, guard } = await isolatedRecoveryFixture();
     try {
       const repository = createRecoveryRepository(join(root, "repository"));
@@ -712,7 +712,7 @@ describe("guardDecision — diff-hash gate (ADR 0007)", () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
-  it.skipIf(!bashCanRunBun)("replays recovery from a hostile literal repository directory", async () => {
+  it.skipIf(!bashCanRunNode)("replays recovery from a hostile literal repository directory", async () => {
     const { root, guard } = await isolatedRecoveryFixture();
     try {
       const repository = createRecoveryRepository(join(root, "it's a$b`repository $& $'"));
@@ -759,7 +759,7 @@ describe("guardDecision — diff-hash gate (ADR 0007)", () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
-  it.skipIf(!bashCanRunBun)("isolates printed recording from checkout preload and environment", async () => {
+  it.skipIf(!bashCanRunNode)("isolates printed recording from checkout preload and environment", async () => {
     const { root, guard } = await isolatedRecoveryFixture();
     try {
       const repository = createRecoveryRepository(join(root, "hostile repository"));
@@ -1273,7 +1273,7 @@ describe("guard runtime — large working diffs", () => {
     }
   });
 
-  it.skipIf(!bashCanRunBun)(
+  it.skipIf(!bashCanRunNode)(
     "main() prints a verify command that a shell without CLAUDE_PLUGIN_ROOT can actually run",
     () => {
     const repo = mkdtempSync(join(tmpdir(), "semctx-guard-plugin-cli-"));
@@ -1949,8 +1949,14 @@ describe("project-managed hooks (ADR 0029) — hook bypass and the hook-surface 
 
   it("replays: a restaging pre-commit hook is allowed at commit time and its drift is caught at push time", () => {
     const repo = mkdtempSync(join(tmpdir(), "semctx-guard-project-managed-"));
+    const pluginRoot = mkdtempSync(join(tmpdir(), "semctx-guard-project-plugin-"));
     const git = (args: string[]) => execFileSync("git", args, { cwd: repo, stdio: "ignore" });
     try {
+      mkdirSync(join(pluginRoot, "dist"), { recursive: true });
+      writeFileSync(
+        join(pluginRoot, "dist", "semctx.js"),
+        `if (process.argv.includes("--version")) process.stdout.write(${JSON.stringify(PLUGIN_VERSION)}); else process.exit(1);\n`,
+      );
       git(["init"]);
       writeFileSync(join(repo, ".gitignore"), ".semctx/\n");
       writeFileSync(join(repo, "a.ts"), "export const a = 1;\n");
@@ -1971,6 +1977,7 @@ describe("project-managed hooks (ADR 0029) — hook bypass and the hook-surface 
       const guard = resolve(import.meta.dir, "../hooks/semctx-guard.mjs");
       const run = (command: string) => spawnSync("node", [guard], {
         cwd: repo,
+        env: { ...process.env, CLAUDE_PLUGIN_ROOT: pluginRoot },
         input: JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd: repo }),
         encoding: "utf8",
       });
@@ -2022,6 +2029,7 @@ describe("project-managed hooks (ADR 0029) — hook bypass and the hook-surface 
       expect(run("git commit -m x").status).toBe(2);
     } finally {
       rmSync(repo, { recursive: true, force: true });
+      rmSync(pluginRoot, { recursive: true, force: true });
     }
   }, 30_000);
 });
@@ -2135,14 +2143,17 @@ it.concurrent("configuration probe and worker share one cumulative hook deadline
     const preload = join(root, "delay-probe.cjs");
     writeFileSync(preload, [
       "const fs=require('node:fs'); const read=fs.readFileSync; let delayed=false;",
-      `fs.readFileSync=function(path,...args){if(process.argv.includes('--guard-config-probe') && typeof path==='number' && !delayed){delayed=true; fs.writeFileSync(${JSON.stringify(marker)},'started'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,2000);} return read.call(this,path,...args);};`,
+      "fs.readFileSync=function(path,...args){if(process.argv.includes('--guard-config-probe') && typeof path==='number' && !delayed){delayed=true; fs.writeFileSync(process.env.SEMCTX_FIXTURE_PROBE_MARKER,'started'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,2000);} return read.call(this,path,...args);};",
       "require('node:module').syncBuiltinESMExports();",
     ].join("\n"));
     const node = Bun.which("node");
     if (node === null) throw new Error("Node is required to exercise the native hook stdin boundary");
     const started = performance.now();
     const running = Bun.spawn([node, GUARD_SCRIPT], {
-      cwd: root, env: hookEnvironment(undefined, { NODE_OPTIONS: `--require ${JSON.stringify(preload.replaceAll("\\", "/"))}` }),
+      cwd: root, env: hookEnvironment(undefined, {
+        NODE_OPTIONS: `--require ${JSON.stringify(preload.replaceAll("\\", "/"))}`,
+        SEMCTX_FIXTURE_PROBE_MARKER: marker,
+      }),
       stdin: "pipe", stdout: "pipe", stderr: "pipe", timeout: 18_000, killSignal: "SIGKILL",
     });
     child = running;

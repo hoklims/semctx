@@ -4,9 +4,16 @@ import {
   isLegacySymbolId,
   parseLegacySymbolId,
   parseSymbolId,
+  slugify,
   symbolId,
   symbolScopePath,
 } from "../src/ids";
+
+it("bounds slugs after folding Unicode and collapsing punctuation", () => {
+  expect(slugify("---Éléphant---bleu---")).toBe("elephant-bleu");
+  expect(slugify("-".repeat(100_000))).toBe("empty");
+  expect(slugify(`---${"a".repeat(100)}---`)).toBe("a".repeat(60));
+});
 
 describe("symbolId — line-free, scope-qualified identity (HOK-79)", () => {
   it("carries no source line: a harmless insertion above a declaration cannot change it", () => {

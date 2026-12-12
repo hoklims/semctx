@@ -50,7 +50,7 @@ pre-commit/push hook will **block** `git commit` / `git push` until the current 
 verified. Record a verification with:
 
 ```
-bun "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" verify diff --record   # or: semctx verify diff --record
+node "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" verify diff --record   # or: semctx verify diff --record
 ```
 
 after which an unchanged, non-BLOCK diff is allowed to commit. Any further edit invalidates it —
@@ -70,9 +70,9 @@ as a literal `${…}` placeholder, use the global `semctx` line instead (same ve
 your terminal — do not rely on the shell to expand it.
 
 ```
-bun "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" verify diff                       # working tree vs HEAD
-bun "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" verify diff --base origin/main     # range (merge-base)
-bun "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" verify diff --record               # record state for guarded mode
+node "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" verify diff                       # working tree vs HEAD
+node "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" verify diff --base origin/main     # range (merge-base)
+node "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" verify diff --record               # record state for guarded mode
 
 semctx verify diff --record                                                  # global fallback
 ```

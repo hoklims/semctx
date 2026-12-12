@@ -32,30 +32,41 @@ export interface CliCompatibilityProbeDependencies {
 
 const VERSION_PATTERN = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 
-export function probeCliCompatibility(
-  requiredVersion: string,
+export type CliCompatibilityObservation =
+  | { kind: "not_found" | "lookup_failed" }
+  | { kind: "probe_failed"; path: string }
+  | { kind: "execution"; path: string; execution: CliCompatibilityProbeExecution };
+
+export function observeCliCompatibility(
   dependencies: Partial<CliCompatibilityProbeDependencies> = {},
-): CliCompatibilityReport {
-  const upgradeCommand = `bun install -g semctx@${requiredVersion}`;
+): CliCompatibilityObservation {
   const resolveExecutable = dependencies.resolveExecutable ?? defaultResolveExecutable;
   const runVersionProbe = dependencies.runVersionProbe ?? defaultRunVersionProbe;
-
   let path: string | null;
   try {
     path = resolveExecutable("semctx");
   } catch {
-    return report(false, null, null, requiredVersion, false, "CLI_PROBE_FAILED", upgradeCommand);
+    return { kind: "lookup_failed" };
   }
-  if (path === null) {
-    return report(false, null, null, requiredVersion, false, "CLI_NOT_FOUND", upgradeCommand);
-  }
-
-  let execution: CliCompatibilityProbeExecution;
+  if (path === null) return { kind: "not_found" };
   try {
-    execution = runVersionProbe(path, CLI_COMPATIBILITY_PROBE_TIMEOUT_MS);
+    return { kind: "execution", path, execution: runVersionProbe(path, CLI_COMPATIBILITY_PROBE_TIMEOUT_MS) };
   } catch {
-    return report(true, path, null, requiredVersion, false, "CLI_PROBE_FAILED", upgradeCommand);
+    return { kind: "probe_failed", path };
   }
+}
+
+export function projectCliCompatibility(
+  requiredVersion: string,
+  observation: CliCompatibilityObservation,
+): CliCompatibilityReport {
+  const upgradeCommand = `npm install -g semctx@${requiredVersion}`;
+  if (observation.kind !== "execution") {
+    const path = observation.kind === "probe_failed" ? observation.path : null;
+    const reason = observation.kind === "not_found" ? "CLI_NOT_FOUND" : "CLI_PROBE_FAILED";
+    return report(path !== null, path, null, requiredVersion, false, reason, upgradeCommand);
+  }
+  const { path, execution } = observation;
   if (execution.timedOut) {
     return report(true, path, null, requiredVersion, false, "CLI_PROBE_TIMEOUT", upgradeCommand);
   }
@@ -77,6 +88,13 @@ export function probeCliCompatibility(
     compatible ? "CLI_VERSION_COMPATIBLE" : "CLI_VERSION_MISMATCH",
     upgradeCommand,
   );
+}
+
+export function probeCliCompatibility(
+  requiredVersion: string,
+  dependencies: Partial<CliCompatibilityProbeDependencies> = {},
+): CliCompatibilityReport {
+  return projectCliCompatibility(requiredVersion, observeCliCompatibility(dependencies));
 }
 
 function defaultResolveExecutable(command: string): string | null {

@@ -186,7 +186,8 @@ test("routing and focused paths exclude nested authority copies", () => {
     const makeTest = (relative: string, marker: string): void => {
       const target = join(root, relative);
       mkdirSync(join(target, ".."), { recursive: true });
-      writeFileSync(target, `import {test,expect} from "bun:test"; test("meaningful target test",()=>{expect(3*3).toBe(9); console.log(${JSON.stringify(marker)});});\n`);
+      writeFileSync(`${target}.marker.json`, JSON.stringify(marker));
+      writeFileSync(target, 'import {test,expect} from "bun:test"; import {readFileSync} from "node:fs"; test("meaningful target test",()=>{expect(3*3).toBe(9); console.log(JSON.parse(readFileSync(import.meta.path+".marker.json","utf8")));});\n');
     };
     const routing = commandsForLane(lane("contract", "ubuntu-latest"), "base", () => true).at(-1)!;
     for (const path of routing.argv.slice(4)) {

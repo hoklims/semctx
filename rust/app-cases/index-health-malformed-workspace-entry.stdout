@@ -1,0 +1,4 @@
+{
+  "path": "fixture-repo/.semctx",
+  "expected": "directory"
+}

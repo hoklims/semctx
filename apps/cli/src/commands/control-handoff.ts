@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
-  captureControlHandoffV2,
+  captureControlHandoffV2ForCli,
   resumeControlHandoffV2,
 } from "@semantic-context/app-services/control-handoff";
 import { explainControlHandoffV2 } from "@semantic-context/app-services/control-continuation";
@@ -56,7 +56,7 @@ function capture(root: string, args: ParsedArgs): number {
   const request = ControlHandoffCaptureRequestV2Schema.parse(
     readJsonObject(root, inputFile, "control handoff input"),
   ) as ControlHandoffCaptureRequestV2;
-  const result = captureControlHandoffV2(root, request);
+  const result = captureControlHandoffV2ForCli(root, request);
   info(serializeControlReport(result));
   return result.status === "REFUSED" ? 3 : 0;
 }

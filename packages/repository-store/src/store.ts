@@ -192,6 +192,16 @@ export class SqliteRepositoryReader implements ReadonlyRepositoryStore {
     return getMeta(this.#db, key);
   }
 
+  loadIndexMetadata(): { key: string; value: string }[] {
+    const rows = this.#db.query("SELECT key, value FROM meta ORDER BY key").all() as { key: unknown; value: unknown }[];
+    return rows.map(({ key, value }) => {
+      if (typeof key !== "string" || typeof value !== "string") {
+        throw new SemctxError("STORE_ERROR", "repository index metadata is not text");
+      }
+      return { key, value };
+    });
+  }
+
   isIndexed(): boolean {
     return isIndexed(this.#db);
   }

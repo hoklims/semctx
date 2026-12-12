@@ -78,7 +78,7 @@ class RepositoryFixture:
         git(root, "commit", "-qm", "initial")
 
 
-FAKE_BUN = "C:/fake/bun.exe"
+FAKE_NODE = "C:/fake/node.exe"
 
 
 def write_semctx_plugins(
@@ -108,10 +108,10 @@ def write_semctx_plugins(
 
 
 def isolated_semctx_home(home: Path, *, global_semctx: str | None = None) -> contextlib.ExitStack:
-    """Resolve plugins under a fixture home; never find the machine's real bun or semctx."""
+    """Resolve plugins under a fixture home; never find the machine's real node or semctx."""
     stack = contextlib.ExitStack()
     stack.enter_context(mock.patch.object(Path, "home", return_value=home))
-    found = {"bun": FAKE_BUN, "bun.exe": FAKE_BUN, "semctx": global_semctx}
+    found = {"node": FAKE_NODE, "node.exe": FAKE_NODE, "semctx": global_semctx}
     stack.enter_context(mock.patch.object(index_control.shutil, "which", side_effect=found.get))
     return stack
 
@@ -442,8 +442,8 @@ class SemctxHostBindingTests(unittest.TestCase):
                 claude = self._probe(base, repo, "claude")
                 codex = self._probe(base, repo, "codex")
 
-            self.assertEqual(claude["command"], [FAKE_BUN, str(scripts["claude:0.3.0"]), "status", "--json"])
-            self.assertEqual(codex["command"], [FAKE_BUN, str(scripts["codex:0.3.1"]), "status", "--json"])
+            self.assertEqual(claude["command"], [FAKE_NODE, str(scripts["claude:0.3.0"]), "status", "--json"])
+            self.assertEqual(codex["command"], [FAKE_NODE, str(scripts["codex:0.3.1"]), "status", "--json"])
             # FRESH is semctx's clean verdict; it must not degrade to UNKNOWN.
             self.assertEqual(claude["status"], "READY")
             self.assertEqual(codex["status"], "READY")
@@ -458,7 +458,7 @@ class SemctxHostBindingTests(unittest.TestCase):
                 (base / ".codex" / "plugins" / "cache" / "semctx-stable" / "semctx-control" / "0.11.0").mkdir()
                 codex = self._probe(base, repo, "codex")
 
-            self.assertEqual(codex["command"][:2], [FAKE_BUN, str(scripts["codex:0.10.0"])])
+            self.assertEqual(codex["command"][:2], [FAKE_NODE, str(scripts["codex:0.10.0"])])
 
     def test_declared_plugin_is_never_replaced_by_another_hosts_binary(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -472,7 +472,7 @@ class SemctxHostBindingTests(unittest.TestCase):
                 undeclared = index_control.resolve_semctx_command("claude", home=base)
 
             self.assertIsNone(claude)
-            self.assertEqual(codex, [FAKE_BUN, str(scripts["codex:0.3.1"])])
+            self.assertEqual(codex, [FAKE_NODE, str(scripts["codex:0.3.1"])])
             # Only a host with no plugin at all falls back to the global CLI.
             self.assertEqual(undeclared, ["C:/fake/semctx.exe"])
 
@@ -521,7 +521,7 @@ class SemctxHostBindingTests(unittest.TestCase):
                         "indexed_source_state_id": source["state_id"],
                         "indexed_corpus_state_id": source["provider_corpus_state_ids"]["semctx"],
                         "attempted_at": "2026-09-24T10:00:00+00:00",
-                        "command": [FAKE_BUN, "codex/semctx.js", "index", "--json"],
+                        "command": [FAKE_NODE, "codex/semctx.js", "index", "--json"],
                         "consumers": consumers,
                     }
                 },

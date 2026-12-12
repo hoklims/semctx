@@ -1,0 +1,8 @@
+
+malformed
+[{"jsonrpc":"2.0","id":1,"method":"ping"}]
+{"jsonrpc":"2.0","id":2,"method":"server/discover","params":null}
+{"jsonrpc":"2.0","id":3,"method":"server/discover","params":{"_meta":{"progressToken":null,"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
+{"jsonrpc":"2.0","id":9007199254740992,"method":"ping"}
+{"jsonrpc":"2.0","id":4,"method":"ping"}
+{"jsonrpc":"2.0","id":5,"method":"ping"}

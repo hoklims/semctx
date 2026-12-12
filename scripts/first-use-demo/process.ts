@@ -53,14 +53,15 @@ export function runChild(
   };
 }
 
-/** Run the packaged CLI as a real Bun-hosted process: `bun <cliPath> <args...>`. */
+/** Run the packaged CLI via Node for JS wrappers or directly for native binaries. */
 export function runPackagedCli(
   cliPath: string,
   args: readonly string[],
   cwd: string,
   timeoutMs?: number,
 ): ChildOutcome {
-  return runChild([process.execPath, cliPath, ...args], { cwd, env: sanitizedEnvironment(), timeoutMs });
+  const argv = /\.(?:m?js|cjs)$/i.test(cliPath) ? ["node", cliPath, ...args] : [cliPath, ...args];
+  return runChild(argv, { cwd, env: sanitizedEnvironment(), timeoutMs });
 }
 
 export function runGit(args: readonly string[], cwd: string): ChildOutcome {

@@ -1,7 +1,7 @@
 # Getting started
 
 <!-- semctx:compatibility:start -->
-Semctx **0.4.5** requires **Bun >=1.4.3**.
+Semctx **0.4.5** requires **Node >=22.12.0**.
 The supported, tested host baseline is **Codex 0.147.0** and
 **Claude Code 2.1.229**. Other host versions are **unknown** until tested;
 these pins do not claim the earliest historically compatible versions.
@@ -16,7 +16,7 @@ It is local-first, deterministic, and needs no LLM, network, or service.
 
 ## Prerequisites
 
-- [Bun](https://bun.sh) ≥ 1.4.3 (the engine runs under Bun).
+- [Node](https://nodejs.org) ≥ 22.12.0.
 - A git repository with TypeScript sources.
 - Optional: Codex and/or Claude Code with plugin support. `semctx install` detects whichever hosts
   are already available; it never installs the host applications themselves.
@@ -26,7 +26,7 @@ It is local-first, deterministic, and needs no LLM, network, or service.
 Run this from the target Git repository:
 
 ```bash
-bunx semctx@latest install
+npx semctx@latest install
 ```
 
 The command installs or updates every detected Semctx agent plugin, prepares the repository, and
@@ -40,9 +40,9 @@ verifying the replacement and completes that legacy cleanup automatically in the
 ### Upgrade or recover an existing installation
 
 Before recovery, inventory and back up `.semctx/config.json`, authored `.sem` files and any
-authored baselines. Preview machine changes with `bunx semctx@latest install --dry-run --skip-setup`,
-then use `bunx semctx@latest install --skip-setup` to update the plugins without changing this
-repository. Update a global CLI with `bun add -g semctx@latest`, and check `semctx --version` in
+authored baselines. Preview machine changes with `npx semctx@latest install --dry-run --skip-setup`,
+then use `npx semctx@latest install --skip-setup` to update the plugins without changing this
+repository. Update a global CLI with `npm install -g semctx@latest`, and check `semctx --version` in
 each shell you use; an old executable earlier in PATH can shadow the update.
 
 Use `semctx doctor --json` and `semctx index-health --json` to distinguish installation problems,
@@ -54,7 +54,7 @@ repository index or the version loaded by an already-open agent session.
 ## 2. CLI-only bootstrap
 
 ```bash
-bunx semctx@latest setup
+npx semctx@latest setup
 ```
 
 This combines configuration, semantic scaffold, indexing and validation. It is idempotent and does

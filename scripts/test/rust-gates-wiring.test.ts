@@ -32,6 +32,7 @@ function wiringProblems(text: string): string[] {
   const plan = jobs.plan ?? {};
   const gates = jobs.gates ?? {};
   const native = jobs["rust-gates"] ?? {};
+  const product = jobs["rust-product-gates"] ?? {};
   const required = jobs["semctx-required"] ?? {};
   const normalized = (run: string | undefined): string[] => (run ?? "").split("\n")
     .map(line => line.trim()).filter(line => line !== "" && !line.startsWith("#"));
@@ -45,11 +46,18 @@ function wiringProblems(text: string): string[] {
     const actual = normalized(step.run);
     if (JSON.stringify(firstLineOnly ? actual.slice(0, 1) : actual) !== JSON.stringify(expected)) problems.push(`${name}: expected invocation is not executed`);
   };
-  for (const [name, job] of Object.entries({ plan, gates, native })) {
+  for (const [name, job] of Object.entries({ plan, gates, native, product })) {
     if (job.if !== undefined) problems.push(`${name}: producer may be skipped`);
     if (job.defaults?.run?.shell !== undefined && job.defaults.run.shell !== "bash") problems.push(`${name}: shell failure semantics changed`);
   }
-  if (native.defaults?.run?.shell !== "bash") problems.push("native: default shell must be bash on every OS");
+  for (const [name, job] of Object.entries({ native, product })) {
+    if (job.defaults?.run?.shell !== "bash") problems.push(`${name}: default shell must be bash on every OS`);
+    if (job["timeout-minutes"] !== "${{ matrix.os == 'windows-latest' && 90 || matrix.os == 'macos-15' && 85 || 60 }}") {
+      problems.push(`${name}: native per-OS timeout budget changed`);
+    }
+    if (JSON.stringify([...(job.strategy?.matrix?.os ?? [])].sort()) !== JSON.stringify(["macos-15", "ubuntu-latest", "windows-latest"])) problems.push(`${name}: OS coverage is incomplete`);
+    enforceStep(job, "Require the tested source to remain unchanged", ["git diff --exit-code HEAD"]);
+  }
   enforceStep(plan, "Select required verification lanes", ['tools/gates/target/release/semctx-gates ci-plan --root "$GITHUB_WORKSPACE" --base "$SEMCTX_VERIFY_BASE" --head "$SEMCTX_VERIFY_HEAD" --output "$SEMCTX_PLAN_PATH"'], true);
   enforceStep(gates, "Run selected verification lane", ['"$GATE_BIN" ci-run --root "$GITHUB_WORKSPACE" --plan "$RUNNER_TEMP/plan/gate-plan.json" --lane "$SEMCTX_LANE_INDEX" --receipt "$SEMCTX_RECEIPT"']);
   enforceStep(native, "Execute native Rust tests", [
@@ -62,25 +70,36 @@ function wiringProblems(text: string): string[] {
       ["tools/gates/Cargo.toml", "tools/qualification/Cargo.toml", "tools/rust-ts-r0/Cargo.toml", ...experimentalManifests]
         .map(manifest => nativeCommand(operation, manifest))),
   ]);
-  enforceStep(native, "Discover and execute native product workspaces", ['cargo run --manifest-path tools/gates/Cargo.toml --locked -- rust-test --root "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/native-product-tests.json"']);
-  enforceStep(native, "Qualify the actual CLI and MCP artifacts", ['"$QUALIFICATION_BIN" --cli "$GITHUB_WORKSPACE/apps/cli/dist/index.js" --mcp "$GITHUB_WORKSPACE/plugins/semctx-control/dist/semctx-mcp.js" --runtime "$(bun -p process.execPath)" --out "$RUNNER_TEMP/qualification" --plan "$RUNNER_TEMP/plan/gate-plan.json" --os "$SEMCTX_QUALIFICATION_OS"']);
+  enforceStep(native, "Execute all native T00 tests in release", ["cargo test --manifest-path tools/rust-ts-r0/Cargo.toml --locked --release"]);
+  enforceStep(product, "Discover and execute native product workspaces", ['cargo run --manifest-path tools/gates/Cargo.toml --locked -- rust-test --root "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/native-product-tests.json"']);
+  enforceStep(product, "Build the candidate CLI and the native qualification runner", [
+    'bun scripts/build-native-product.ts "$RUNNER_TEMP/native-artifacts/$SEMCTX_QUALIFICATION_OS" --plan "$RUNNER_TEMP/plan/gate-plan.json"',
+    "cargo build --manifest-path tools/qualification/Cargo.toml --locked --release",
+  ]);
+  enforceStep(product, "Qualify the actual CLI and MCP artifacts", ['"$QUALIFICATION_BIN" --cli "$RUNNER_TEMP/native-artifacts/$SEMCTX_QUALIFICATION_OS/bin/semctx$SEMCTX_NATIVE_EXE" --mcp "$RUNNER_TEMP/native-artifacts/$SEMCTX_QUALIFICATION_OS/bin/semctx-mcp$SEMCTX_NATIVE_EXE" --runtime native --out "$RUNNER_TEMP/qualification" --plan "$RUNNER_TEMP/plan/gate-plan.json" --os "$SEMCTX_QUALIFICATION_OS"']);
   enforceStep(required, "Verify all planned lane receipts", ['tools/gates/target/release/semctx-gates aggregate --root "$GITHUB_WORKSPACE" --plan "$RUNNER_TEMP/plan/gate-plan.json" --receipts "$RUNNER_TEMP/receipts"']);
-  enforceStep(required, "Verify all native qualification reports", ['tools/qualification/target/release/semctx-qualification verify --reports "$RUNNER_TEMP/qualifications" --plan "$RUNNER_TEMP/plan/gate-plan.json" --cli "$GITHUB_WORKSPACE/apps/cli/dist/index.js" --mcp "$GITHUB_WORKSPACE/plugins/semctx-control/dist/semctx-mcp.js"']);
+  enforceStep(required, "Verify all native qualification reports", ['tools/qualification/target/release/semctx-qualification verify --reports "$RUNNER_TEMP/qualifications" --plan "$RUNNER_TEMP/plan/gate-plan.json" --runtime native --native-artifacts "$RUNNER_TEMP/native-artifacts"']);
   if (gates.env?.GATE_BIN !== "tools/gates/target/release/semctx-gates${{ matrix.os == 'windows-latest' && '.exe' || '' }}") problems.push("gate executable identity changed or unsupported job env context");
-  if (native.env?.QUALIFICATION_BIN !== "tools/qualification/target/release/semctx-qualification${{ matrix.os == 'windows-latest' && '.exe' || '' }}") problems.push("qualification executable identity changed or unsupported job env context");
+  if (product.env?.QUALIFICATION_BIN !== "tools/qualification/target/release/semctx-qualification${{ matrix.os == 'windows-latest' && '.exe' || '' }}") problems.push("qualification executable identity changed or unsupported job env context");
   if (!commands(plan).includes("ci-plan --root")) problems.push("Rust planner is missing");
   if (!commands(gates).includes("ci-run --root")) problems.push("Rust executor is missing");
-  if (gates.needs !== "plan" || native.needs !== "plan") problems.push("producers must consume the plan");
+  if (gates.needs !== "plan" || native.needs !== "plan" || product.needs !== "plan") problems.push("producers must consume the plan");
   const dependencies = Array.isArray(required.needs) ? [...required.needs].sort() : [];
-  if (JSON.stringify(dependencies) !== JSON.stringify(["gates", "plan", "rust-gates"])) problems.push("required producers are incomplete");
+  if (JSON.stringify(dependencies) !== JSON.stringify(["gates", "plan", "rust-gates", "rust-product-gates"])) problems.push("required producers are incomplete");
   if (required.if !== "always()") problems.push("aggregate must run after failures");
-  for (const field of ["PLAN_RESULT", "GATES_RESULT", "RUST_RESULT"]) {
-    if (!commands(required).includes(`test "$${field}" = "success"`)) problems.push(`missing strict ${field}`);
+  const producerResults = { PLAN_RESULT: "plan", GATES_RESULT: "gates", RUST_RESULT: "rust-gates", RUST_PRODUCT_RESULT: "rust-product-gates" };
+  const requireProducers = required.steps?.find(step => step.name === "Require all producers to succeed");
+  for (const [field, producer] of Object.entries(producerResults)) {
+    if (!commands(required).includes(`test "$${field}" = "success"`) || requireProducers?.env?.[field] !== `\${{ needs.${producer}.result }}`) problems.push(`missing strict ${field}`);
   }
+  enforceStep(required, "Require all producers to succeed", [
+    'test "$PLAN_RESULT" = "success"',
+    'test "$GATES_RESULT" = "success"',
+    'test "$RUST_RESULT" = "success"',
+    'test "$RUST_PRODUCT_RESULT" = "success"',
+  ]);
   if (!commands(required).includes("aggregate --root")) problems.push("receipt aggregation is missing");
   if (!commands(required).includes("semctx-qualification verify --reports")) problems.push("qualification admission is missing");
-  if (JSON.stringify([...(native.strategy?.matrix?.os ?? [])].sort()) !== JSON.stringify(["macos-15", "ubuntu-latest", "windows-latest"])) problems.push("native OS coverage is incomplete");
-  if (native["timeout-minutes"] !== "${{ matrix.os == 'windows-latest' && 75 || matrix.os == 'macos-15' && 65 || 60 }}") problems.push("native timeout must keep the per-OS budget: 75 Windows, 65 macOS, 60 Linux");
   enforceStep(native, "Exercise T00 observer comparators and recipe CLI", [
     "cargo clippy --manifest-path tools/rust-ts-r0/Cargo.toml --locked --features qualification-observer --test qualification_replay -- -D warnings",
     "cargo test --manifest-path tools/rust-ts-r0/Cargo.toml --locked --release --features qualification-observer --test qualification_replay comparator_ -- --skip comparator_native_relation_report_preserves_exact_descriptor_dev",
@@ -92,24 +111,40 @@ function wiringProblems(text: string): string[] {
   if (Object.values(jobs).some(job => commands(job).includes("run_windows_milestone.py"))) {
     problems.push("PR CI must not invoke the T00 Windows milestone");
   }
-  const nativeSteps = native.steps ?? [];
-  const install = nativeSteps.findIndex(step => normalized(step.run).includes("bun install --frozen-lockfile"));
-  const nativeTests = nativeSteps.findIndex(step => step.name === "Execute native Rust tests");
-  const installStep = nativeSteps[install];
-  if (install === -1 || nativeTests === -1 || install > nativeTests
-    || installStep?.if !== undefined || installStep?.["working-directory"] !== undefined) problems.push("native Rust tests run before the JavaScript workspace is installed");
+  for (const [job, name, diagnostic] of [
+    [native, "Execute native Rust tests", "native Rust tests run before the JavaScript workspace is installed"],
+    [product, "Discover and execute native product workspaces", "native product tests run before the JavaScript workspace is installed"],
+  ] as const) {
+    const steps = job.steps ?? [];
+    const install = steps.findIndex(step => normalized(step.run).includes("bun install --frozen-lockfile"));
+    const tests = steps.findIndex(step => step.name === name);
+    const installStep = steps[install];
+    if (install === -1 || tests === -1 || install > tests
+      || installStep?.if !== undefined || installStep?.["working-directory"] !== undefined) problems.push(diagnostic);
+  }
   const nativeCommands = commands(native);
-  if (!nativeCommands.includes("rust-test --root")) problems.push("new native product crates may escape testing");
+  const productCommands = commands(product);
+  if (!productCommands.includes("rust-test --root")) problems.push("new native product crates may escape testing");
   for (const crate of ["gates", "qualification"]) {
     if (!nativeCommands.includes(`cargo test --manifest-path tools/${crate}/Cargo.toml --locked`)) problems.push(`native ${crate} tests are missing`);
   }
-  if (nativeCommands.includes("--no-run")) problems.push("compilation is not test execution");
-  if (!nativeCommands.includes("--cli") || !nativeCommands.includes("--mcp") || !nativeCommands.includes("--plan") || !nativeCommands.includes("--os")) problems.push("artifact qualification inputs are incomplete");
-  for (const [name, job] of Object.entries({ gates, native, required })) {
+  if (nativeCommands.includes("--no-run") || productCommands.includes("--no-run")) problems.push("compilation is not test execution");
+  if (!productCommands.includes("--cli") || !productCommands.includes("--mcp") || !productCommands.includes("--runtime native") || !productCommands.includes("--plan") || !productCommands.includes("--os")) problems.push("artifact qualification inputs are incomplete");
+  if (!commands(required).includes("--runtime native") || !commands(required).includes("--native-artifacts")) problems.push("native artifact verification inputs are incomplete");
+  for (const [name, job] of Object.entries({ gates, native, product, required })) {
     if (job["continue-on-error"] || job.steps?.some(step => step["continue-on-error"])) problems.push(`${name} may ignore failure`);
   }
   const gateUpload = gates.steps?.find(step => step.uses?.startsWith("actions/upload-artifact@") && String(step.with?.name).startsWith("rust-gate-receipt-"));
   if (gateUpload?.if !== "always()" || gateUpload.with?.["if-no-files-found"] !== "error") problems.push("receipt retention can silently disappear");
+  for (const [job, artifacts] of [
+    [native, ["native-r0-optimized"]],
+    [product, ["rust-product-tests", "rust-qualification", "rust-native-artifacts"]],
+  ] as const) {
+    for (const artifact of artifacts) {
+      const upload = job.steps?.find(step => step.uses?.startsWith("actions/upload-artifact@") && step.with?.name === `${artifact}-\${{ matrix.os }}`);
+      if (upload?.if !== "always()" || upload.with?.["if-no-files-found"] !== "error") problems.push(`${artifact}: evidence retention can silently disappear`);
+    }
+  }
   return problems;
 }
 
@@ -160,10 +195,16 @@ describe("Rust gate invocation and admission", () => {
 
   test("rejects omissions and compile-only substitutions in the real workflow", () => {
     const replacements: [string, string][] = [
-      ["needs: [plan, gates, rust-gates]", "needs: [plan, gates]"],
+      ["needs: [plan, gates, rust-gates, rust-product-gates]", "needs: [plan, gates, rust-product-gates]"],
+      ["needs: [plan, gates, rust-gates, rust-product-gates]", "needs: [plan, rust-gates, rust-product-gates]"],
+      ["needs: [plan, gates, rust-gates, rust-product-gates]", "needs: [plan, gates, rust-gates]"],
       ["aggregate --root", "aggregate-disabled --root"],
       ["semctx-qualification verify --reports", "semctx-qualification report-only --reports"],
+      ["--runtime native --native-artifacts", "--runtime native"],
       ['test "$RUST_RESULT" = "success"', "true"],
+      ['test "$RUST_PRODUCT_RESULT" = "success"', "true"],
+      ["needs.rust-product-gates.result", "needs.rust-gates.result"],
+      ["- name: Require all producers to succeed\n", "- name: Require all producers to succeed\n        if: false\n"],
       ["name: semctx-required\n    if: always()", "name: semctx-required\n    if: success()"],
       ["cargo test --manifest-path tools/gates/Cargo.toml --locked", "cargo test --manifest-path tools/gates/Cargo.toml --locked --no-run"],
       ["[ubuntu-latest, windows-latest, macos-15]", "[ubuntu-latest, windows-latest]"],
@@ -180,7 +221,7 @@ describe("Rust gate invocation and admission", () => {
     const install = "      - run: bun install --frozen-lockfile\n";
     const tests = "      - name: Execute native Rust tests\n";
     expect(source.includes(install + tests)).toBe(true);
-    const late = source.replace(install + tests, tests).replace("      - name: Discover and execute native product workspaces\n", install + "      - name: Discover and execute native product workspaces\n");
+    const late = source.replace(install + tests, tests).replace("      - name: Execute all native T00 tests in release\n", install + "      - name: Execute all native T00 tests in release\n");
     expect(late).not.toBe(source);
     expect(wiringProblems(late)).toContain("native Rust tests run before the JavaScript workspace is installed");
     expect(wiringProblems(source.replace(install + tests, tests))).toContain("native Rust tests run before the JavaScript workspace is installed");
@@ -200,26 +241,6 @@ describe("Rust gate invocation and admission", () => {
     expect(wiringProblems(inert).length).toBeGreaterThan(0);
   });
 
-  test("rejects a native budget other than the per-OS caps", () => {
-    const timeout = "timeout-minutes: ${{ matrix.os == 'windows-latest' && 75 || matrix.os == 'macos-15' && 65 || 60 }}";
-    expect(source.includes(timeout)).toBe(true);
-    for (const replacement of [
-      "timeout-minutes: 20",
-      "timeout-minutes: 60",
-      "timeout-minutes: 75",
-      "timeout-minutes: ${{ matrix.os == 'windows-latest' && 75 || matrix.os == 'macos-15' && 65 || 40 }}",
-      "timeout-minutes: ${{ matrix.os == 'windows-latest' && 75 || matrix.os == 'macos-15' && 65 || 59 }}",
-      "timeout-minutes: ${{ matrix.os == 'windows-latest' && 75 || matrix.os == 'macos-15' && 65 || 61 }}",
-      "timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || 20 }}",
-      "timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || matrix.os == 'macos-15' && 65 || 60 }}",
-      "timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 60 || 20 }}",
-      "timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 75 || matrix.os == 'macos-15' && 65 || 60 }}",
-    ]) {
-      expect(source.replace(timeout, replacement), "budget mutant must change the workflow").not.toBe(source);
-      expect(wiringProblems(source.replace(timeout, replacement))).toContain("native timeout must keep the per-OS budget: 75 Windows, 65 macOS, 60 Linux");
-    }
-  });
-
   test("skips exactly one test name in the qualification replay target", () => {
     const skipped = "comparator_native_relation_report_preserves_exact_descriptor_dev";
     // The target also compiles #[path] includes from ../src and ../tests: scan all three trees.
@@ -231,9 +252,12 @@ describe("Rust gate invocation and admission", () => {
   });
 
   test("keeps bash as the native default shell", () => {
-    const defaults = "    defaults:\n      run:\n        shell: bash\n    env:\n      QUALIFICATION_BIN:";
-    expect(source.split(defaults).length).toBe(2);
-    expect(wiringProblems(source.replace(defaults, "    env:\n      QUALIFICATION_BIN:"))).toContain("native: default shell must be bash on every OS");
+    for (const [job, variable] of [["native", "SEMCTX_PROCESS_HELPER"], ["product", "QUALIFICATION_BIN"]]) {
+      const env = `    env:\n      ${variable}:`;
+      const defaults = "    defaults:\n      run:\n        shell: bash\n" + env;
+      expect(source.split(defaults).length).toBe(2);
+      expect(wiringProblems(source.replace(defaults, env))).toContain(`${job}: default shell must be bash on every OS`);
+    }
   });
 
   test("requires the observer comparators to run with both snapshot switches at 0 and only the DEV test skipped", () => {

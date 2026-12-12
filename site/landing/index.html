@@ -579,17 +579,17 @@
         <p class="label"><span class="en" lang="en">Try it in your repository</span><span class="fr" lang="fr">Essayez-le dans votre dépôt</span></p>
         <div class="try">
           <div class="cmd">
-            <code>bunx semctx@0.4.5 setup</code>
-            <button class="copy" type="button" data-copy="bunx semctx@0.4.5 setup"><span class="sr en" lang="en">Copy the setup command</span><span class="sr fr" lang="fr">Copier la commande setup</span><svg class="i-copy" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 5.5h8v8h-8zM2.5 10.5v-8h8"/></svg><svg class="i-done" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8.5l3.5 3.5 7.5-8"/></svg></button>
+            <code>npx semctx@0.4.5 setup</code>
+            <button class="copy" type="button" data-copy="npx semctx@0.4.5 setup"><span class="sr en" lang="en">Copy the setup command</span><span class="sr fr" lang="fr">Copier la commande setup</span><svg class="i-copy" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 5.5h8v8h-8zM2.5 10.5v-8h8"/></svg><svg class="i-done" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8.5l3.5 3.5 7.5-8"/></svg></button>
           </div>
           <p class="try-step"><span class="en" lang="en"># edit some code</span><span class="fr" lang="fr"># modifiez du code</span></p>
           <div class="cmd">
-            <code>bunx semctx@0.4.5 verify diff</code>
-            <button class="copy" type="button" data-copy="bunx semctx@0.4.5 verify diff"><span class="sr en" lang="en">Copy the verify command</span><span class="sr fr" lang="fr">Copier la commande verify</span><svg class="i-copy" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 5.5h8v8h-8zM2.5 10.5v-8h8"/></svg><svg class="i-done" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8.5l3.5 3.5 7.5-8"/></svg></button>
+            <code>npx semctx@0.4.5 verify diff</code>
+            <button class="copy" type="button" data-copy="npx semctx@0.4.5 verify diff"><span class="sr en" lang="en">Copy the verify command</span><span class="sr fr" lang="fr">Copier la commande verify</span><svg class="i-copy" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 5.5h8v8h-8zM2.5 10.5v-8h8"/></svg><svg class="i-done" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8.5l3.5 3.5 7.5-8"/></svg></button>
           </div>
         </div>
-        <p class="note en" lang="en">Needs Bun 1.4.3 or newer and a Git repository with at least one commit. Run setup on a clean tree, then edit and verify without re-indexing in between. For a branch, CI or a coding agent, see <a href="#run">three ways to start</a>.</p>
-        <p class="note fr" lang="fr">Il faut Bun 1.4.3 ou plus récent et un dépôt Git avec au moins un commit. Lancez setup sur un arbre propre, puis modifiez et vérifiez sans réindexer entre les deux. Pour une branche, la CI ou un agent de code, voir <a href="#run">trois façons de commencer</a>.</p>
+        <p class="note en" lang="en">Needs Node 22.12.0 or newer and a Git repository with at least one commit. Run setup on a clean tree, then edit and verify without re-indexing in between. For a branch, CI or a coding agent, see <a href="#run">three ways to start</a>.</p>
+        <p class="note fr" lang="fr">Il faut Node 22.12.0 ou plus récent et un dépôt Git avec au moins un commit. Lancez setup sur un arbre propre, puis modifiez et vérifiez sans réindexer entre les deux. Pour une branche, la CI ou un agent de code, voir <a href="#run">trois façons de commencer</a>.</p>
         <p class="hero-links"><a href="./demo/"><span class="en" lang="en">See the demo</span><span class="fr" lang="fr">Voir la démo</span></a><a href="https://github.com/hoklims/semctx/blob/main/docs/README.md"><span class="en" lang="en">Read the docs</span><span class="fr" lang="fr">Lire la doc</span></a></p>
       </div>
     </div>
@@ -849,14 +849,14 @@
       <li class="plat">
         <div class="sign">
           <p class="pn">Claude Code</p>
-          <div class="pc"><code>bunx semctx@0.4.5 install</code><span class="sample">semctx guarded mode: no verification on record.</span></div>
+          <div class="pc"><code>npx semctx@0.4.5 install</code><span class="sample">semctx guarded mode: no verification on record.</span></div>
           <p class="pw"><span class="en" lang="en">A plugin with MCP tools and skills. Optional guarded mode: <code>git commit</code> and <code>git push</code> wait until a non-BLOCK verdict is recorded for that exact content. <a href="https://github.com/hoklims/semctx/blob/main/docs/integrations/claude-code-guarded-mode.md">Guarded mode</a></span><span class="fr" lang="fr">Un plugin avec outils MCP et skills. Mode protégé en option&nbsp;: <code>git commit</code> et <code>git push</code> attendent qu’un verdict autre que BLOCK soit enregistré pour ce contenu exact. <a href="https://github.com/hoklims/semctx/blob/main/docs/integrations/claude-code-guarded-mode.md">Mode protégé</a></span></p>
         </div>
       </li>
       <li class="plat">
         <div class="sign">
           <p class="pn">Codex</p>
-          <div class="pc"><code>bunx semctx@0.4.5 install --host codex</code></div>
+          <div class="pc"><code>npx semctx@0.4.5 install --host codex</code></div>
           <p class="pw"><span class="en" lang="en">The same MCP tools and skills. Codex has no guarded mode. <a href="https://github.com/hoklims/semctx/blob/main/docs/integrations/codex-control-plane.md">Guide</a></span><span class="fr" lang="fr">Les mêmes outils MCP et skills. Codex n’a pas de mode protégé. <a href="https://github.com/hoklims/semctx/blob/main/docs/integrations/codex-control-plane.md">Guide</a></span></p>
         </div>
       </li>
@@ -874,18 +874,18 @@
   <section class="station" id="run" aria-labelledby="h-run">
     <p class="label stn">05 · <span class="en" lang="en">Run it</span><span class="fr" lang="fr">Lancez-le</span></p>
     <h2 id="h-run"><span class="en" lang="en">Three ways to start.</span><span class="fr" lang="fr">Trois façons de commencer.</span></h2>
-    <p class="reqs en" lang="en">The CLI and the plugins need Bun 1.4.3 or newer, and the plugin hooks also need Node. The GitHub Action installs Bun itself. Every path needs a Git repository with at least one commit.</p>
-    <p class="reqs fr" lang="fr">La CLI et les plugins demandent Bun 1.4.3 ou plus récent, et les hooks des plugins demandent aussi Node. L’action GitHub installe Bun elle-même. Dans tous les cas, il faut un dépôt Git avec au moins un commit.</p>
+    <p class="reqs en" lang="en">The CLI and the plugins need Node 22.12.0 or newer, including the plugin hooks. The GitHub Action prepares its build environment itself. Every path needs a Git repository with at least one commit.</p>
+    <p class="reqs fr" lang="fr">La CLI et les plugins demandent Node 22.12.0 ou plus récent, y compris pour les hooks des plugins. L’action GitHub prépare son environnement elle-même. Dans tous les cas, il faut un dépôt Git avec au moins un commit.</p>
     <div class="run-grid">
       <div class="dep run-cli">
         <div class="bl"><span class="label"><span class="en" lang="en">CLI, on a branch</span><span class="fr" lang="fr">CLI, sur une branche</span></span></div>
         <pre class="code wrap" role="group" tabindex="0" aria-label="CLI"><span class="c en" lang="en"># start from a clean, committed tree</span><span class="c fr" lang="fr"># partez d’un arbre propre, déjà commité</span>
-bunx semctx@0.4.5 setup
+npx semctx@0.4.5 setup
 git switch -c try-semctx
 <span class="c en" lang="en"># edit your code, then commit</span><span class="c fr" lang="fr"># modifiez le code, puis commitez</span>
 git add -A &amp;&amp; git commit -m "my change"
-bunx semctx@0.4.5 index
-bunx semctx@0.4.5 verify diff --base main</pre>
+npx semctx@0.4.5 index
+npx semctx@0.4.5 verify diff --base main</pre>
         <ul class="en" lang="en">
           <li>This checks the whole branch against its merge base, new files and new tests included.</li>
           <li>Replace <code>main</code> with your default branch. It must exist locally: semctx never fetches.</li>
@@ -900,10 +900,10 @@ bunx semctx@0.4.5 verify diff --base main</pre>
         </ul>
       </div>
       <div class="dep">
-        <div class="bl"><span class="label"><span class="en" lang="en">With Claude Code or Codex</span><span class="fr" lang="fr">Avec Claude Code ou Codex</span></span><button class="copy" type="button" data-copy="bunx semctx@0.4.5 install"><span class="sr en" lang="en">Copy the install command</span><span class="sr fr" lang="fr">Copier la commande d’installation</span><svg class="i-copy" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 5.5h8v8h-8zM2.5 10.5v-8h8"/></svg><svg class="i-done" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8.5l3.5 3.5 7.5-8"/></svg></button></div>
+        <div class="bl"><span class="label"><span class="en" lang="en">With Claude Code or Codex</span><span class="fr" lang="fr">Avec Claude Code ou Codex</span></span><button class="copy" type="button" data-copy="npx semctx@0.4.5 install"><span class="sr en" lang="en">Copy the install command</span><span class="sr fr" lang="fr">Copier la commande d’installation</span><svg class="i-copy" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 5.5h8v8h-8zM2.5 10.5v-8h8"/></svg><svg class="i-done" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8.5l3.5 3.5 7.5-8"/></svg></button></div>
         <pre class="code wrap" role="group" tabindex="0" aria-label="install"><span class="c en" lang="en"># preview, change nothing</span><span class="c fr" lang="fr"># aperçu, rien n’est modifié</span>
-bunx semctx@0.4.5 install --dry-run
-bunx semctx@0.4.5 install</pre>
+npx semctx@0.4.5 install --dry-run
+npx semctx@0.4.5 install</pre>
         <p class="en" lang="en">Claude Code or Codex must already be installed. The command installs or updates the semctx plugin for each one it finds, then runs setup in this repository. With neither, it stops without changing anything and exits 1.</p>
         <p class="fr" lang="fr">Claude Code ou Codex doit déjà être installé. La commande installe ou met à jour le plugin semctx pour chaque hôte trouvé, puis lance setup dans ce dépôt. Sans aucun des deux, elle s’arrête sans rien modifier et sort en 1.</p>
         <p class="en" lang="en">Running it again is harmless on a clean, committed tree; it runs setup, which re-indexes, so add <code>--skip-setup</code> when you have uncommitted edits. Afterwards, open a new Codex task or run <code>/reload-plugins</code> in Claude Code.</p>
@@ -982,11 +982,11 @@ bunx semctx@0.4.5 install</pre>
     <div class="close">
       <p class="label"><span class="en" lang="en">Try it</span><span class="fr" lang="fr">Essayez-le</span></p>
       <div class="cmd">
-        <code>bunx semctx@0.4.5 setup</code>
-        <button class="copy" type="button" data-copy="bunx semctx@0.4.5 setup"><span class="sr en" lang="en">Copy the setup command</span><span class="sr fr" lang="fr">Copier la commande setup</span><svg class="i-copy" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 5.5h8v8h-8zM2.5 10.5v-8h8"/></svg><svg class="i-done" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8.5l3.5 3.5 7.5-8"/></svg></button>
+        <code>npx semctx@0.4.5 setup</code>
+        <button class="copy" type="button" data-copy="npx semctx@0.4.5 setup"><span class="sr en" lang="en">Copy the setup command</span><span class="sr fr" lang="fr">Copier la commande setup</span><svg class="i-copy" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 5.5h8v8h-8zM2.5 10.5v-8h8"/></svg><svg class="i-done" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8.5l3.5 3.5 7.5-8"/></svg></button>
       </div>
-      <p class="note en" lang="en">Then edit, and run <code>bunx semctx@0.4.5 verify diff</code>. Other paths: <a href="#run">three ways to start</a>.</p>
-      <p class="note fr" lang="fr">Puis modifiez, et lancez <code>bunx semctx@0.4.5 verify diff</code>. Autres chemins&nbsp;: <a href="#run">trois façons de commencer</a>.</p>
+      <p class="note en" lang="en">Then edit, and run <code>npx semctx@0.4.5 verify diff</code>. Other paths: <a href="#run">three ways to start</a>.</p>
+      <p class="note fr" lang="fr">Puis modifiez, et lancez <code>npx semctx@0.4.5 verify diff</code>. Autres chemins&nbsp;: <a href="#run">trois façons de commencer</a>.</p>
     </div>
   </section>
 

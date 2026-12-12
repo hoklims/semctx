@@ -1,0 +1,6 @@
+{"jsonrpc": "2.0", "id": 1, "method": "resources/list", "params": {}}
+{"jsonrpc": "2.0", "id": 2, "method": "resources/templates/list", "params": {}}
+{"jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": {"uri": "ui://semctx/control-explorer-v1.html"}}
+{"jsonrpc": "2.0", "id": 4, "method": "resources/read", "params": {"uri": "ui://semctx/missing"}}
+{"jsonrpc": "2.0", "id": 5, "method": "resources/read", "params": {"uri": "garbage"}}
+{"jsonrpc": "2.0", "id": 6, "method": "resources/read", "params": {}}

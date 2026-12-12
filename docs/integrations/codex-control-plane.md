@@ -28,14 +28,14 @@ user request
 
 ## Install or update
 
-Requirements: Codex CLI with plugin support and Bun 1.4.3 or newer. Node is additionally required
-on `PATH` for the shadow lifecycle hook, which runs under Node rather than Bun so the observer
-works on a machine that has no Bun — the same reason the Claude commit/push guard does. Without
-Node the hook simply never runs; nothing else is affected. The plugin contains its own MCP
-runtime and a bundled CLI (`dist/semctx.js`); no global package link is required for agent use.
+Requirements: Codex CLI with plugin support and Node 22.12.0 or newer on `PATH` for the MCP/CLI
+native launchers and the shadow lifecycle hook. The plugin ships its own MCP launcher and CLI
+launcher (`dist/semctx.js`), which bootstrap the SHA-256-verified lockstep native binary for your
+platform into the local cache when no matching local binary is present; no global package link is
+required for agent use.
 
 ```powershell
-bunx semctx@latest install --host codex
+npx semctx@latest install --host codex
 ```
 
 Run it from a target repository to install/update the plugin and prepare that repository together,
@@ -284,7 +284,7 @@ or insufficient deletion proof remain explicit blockers instead of being filled 
 The supported update path is the same idempotent command:
 
 ```powershell
-bunx semctx@latest install --host codex --skip-setup
+npx semctx@latest install --host codex --skip-setup
 ```
 
 To remove the integration completely:

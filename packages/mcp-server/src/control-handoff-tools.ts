@@ -34,8 +34,9 @@ interface TextResult {
 export function controlHandoffTool(
   root: string,
   request: ControlHandoffCaptureRequestV2,
+  signal?: AbortSignal,
 ): ControlHandoffCaptureResultV2 {
-  return captureControlHandoffV2(root, request);
+  return captureControlHandoffV2(root, request, signal ? { signal } : undefined);
 }
 
 export function controlResumeHandoffTool(
@@ -67,9 +68,10 @@ export function registerControlHandoffTools(
         request: MCP_CAPTURE_REQUEST,
       },
     },
-    ({ repositoryRoot, request }) => canonical(controlHandoffTool(
+    ({ repositoryRoot, request }, ctx) => canonical(controlHandoffTool(
       rootResolver.resolve(repositoryRoot),
       request as ControlHandoffCaptureRequestV2,
+      ctx.mcpReq.signal,
     )),
   );
 

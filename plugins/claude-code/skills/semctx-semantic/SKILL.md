@@ -90,13 +90,13 @@ as a literal `${…}` placeholder, use a global `semctx` on PATH instead (same v
 your terminal — do not rely on the shell to expand it.
 
 ```
-bun "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" semantic init                         # scaffold .semctx/semantic/ (versioned)
-bun "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" semantic check --json                 # integrity + lifecycle reason codes
-bun "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" change open change.<slug> --preserves <inv-ids> --unknown <unknown-ids>
-bun "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" semantic slice --change change.<slug> --format agent
-bun "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" verify diff --base origin/main         # Plane A impact
-bun "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" change verify change.<slug> --base origin/main   # composed verdict
-bun "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" semantic handoff                       # / semctx semantic resume
+node "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" semantic init                         # scaffold .semctx/semantic/ (versioned)
+node "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" semantic check --json                 # integrity + lifecycle reason codes
+node "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" change open change.<slug> --preserves <inv-ids> --unknown <unknown-ids>
+node "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" semantic slice --change change.<slug> --format agent
+node "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" verify diff --base origin/main         # Plane A impact
+node "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" change verify change.<slug> --base origin/main   # composed verdict
+node "${CLAUDE_PLUGIN_ROOT}/dist/semctx.js" semantic handoff                       # / semctx semantic resume
 
 semctx semantic check --json                                                     # global fallback
 ```

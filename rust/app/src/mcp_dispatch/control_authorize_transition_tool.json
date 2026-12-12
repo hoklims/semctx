@@ -1,0 +1,864 @@
+{
+  "name": "control_authorize_transition",
+  "title": "Report transition authorization",
+  "description": "Read-only authorization report. Resolves attestation references from the sealed index and never executes a transition.",
+  "inputSchema": {
+    "type": "object",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "repositoryRoot": {
+        "description": "absolute repository root; required on every call so plugin-cache launch directories cannot become implicit targets",
+        "type": "string",
+        "minLength": 1
+      },
+      "fromState": {
+        "type": "string",
+        "enum": [
+          "OBSERVED",
+          "MODELED",
+          "TARGET_PROPOSED",
+          "PROOFS_DEFINED",
+          "PARALLEL_IMPLEMENTATION",
+          "SHADOW_VALIDATED",
+          "CUTOVER",
+          "LEGACY_REMOVABLE",
+          "DELETED"
+        ]
+      },
+      "toState": {
+        "type": "string",
+        "enum": [
+          "OBSERVED",
+          "MODELED",
+          "TARGET_PROPOSED",
+          "PROOFS_DEFINED",
+          "PARALLEL_IMPLEMENTATION",
+          "SHADOW_VALIDATED",
+          "CUTOVER",
+          "LEGACY_REMOVABLE",
+          "DELETED"
+        ]
+      },
+      "risk": {
+        "type": "string",
+        "enum": [
+          "R0",
+          "R1",
+          "R2",
+          "R3"
+        ]
+      },
+      "subject": {
+        "type": "string",
+        "minLength": 1
+      },
+      "planningCommit": {
+        "type": "string",
+        "minLength": 1
+      },
+      "evaluatedAt": {
+        "type": "string",
+        "format": "date-time",
+        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+      },
+      "proofObligations": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "enum": [
+            "baseline_captured",
+            "behavior_characterized",
+            "target_reviewed",
+            "replacement_present",
+            "shadow_equivalent",
+            "cutover_approved",
+            "observation_window_passed",
+            "static_dependencies_zero",
+            "runtime_dependencies_zero",
+            "invariants_preserved",
+            "data_migration_complete",
+            "rollback_ready",
+            "deletion_approved"
+          ]
+        }
+      },
+      "rollback": {
+        "type": "object",
+        "properties": {
+          "description": {
+            "type": "string",
+            "minLength": 1
+          },
+          "testReference": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "description",
+          "testReference"
+        ],
+        "additionalProperties": false
+      },
+      "changesL4Invariant": {
+        "type": "boolean"
+      },
+      "attestationRequests": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "schemaVersion": {
+              "type": "number",
+              "const": 1
+            },
+            "attestationRef": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "schemaVersion",
+            "attestationRef"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "required": [
+      "repositoryRoot",
+      "fromState",
+      "toState",
+      "risk",
+      "subject",
+      "planningCommit",
+      "evaluatedAt",
+      "proofObligations",
+      "changesL4Invariant",
+      "attestationRequests"
+    ]
+  },
+  "annotations": {
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "_meta": {
+    "ui": {
+      "visibility": [
+        "model"
+      ]
+    }
+  },
+  "outputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "description": "Control-query envelope schema version.",
+        "type": "number",
+        "const": 1
+      },
+      "kind": {
+        "description": "Control-query kind.",
+        "type": "string",
+        "const": "authorize_transition"
+      },
+      "freshness": {
+        "description": "Freshness preflight.",
+        "type": "object",
+        "properties": {
+          "verdict": {
+            "description": "Control freshness verdict.",
+            "type": "string",
+            "enum": [
+              "FRESH",
+              "DIRTY_KNOWN",
+              "STALE",
+              "UNSEALED"
+            ]
+          },
+          "reasons": {
+            "description": "Freshness reason codes.",
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "REPOSITORY_NOT_INITIALIZED",
+                "REPOSITORY_NOT_INDEXED",
+                "INDEX_SNAPSHOT_MISSING",
+                "INDEX_SNAPSHOT_INVALID",
+                "SEMANTIC_MODEL_INVALID",
+                "SEMANTIC_LIFECYCLE_INVALID",
+                "GIT_STATE_UNAVAILABLE",
+                "STORE_SCHEMA_UNAVAILABLE",
+                "REPOSITORY_ROOT_MISMATCH",
+                "HEAD_MISMATCH",
+                "REPOSITORY_GRAPH_MISMATCH",
+                "SEMANTIC_MODEL_MISMATCH",
+                "ANALYSIS_INPUT_MISMATCH",
+                "WORKING_DIFF_MISMATCH",
+                "STORE_SCHEMA_MISMATCH",
+                "TOOL_VERSION_MISMATCH",
+                "WORKING_TREE_DIRTY"
+              ]
+            }
+          },
+          "seal": {
+            "description": "Bound control freshness seal.",
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "sealSchemaVersion": {
+                    "type": "number",
+                    "const": 2
+                  },
+                  "kind": {
+                    "type": "string",
+                    "const": "control_freshness_seal"
+                  },
+                  "algorithm": {
+                    "type": "string",
+                    "const": "sha256-v1"
+                  },
+                  "repositoryRoot": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "indexedRepositoryRoot": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "headAtCapture": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "indexedHeadCommit": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "repositoryGraphHash": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  },
+                  "indexedRepositoryGraphHash": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^sha256:[0-9a-f]{64}$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "semanticModelHash": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  },
+                  "indexedSemanticModelHash": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^sha256:[0-9a-f]{64}$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "analysisInputHash": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  },
+                  "indexedAnalysisInputHash": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^sha256:[0-9a-f]{64}$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "workingDiffHash": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^sha256:[0-9a-f]{64}$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "indexedWorkingDiffHash": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^sha256:[0-9a-f]{64}$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "indexedAt": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "format": "date-time",
+                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "storeSchemaVersion": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "indexedStoreSchemaVersion": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "toolVersion": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "indexedToolVersion": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "planeAIndexSnapshotHash": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^sha256:[0-9a-f]{64}$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "indexedPlaneAIndexSnapshotHash": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^sha256:[0-9a-f]{64}$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "attestationSetHash": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^sha256:[0-9a-f]{64}$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "sealHash": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  }
+                },
+                "required": [
+                  "sealSchemaVersion",
+                  "kind",
+                  "algorithm",
+                  "repositoryRoot",
+                  "indexedRepositoryRoot",
+                  "headAtCapture",
+                  "indexedHeadCommit",
+                  "repositoryGraphHash",
+                  "indexedRepositoryGraphHash",
+                  "semanticModelHash",
+                  "indexedSemanticModelHash",
+                  "analysisInputHash",
+                  "indexedAnalysisInputHash",
+                  "workingDiffHash",
+                  "indexedWorkingDiffHash",
+                  "indexedAt",
+                  "storeSchemaVersion",
+                  "indexedStoreSchemaVersion",
+                  "toolVersion",
+                  "indexedToolVersion",
+                  "attestationSetHash",
+                  "sealHash"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "verdict",
+          "reasons",
+          "seal"
+        ],
+        "additionalProperties": false
+      },
+      "terminalStatus": {
+        "description": "Query terminal status.",
+        "type": "string",
+        "enum": [
+          "success",
+          "empty",
+          "refused",
+          "budget_exhausted"
+        ]
+      },
+      "reasonCodes": {
+        "description": "Canonical reason codes.",
+        "type": "array",
+        "items": {
+          "type": "string",
+          "enum": [
+            "COORDINATE_UNKNOWN",
+            "MAPPING_MISSING",
+            "REFINEMENT_DISCONNECTED",
+            "INDEX_STALE",
+            "BUDGET_EXHAUSTED",
+            "PLANNING_COMMIT_MISMATCH",
+            "ATTESTATION_UNBOUND"
+          ]
+        }
+      },
+      "payload": {
+        "description": "Typed query payload, or null on refusal/empty result.",
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "schemaVersion": {
+                "type": "number",
+                "const": 2
+              },
+              "decision": {
+                "type": "string",
+                "enum": [
+                  "ALLOW",
+                  "DENY"
+                ]
+              },
+              "fromState": {
+                "type": "string",
+                "enum": [
+                  "OBSERVED",
+                  "MODELED",
+                  "TARGET_PROPOSED",
+                  "PROOFS_DEFINED",
+                  "PARALLEL_IMPLEMENTATION",
+                  "SHADOW_VALIDATED",
+                  "CUTOVER",
+                  "LEGACY_REMOVABLE",
+                  "DELETED"
+                ]
+              },
+              "toState": {
+                "type": "string",
+                "enum": [
+                  "OBSERVED",
+                  "MODELED",
+                  "TARGET_PROPOSED",
+                  "PROOFS_DEFINED",
+                  "PARALLEL_IMPLEMENTATION",
+                  "SHADOW_VALIDATED",
+                  "CUTOVER",
+                  "LEGACY_REMOVABLE",
+                  "DELETED"
+                ]
+              },
+              "risk": {
+                "type": "string",
+                "enum": [
+                  "R0",
+                  "R1",
+                  "R2",
+                  "R3"
+                ]
+              },
+              "reasons": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "transition_not_adjacent",
+                    "terminal_state",
+                    "dependency_incomplete",
+                    "proof_missing",
+                    "proof_subject_mismatch",
+                    "proof_commit_mismatch",
+                    "proof_stale",
+                    "proof_epistemically_insufficient",
+                    "rollback_missing",
+                    "rollback_untested",
+                    "human_approval_missing",
+                    "invariant_approval_missing",
+                    "plan_blocked",
+                    "input_invalid",
+                    "plan_invalid",
+                    "step_invalid",
+                    "execution_state_invalid",
+                    "execution_plan_mismatch",
+                    "execution_commit_mismatch",
+                    "execution_state_stale",
+                    "completion_invalid",
+                    "profile_mismatch",
+                    "deletion_denied"
+                  ]
+                }
+              },
+              "proofEvaluations": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "obligation": {
+                      "type": "string",
+                      "enum": [
+                        "baseline_captured",
+                        "behavior_characterized",
+                        "target_reviewed",
+                        "replacement_present",
+                        "shadow_equivalent",
+                        "cutover_approved",
+                        "observation_window_passed",
+                        "static_dependencies_zero",
+                        "runtime_dependencies_zero",
+                        "invariants_preserved",
+                        "data_migration_complete",
+                        "rollback_ready",
+                        "deletion_approved"
+                      ]
+                    },
+                    "satisfied": {
+                      "type": "boolean"
+                    },
+                    "acceptedAttestationIds": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "reasons": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "transition_not_adjacent",
+                          "terminal_state",
+                          "dependency_incomplete",
+                          "proof_missing",
+                          "proof_subject_mismatch",
+                          "proof_commit_mismatch",
+                          "proof_stale",
+                          "proof_epistemically_insufficient",
+                          "rollback_missing",
+                          "rollback_untested",
+                          "human_approval_missing",
+                          "invariant_approval_missing",
+                          "plan_blocked",
+                          "input_invalid",
+                          "plan_invalid",
+                          "step_invalid",
+                          "execution_state_invalid",
+                          "execution_plan_mismatch",
+                          "execution_commit_mismatch",
+                          "execution_state_stale",
+                          "completion_invalid",
+                          "profile_mismatch",
+                          "deletion_denied"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "obligation",
+                    "satisfied",
+                    "acceptedAttestationIds",
+                    "reasons"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "details": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "reason": {
+                      "type": "string",
+                      "enum": [
+                        "transition_not_adjacent",
+                        "terminal_state",
+                        "dependency_incomplete",
+                        "proof_missing",
+                        "proof_subject_mismatch",
+                        "proof_commit_mismatch",
+                        "proof_stale",
+                        "proof_epistemically_insufficient",
+                        "rollback_missing",
+                        "rollback_untested",
+                        "human_approval_missing",
+                        "invariant_approval_missing",
+                        "plan_blocked",
+                        "input_invalid",
+                        "plan_invalid",
+                        "step_invalid",
+                        "execution_state_invalid",
+                        "execution_plan_mismatch",
+                        "execution_commit_mismatch",
+                        "execution_state_stale",
+                        "completion_invalid",
+                        "profile_mismatch",
+                        "deletion_denied"
+                      ]
+                    },
+                    "subjectId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "message": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "reason",
+                    "message"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "acceptedAttestations": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "schemaVersion": {
+                      "type": "number",
+                      "const": 1
+                    },
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "obligation": {
+                      "type": "string",
+                      "enum": [
+                        "baseline_captured",
+                        "behavior_characterized",
+                        "target_reviewed",
+                        "replacement_present",
+                        "shadow_equivalent",
+                        "cutover_approved",
+                        "observation_window_passed",
+                        "static_dependencies_zero",
+                        "runtime_dependencies_zero",
+                        "invariants_preserved",
+                        "data_migration_complete",
+                        "rollback_ready",
+                        "deletion_approved"
+                      ]
+                    },
+                    "subject": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "epistemicStatus": {
+                      "type": "string",
+                      "enum": [
+                        "human_declared",
+                        "statically_observed",
+                        "dynamically_observed",
+                        "test_observed",
+                        "historically_observed",
+                        "llm_inferred",
+                        "hypothetical"
+                      ]
+                    },
+                    "references": {
+                      "minItems": 1,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "architecture",
+                              "static_analysis",
+                              "runtime_observation",
+                              "test",
+                              "history",
+                              "human_approval",
+                              "rollback",
+                              "other"
+                            ]
+                          },
+                          "uri": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "nonLlm": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "uri",
+                          "nonLlm"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "commit": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "observedAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+                    },
+                    "expiresAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+                    },
+                    "attestationDigest": {
+                      "type": "string",
+                      "pattern": "^sha256:[0-9a-f]{64}$"
+                    }
+                  },
+                  "required": [
+                    "schemaVersion",
+                    "id",
+                    "obligation",
+                    "subject",
+                    "epistemicStatus",
+                    "references",
+                    "commit",
+                    "observedAt",
+                    "expiresAt",
+                    "attestationDigest"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "advisoryRejectedAttestations": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "schemaVersion": {
+                      "type": "number",
+                      "const": 1
+                    },
+                    "attestationRef": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "reason": {
+                      "type": "string",
+                      "const": "ATTESTATION_UNBOUND"
+                    }
+                  },
+                  "required": [
+                    "schemaVersion",
+                    "attestationRef",
+                    "reason"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "schemaVersion",
+              "decision",
+              "fromState",
+              "toState",
+              "risk",
+              "reasons",
+              "proofEvaluations",
+              "details",
+              "acceptedAttestations",
+              "advisoryRejectedAttestations"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "kind",
+      "freshness",
+      "terminalStatus",
+      "reasonCodes",
+      "payload"
+    ],
+    "additionalProperties": false
+  }
+}

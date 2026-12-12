@@ -1,0 +1,24 @@
+{
+  "schema": "rust-anything-cases/1",
+  "original": {
+    "runtime": "bun 1.4.5"
+  },
+  "cases": {
+    "empty-diff": {
+      "digest": "b6b43a155a934502e0b7f49abbba24d7753243049269f7485e3343f9403c1be1",
+      "wild": []
+    },
+    "rule-backed-sql": {
+      "digest": "bc814257b5cefd2f64d033328eaf7207047a3da0a2959bc4fc929b44b63ea024",
+      "wild": []
+    },
+    "tracked-sql": {
+      "digest": "d9ccbd6edee238acaa32227add370d5a2975ff2dd6d193e31a261a01d34cc134",
+      "wild": []
+    },
+    "two-tier-rule-report": {
+      "digest": "f52bb39681b5253212df26192c9a18fc82e660b7ad9dc9afa87631ac9c3173b4",
+      "wild": []
+    }
+  }
+}

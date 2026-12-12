@@ -1,0 +1,321 @@
+use std::ffi::OsString;
+use std::path::Path;
+
+use semctx_canonical::digest_canonical;
+use semctx_cli_args::parse_args;
+use semctx_index_publication::{IndexedInputs, ObservedInputs, SealInput, assemble_seal};
+use semctx_index_snapshot::{
+    IndexHealthSnapshot, decode_repository_facts, read_checkpointed_index_health_snapshot,
+};
+use serde_json::{Value, json};
+
+use super::{EXTRACTOR_TIMEOUT, Failure, extractor, load_config};
+use crate::semantic_slice::indexing::{IndexingSemantics, SemanticReadError};
+
+pub(crate) fn run(args: &[OsString]) -> Option<i32> {
+    let tokens = args
+        .iter()
+        .map(|value| value.to_str())
+        .collect::<Option<Vec<_>>>()?;
+    let args = parse_args(&tokens);
+    if args.positionals() != ["status"]
+        || !args.duplicate_flags().is_empty()
+        || args
+            .flags()
+            .iter()
+            .any(|(name, _)| !matches!(*name, "root" | "json"))
+    {
+        return None;
+    }
+    let root = Path::new(args.flag_string("root").unwrap_or("."));
+    Some(match observe(root) {
+        Ok(report) => match crate::index_read::render_status(&report, args.flag_bool("json")) {
+            Some((report, warning, code)) => {
+                println!("{report}");
+                if let Some(warning) = warning {
+                    eprintln!("{warning}");
+                }
+                code
+            }
+            None => super::failure("STORE_ERROR", "cannot render the freshness report"),
+        },
+        Err(error) => super::failure(
+            error
+                .downcast_ref::<super::CodedFailure>()
+                .map_or("STORE_ERROR", |error| error.code),
+            &error.to_string(),
+        ),
+    })
+}
+
+fn unsealed(reason: &str, detail: &str, seal: Value) -> Value {
+    json!({
+        "schemaVersion": 1, "kind": "control_freshness_status", "basis": "control_index_snapshot_v1",
+        "verdict": "UNSEALED", "canRunHighRiskControl": false, "reasons": [reason], "freshnessSeal": seal,
+        "explanation": [{"reason": reason, "code": reason, "detail": detail, "remedy":
+            if reason == "GIT_STATE_UNAVAILABLE" { Value::Null }
+            else if reason == "REPOSITORY_NOT_INITIALIZED" { json!("semctx setup") }
+            else if matches!(reason, "SEMANTIC_MODEL_INVALID" | "SEMANTIC_LIFECYCLE_INVALID") { json!("semctx semantic check") }
+            else { json!("semctx index --record") }}],
+    })
+}
+
+pub(crate) fn mcp_report(root: &Path) -> Value {
+    match observe(root) {
+        Ok(report) => report,
+        Err(error) => json!({"readinessError": error
+            .downcast_ref::<super::CodedFailure>()
+            .map_or("STORE_ERROR", |error| error.code)}),
+    }
+}
+
+pub(super) struct ObservedStatus {
+    pub(super) report: Value,
+    pub(super) semantic_input_hash: Option<String>,
+}
+
+pub(crate) fn observe(root: &Path) -> Result<Value, Failure> {
+    observe_with_stale_gate(root, false)
+}
+
+pub(super) fn observe_with_stale_gate(
+    root: &Path,
+    ignore_stale_baseline: bool,
+) -> Result<Value, Failure> {
+    observe_detailed(root, ignore_stale_baseline).map(|observed| observed.report)
+}
+
+pub(super) fn observe_detailed(
+    root: &Path,
+    ignore_stale_baseline: bool,
+) -> Result<ObservedStatus, Failure> {
+    let root = semctx_index_publication::canonical_repository_path(root)?;
+    let config = match load_config(&root) {
+        Ok(config) => config,
+        Err(error)
+            if error
+                .downcast_ref::<super::CodedFailure>()
+                .is_some_and(|error| error.code == "CONFIG_NOT_FOUND") =>
+        {
+            return Ok(ObservedStatus {
+                report: unsealed(
+                    "REPOSITORY_NOT_INITIALIZED",
+                    "no .semctx/config.json: the repository was never set up",
+                    Value::Null,
+                ),
+                semantic_input_hash: None,
+            });
+        }
+        Err(error) => return Err(error),
+    };
+    let git = semctx_index_publication::capture_index_git_state(&root)
+        .map_err(|error| super::coded("GIT_ERROR", error))?;
+    let semantics = match IndexingSemantics::read(&root) {
+        Ok(semantics) if semantics.stale_baseline && !ignore_stale_baseline => {
+            return Ok(ObservedStatus {
+                report: crate::index_read::stale_baseline_status(),
+                semantic_input_hash: None,
+            });
+        }
+        Ok(semantics) => semantics,
+        Err(error) => match error.downcast_ref::<SemanticReadError>() {
+            Some(error) => {
+                let mut report = unsealed(error.reason, &error.to_string(), Value::Null);
+                if let Some(code) = error.code {
+                    report["explanation"][0]["code"] = json!(code);
+                    if code == "EVIDENCE_BASELINE_INVALID" {
+                        report["explanation"][0]["remedy"] = Value::Null;
+                    }
+                }
+                return Ok(ObservedStatus {
+                    report,
+                    semantic_input_hash: None,
+                });
+            }
+            None => return Err(error),
+        },
+    };
+    let semantic_input_hash = Some(semantics.semantic_input_hash()?);
+    let snapshot =
+        read_checkpointed_index_health_snapshot(&root).map_err(|error| format!("{error:?}"))?;
+    let Some(raw) = snapshot.control_index_snapshot.as_deref() else {
+        return Ok(ObservedStatus {
+            report: unsealed(
+                "INDEX_SNAPSHOT_MISSING",
+                "the index carries no control snapshot (it predates sealing or was built without one)",
+                Value::Null,
+            ),
+            semantic_input_hash,
+        });
+    };
+    let (indexed, plane_hash) = match binding(&snapshot, raw) {
+        Ok(binding) => binding,
+        Err(_) => {
+            return Ok(ObservedStatus {
+                report: unsealed(
+                    "INDEX_SNAPSHOT_INVALID",
+                    "a persisted index record is malformed or no longer bound to its index",
+                    Value::Null,
+                ),
+                semantic_input_hash,
+            });
+        }
+    };
+    let Some(schema) = snapshot
+        .schema_version
+        .as_deref()
+        .and_then(|schema| schema.parse::<u64>().ok())
+        .filter(|schema| *schema < (1 << 53))
+    else {
+        return Ok(ObservedStatus {
+            report: unsealed(
+                "STORE_SCHEMA_UNAVAILABLE",
+                "the store schema version could not be read",
+                Value::Null,
+            ),
+            semantic_input_hash,
+        });
+    };
+    let rows = match decode_repository_facts(snapshot.clone()) {
+        Ok(rows) => rows,
+        Err(_) => {
+            return Ok(ObservedStatus {
+                report: unsealed(
+                    "INDEX_SNAPSHOT_INVALID",
+                    "a persisted repository row is malformed",
+                    Value::Null,
+                ),
+                semantic_input_hash,
+            });
+        }
+    };
+    let request =
+        json!({"schemaVersion": 1, "operation": "capture", "config": config, "workers": "auto"});
+    let captured = semctx_typescript_index::capture_native_analysis_inputs(
+        &mut extractor()?,
+        &request,
+        EXTRACTOR_TIMEOUT,
+    )
+    .map_err(|error| super::coded("INVALID_TASK_INPUT", error))?;
+    let current = ObservedInputs {
+        repository_root: root
+            .to_str()
+            .ok_or("invalid repository root")?
+            .replace('\\', "/"),
+        head_commit: git.head_commit.clone(),
+        repository_graph_hash: semctx_index_publication::repository_facts_hash(&rows)?,
+        semantic_model_hash: semantics.model_hash.clone(),
+        analysis_input_hash: captured.input_hash.clone(),
+        working_diff_hash: git.working_diff_hash.clone(),
+        plane_a_index_snapshot_hash: plane_hash,
+        store_schema_version: schema,
+        tool_version: crate::index_read::tool_version().ok_or("missing tool version")?,
+    };
+    let seal = assemble_seal(&SealInput { current, indexed })
+        .map_err(|error| format!("invalid control seal: {error:?}"))?;
+    let mut request_after = request;
+    request_after["config"] = load_config(&root)?;
+    let after = semctx_typescript_index::capture_native_analysis_inputs(
+        &mut extractor()?,
+        &request_after,
+        EXTRACTOR_TIMEOUT,
+    )
+    .map_err(|error| super::coded("GIT_ERROR", error))?;
+    semantics
+        .require_current(&root)
+        .map_err(|error| super::coded("GIT_ERROR", error))?;
+    if after.input_hash != captured.input_hash
+        || after.request["discovery"]["candidates"] != captured.request["discovery"]["candidates"]
+        || semctx_index_publication::capture_index_git_state(&root)
+            .map_err(|error| super::coded("GIT_ERROR", error))?
+            != git
+        || read_checkpointed_index_health_snapshot(&root).map_err(|error| {
+            super::coded(
+                "GIT_ERROR",
+                format!("index changed during capture: {error:?}"),
+            )
+        })? != snapshot
+    {
+        return Err(super::coded(
+            "GIT_ERROR",
+            "repository inputs changed while freshness was being captured",
+        ));
+    }
+    if [
+        "headAtCapture",
+        "indexedHeadCommit",
+        "workingDiffHash",
+        "indexedWorkingDiffHash",
+    ]
+    .iter()
+    .any(|key| seal[*key].is_null())
+    {
+        return Ok(ObservedStatus {
+            report: unsealed(
+                "GIT_STATE_UNAVAILABLE",
+                "HEAD or the working diff could not be captured, at sealing time or now",
+                seal,
+            ),
+            semantic_input_hash,
+        });
+    }
+    Ok(ObservedStatus {
+        report: crate::index_read::status_report(seal)?,
+        semantic_input_hash,
+    })
+}
+
+fn binding(snapshot: &IndexHealthSnapshot, raw: &str) -> Result<(IndexedInputs, String), Failure> {
+    let indexed: IndexedInputs = serde_json::from_str(raw)?;
+    let plane: Value = serde_json::from_str(
+        snapshot
+            .plane_a_index_snapshot
+            .as_deref()
+            .ok_or("missing Plane A snapshot")?,
+    )?;
+    let registry: Value = serde_json::from_str(
+        snapshot
+            .unresolved_reference_index
+            .as_deref()
+            .ok_or("missing unresolved references")?,
+    )?;
+    let observed: Value = serde_json::from_str(
+        snapshot
+            .observed_hunk_index
+            .as_deref()
+            .ok_or("missing observed hunks")?,
+    )?;
+    let plane_hash = digest_canonical(&plane)?;
+    let mut observed_payload = observed.clone();
+    observed_payload
+        .as_object_mut()
+        .ok_or("invalid observed hunks")?
+        .remove("indexHash");
+    let attestation_hash = super::attestations::set_hash(snapshot.attestation_index.as_deref())?;
+    if indexed.schema_version != 2
+        || !crate::index_read::canonical_recorded_time(&indexed.captured_at)
+        || plane["schemaVersion"] != 1
+        || plane["capturedAt"] != indexed.captured_at
+        || plane["sidecarDigest"] != digest_canonical(&plane["sidecar"])?
+        || plane["workspaceDigest"] != digest_canonical(&plane["workspace"])?
+        || plane_hash != indexed.inputs.plane_a_index_snapshot_hash
+        || registry["schemaVersion"] != 1
+        || registry["kind"] != "plane_a_unresolved_reference_index"
+        || !registry["references"].is_array()
+        || registry["indexHash"] != digest_canonical(&registry["references"])?
+        || plane["unresolvedReferenceIndexHash"] != registry["indexHash"]
+        || observed["schemaVersion"] != 1
+        || !observed["hunks"].is_array()
+        || observed["repositoryIdentity"]
+            .as_str()
+            .is_none_or(|identity| identity.is_empty())
+        || observed["indexHash"] != digest_canonical(&observed_payload)?
+        || observed["indexHash"] != indexed.observed_hunk_index_hash
+        || observed["workingDiffHash"] != json!(indexed.inputs.working_diff_hash)
+        || (snapshot.attestation_index.is_some() && attestation_hash.is_none())
+        || attestation_hash != indexed.attestation_set_hash
+    {
+        return Err("invalid persisted index binding".into());
+    }
+    Ok((indexed, plane_hash))
+}

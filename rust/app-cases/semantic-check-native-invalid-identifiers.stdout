@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "kind": "semantic_check",
+  "ok": false,
+  "reasonCodes": [
+    "INVALID_SEMANTIC_ID"
+  ],
+  "diagnostics": [
+    {
+      "file": ".semctx/semantic/a.sem",
+      "line": 1,
+      "column": 6,
+      "severity": "warning",
+      "message": "id \"decision.release\" has a \"decision\" prefix but the block is \"goal\""
+    }
+  ],
+  "duplicateIds": [],
+  "invalidIds": [
+    {
+      "id": "decision.release",
+      "kind": "goal"
+    },
+    {
+      "id": "invariant.BAD!",
+      "kind": "invariant"
+    }
+  ],
+  "danglingReferences": [],
+  "staleLinks": [],
+  "lifecycleFindings": [],
+  "anchorFindings": [],
+  "graphIndexed": false,
+  "counts": {
+    "nodes": 3,
+    "changes": 0,
+    "errors": 2,
+    "warnings": 1
+  }
+}

@@ -1,0 +1,641 @@
+use super::{git, index, initialize_git, mcp_call, refuses, replace_index_with_edit, repository};
+use serde_json::{Value, json};
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn verify_cli(binary: &Path, root: &Path, args: &[&str]) -> Output {
+    Command::new(binary)
+        .current_dir(root)
+        .arg("verify")
+        .arg("diff")
+        .arg("--root")
+        .arg(root)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn verify_json(binary: &Path, root: &Path, args: &[&str], expected_exit: i32) -> Value {
+    let mut full_args = vec!["--json"];
+    full_args.extend_from_slice(args);
+    let output = verify_cli(binary, root, &full_args);
+    assert_eq!(
+        output.status.code(),
+        Some(expected_exit),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn setup_git_ts_repo(
+    service_ts: &str,
+) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let (temp, root, binary) = repository();
+    fs::write(root.join(".gitignore"), ".semctx/\n").unwrap();
+    fs::write(root.join("src/service.ts"), service_ts).unwrap();
+    initialize_git(&root);
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-q", "-m", "initial"]);
+    let indexed = index(&binary, &root);
+    assert!(
+        indexed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&indexed.stderr)
+    );
+    (temp, root, binary)
+}
+
+fn git_head(root: &Path) -> String {
+    let output = Command::new("git")
+        .current_dir(root)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+#[test]
+fn verify_diff_working_tree_and_staged_use_general_index_on_all_formats() {
+    let base_src = "// original comment\nexport interface ServiceContract {\n  value: number;\n}\n";
+    let (_temp, root, binary) = setup_git_ts_repo(base_src);
+    let head = git_head(&root);
+
+    fs::write(
+        root.join("src/service.ts"),
+        "// updated comment\nexport interface ServiceContract {\n  value: number;\n}\n",
+    )
+    .unwrap();
+    let pass_report = verify_json(&binary, &root, &[], 0);
+    assert_eq!(pass_report["verdict"], "PASS");
+    assert_eq!(pass_report["head"], "HEAD");
+    let _ = head;
+    assert!(pass_report["base"].is_null());
+    assert!(pass_report["mergeBase"].is_null());
+    assert!(pass_report["range"].is_null());
+    assert_eq!(pass_report["changedFiles"], json!(["src/service.ts"]));
+
+    fs::write(
+        root.join("src/service.ts"),
+        "// updated comment\nexport interface ServiceContract {\n  value: number;\n  extra: string;\n}\n",
+    )
+    .unwrap();
+    let warn_report = verify_json(&binary, &root, &[], 0);
+    assert_eq!(warn_report["verdict"], "WARN");
+    assert!(
+        warn_report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["rule"] == "contract_changed_without_test"
+                && item["severity"] == "warn")
+    );
+    let strict_report = verify_json(&binary, &root, &["--strict"], 3);
+    assert_eq!(strict_report["verdict"], "WARN");
+
+    fs::write(
+        root.join("src/other.ts"),
+        "export function other(): number {\n  return 10;\n}\n",
+    )
+    .unwrap();
+    git(&root, &["add", "src/service.ts"]);
+    let staged_report = verify_json(&binary, &root, &["--staged"], 0);
+    assert_eq!(staged_report["changedFiles"], json!(["src/service.ts"]));
+    assert_eq!(staged_report["head"], "HEAD");
+    let staged_text = verify_cli(&binary, &root, &["--staged"]);
+    assert!(staged_text.status.success());
+    let text_out = String::from_utf8_lossy(&staged_text.stdout);
+    assert!(text_out.contains("staged changes"), "{text_out}");
+    let github_out = verify_cli(&binary, &root, &["--staged", "--format", "github"]);
+    assert!(github_out.status.success());
+    assert!(String::from_utf8_lossy(&github_out.stdout).contains("::warning "));
+}
+
+#[test]
+fn verify_diff_range_uses_new_coordinates_and_recovers_lost_security_guards() {
+    let v1_src = concat!(
+        "/** @tag security */\n",
+        "export function verifyToken(token: string): boolean {\n",
+        "  return token.length > 0;\n",
+        "}\n",
+        "\n",
+        "export interface HelperContract {\n",
+        "  flag: boolean;\n",
+        "}\n",
+    );
+    let (_temp, root, binary) = setup_git_ts_repo(v1_src);
+    let base_sha = git_head(&root);
+
+    let v2_src = concat!(
+        "// header line 1\n",
+        "// header line 2\n",
+        "// header line 3\n",
+        "// header line 4\n",
+        "export interface HelperContract {\n",
+        "  flag: boolean;\n",
+        "  updated: string;\n",
+        "}\n",
+    );
+    fs::write(root.join("src/service.ts"), v2_src).unwrap();
+    git(&root, &["add", "src/service.ts"]);
+    git(
+        &root,
+        &["commit", "-q", "-m", "shift helper and drop guard"],
+    );
+    let reindexed = index(&binary, &root);
+    assert!(reindexed.status.success());
+    let head_sha = git_head(&root);
+
+    let report = verify_json(&binary, &root, &["--base", &base_sha, "--head", "HEAD"], 3);
+    assert_eq!(report["base"], base_sha);
+    assert_eq!(report["head"], "HEAD");
+    assert_eq!(report["mergeBase"], base_sha);
+    assert_eq!(
+        report["range"],
+        format!("{}..{}", &base_sha[..12], &head_sha[..12])
+    );
+    assert_eq!(report["verdict"], "BLOCK");
+    let findings = report["findings"].as_array().unwrap();
+    assert!(
+        findings
+            .iter()
+            .any(|item| item["rule"] == "contract_changed_without_test"),
+        "expected New-coordinate contract finding for shifted helper: {report}"
+    );
+    assert!(
+        findings.iter().any(
+            |item| item["rule"] == "security_surface_without_verification"
+                && item["severity"] == "block"
+        ),
+        "expected lost security guard from v1 verifyToken: {report}"
+    );
+
+    let missing_base = verify_cli(
+        &binary,
+        &root,
+        &["--base", "refs/heads/does-not-exist", "--json"],
+    );
+    refuses(missing_base, "GIT_BASE_UNAVAILABLE");
+}
+
+#[test]
+fn verify_diff_from_file_discloses_provenance_and_refuses_binary_patches() {
+    let base_src = "export function service(): number {\n  return 1;\n}\n";
+    let (_temp, root, binary) = setup_git_ts_repo(base_src);
+    let patch_path = root.join("change.patch");
+    fs::write(
+        &patch_path,
+        "--- a/src/service.ts\n+++ b/src/service.ts\n@@ -2 +2 @@\n-  return 1;\n+  return 2;\n",
+    )
+    .unwrap();
+
+    let absent = verify_json(
+        &binary,
+        &root,
+        &["--from-file", patch_path.to_str().unwrap()],
+        3,
+    );
+    assert_eq!(absent["head"], "(from-file)");
+    assert_eq!(absent["verdict"], "BLOCK");
+    assert!(absent["findings"].as_array().unwrap().iter().any(|item| {
+        item["rule"] == "index_binding_stale"
+            && item["message"]
+                .as_str()
+                .unwrap()
+                .contains("SOURCE_IDENTITY_ABSENT")
+    }));
+
+    let unproven = verify_json(
+        &binary,
+        &root,
+        &[
+            "--from-file",
+            patch_path.to_str().unwrap(),
+            "--head",
+            "HEAD",
+        ],
+        3,
+    );
+    assert_eq!(unproven["head"], "HEAD");
+    assert!(unproven["findings"].as_array().unwrap().iter().any(|item| {
+        item["rule"] == "index_binding_stale"
+            && item["message"]
+                .as_str()
+                .unwrap()
+                .contains("SOURCE_IDENTITY_UNPROVEN")
+    }));
+
+    let binary_patch = root.join("binary.patch");
+    fs::write(
+        &binary_patch,
+        "diff --git a/assets/icon.png b/assets/icon.png\nBinary files a/assets/icon.png and b/assets/icon.png differ\n",
+    )
+    .unwrap();
+    refuses(
+        verify_cli(
+            &binary,
+            &root,
+            &["--from-file", binary_patch.to_str().unwrap(), "--json"],
+        ),
+        "INVALID_TASK_INPUT",
+    );
+
+    let rename_patch = root.join("rename.patch");
+    fs::write(
+        &rename_patch,
+        "diff --git a/src/service.ts b/src/renamed.ts\nsimilarity index 100%\nrename from src/service.ts\nrename to src/renamed.ts\n",
+    )
+    .unwrap();
+    let renamed = verify_json(
+        &binary,
+        &root,
+        &["--from-file", rename_patch.to_str().unwrap()],
+        3,
+    );
+    assert!(
+        renamed["unknowns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item.as_str().unwrap().contains("src/renamed.ts"))
+    );
+}
+
+#[test]
+fn verify_diff_binding_gate_distinguishes_admissible_dirty_and_stale_evidence_from_breaking_drift()
+{
+    let base_src = "export function service(): number {\n  return 1;\n}\n";
+    let (_temp, root, binary) = setup_git_ts_repo(base_src);
+    fs::write(
+        root.join("src/service.ts"),
+        "export function service(): number {\n  // dirty at index time\n  return 1;\n}\n",
+    )
+    .unwrap();
+    let dirty_index = index(&binary, &root);
+    assert!(dirty_index.status.success());
+
+    let matched_dirty = verify_json(&binary, &root, &[], 0);
+    assert_eq!(matched_dirty["verdict"], "PASS");
+
+    fs::write(
+        root.join("src/service.ts"),
+        "export function service(): number {\n  // drifted after dirty index\n  return 1;\n}\n",
+    )
+    .unwrap();
+    let report_dirty = verify_json(&binary, &root, &[], 0);
+    assert_eq!(report_dirty["verdict"], "PASS");
+    assert!(
+        !report_dirty["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["rule"] == "index_binding_stale")
+    );
+    assert!(
+        report_dirty["unknowns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item
+                .as_str()
+                .unwrap()
+                .contains("Could not confirm index binding"))
+    );
+
+    git(&root, &["add", "src/service.ts"]);
+    git(&root, &["commit", "-q", "-m", "move head past index"]);
+    fs::write(
+        root.join("src/service.ts"),
+        "export function service(): number {\n  // edit after head moved\n  return 1;\n}\n",
+    )
+    .unwrap();
+    let report_stale = verify_json(&binary, &root, &[], 3);
+    assert_eq!(report_stale["verdict"], "BLOCK");
+    assert!(
+        report_stale["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| {
+                item["rule"] == "index_binding_stale"
+                    && item["severity"] == "block"
+                    && item["message"].as_str().unwrap().contains("HEAD_MISMATCH")
+            })
+    );
+}
+
+#[test]
+fn verify_diff_discloses_unresolved_references_and_v2_health_preflight_and_writes_output() {
+    let base_src = "export function service(): number {\n  return 1;\n}\n";
+    let (_temp, root, binary) = setup_git_ts_repo(base_src);
+
+    replace_index_with_edit(&root, |snapshot| {
+        snapshot["metadata"]["plane_a_unresolved_reference_index_v1"] = json!(
+            json!({
+                "schemaVersion": 1,
+                "references": [{
+                    "from": "docs/arch.md#dec:missing",
+                    "kind": "implements",
+                    "missing": "target:absent"
+                }]
+            })
+            .to_string()
+        );
+    });
+
+    let report = verify_json(&binary, &root, &[], 3);
+    assert_eq!(report["verdict"], "BLOCK");
+    assert!(report["findings"].as_array().unwrap().iter().any(|item| {
+        item["rule"] == "index_binding_stale"
+            && item["message"]
+                .as_str()
+                .unwrap()
+                .contains("UNRESOLVED_REFERENCE_")
+    }));
+
+    let mut cfg: Value =
+        serde_json::from_str(&fs::read_to_string(root.join(".semctx/config.json")).unwrap())
+            .unwrap();
+    cfg["version"] = json!(2);
+    cfg["selectionMode"] = json!("globs-v1");
+    cfg["languages"] = json!({"typescript": "on", "python": "on", "markdown": "on", "sql": "off"});
+    cfg["include"] = json!(["src/**/*.{ts,py}", "docs/**/*.md"]);
+    cfg["docsDirs"] = json!(["docs"]);
+    fs::write(
+        root.join(".semctx/config.json"),
+        serde_json::to_string_pretty(&cfg).unwrap(),
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("docs")).unwrap();
+    fs::write(
+        root.join("docs/arch.md"),
+        "---\ntype: adr\nstatus: deprecated\ncontradicts: [docs/missing.md#sec]\n---\n# Architecture\n",
+    )
+    .unwrap();
+    fs::write(root.join("src/job.py"), "def job():\n    return 1\n").unwrap();
+    git(&root, &["add", "src/job.py", "docs/arch.md"]);
+    git(&root, &["commit", "-q", "-m", "add python file"]);
+    let reindexed = index(&binary, &root);
+    assert!(reindexed.status.success());
+    let unresolved_ok = verify_json(&binary, &root, &[], 0);
+    assert!(
+        unresolved_ok["unknowns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| {
+                item.as_str()
+                    .is_some_and(|text| {
+                        text.contains(
+                            "Authored references name targets this repository does not contain: doc:docs/arch.md -(contradicts)-> doc:docs/missing.md#sec.",
+                        )
+                    })
+            }),
+        "expected unresolved references disclosure in unknowns: {unresolved_ok}"
+    );
+
+    fs::write(root.join("src/job.py"), "def job():\n    return 2\n").unwrap();
+    let py_stale_block = verify_json(&binary, &root, &[], 3);
+    assert!(
+        py_stale_block["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["rule"] == "analysis_scope_incomplete" && item["severity"] == "block"),
+        "expected v2 analysis_scope_incomplete block when unindexed edit drifts: {py_stale_block}"
+    );
+    let dirty_reindexed = index(&binary, &root);
+    assert!(dirty_reindexed.status.success());
+    let py_report = verify_json(&binary, &root, &[], 0);
+    assert_eq!(py_report["verdict"], "WARN");
+    assert!(
+        py_report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["rule"] == "analysis_scope_incomplete" && item["severity"] == "warn"),
+        "expected v2 analysis_scope_incomplete warn for Python partial coverage: {py_report}"
+    );
+
+    let out_file = root.join(".semctx/reports/verify.json");
+    let output = verify_cli(
+        &binary,
+        &root,
+        &[
+            "--format",
+            "json",
+            "--output",
+            ".semctx/reports/verify.json",
+        ],
+    );
+    assert!(output.status.success());
+    let written: Value = serde_json::from_slice(&fs::read(&out_file).unwrap()).unwrap();
+    assert_eq!(written["changedFiles"], json!(["src/job.py"]));
+
+    refuses(
+        verify_cli(&binary, &root, &["--output", ".git/config", "--json"]),
+        "INVALID_TASK_INPUT",
+    );
+
+    replace_index_with_edit(&root, |snapshot| {
+        snapshot["metadata"]
+            .as_object_mut()
+            .unwrap()
+            .remove("control_index_snapshot_v1");
+    });
+    let unsealed = verify_json(&binary, &root, &[], 3);
+    assert!(unsealed["findings"].as_array().unwrap().iter().any(|item| {
+        item["rule"] == "index_binding_stale"
+            && item["message"]
+                .as_str()
+                .unwrap()
+                .contains("INDEX_SNAPSHOT_MISSING")
+    }));
+}
+
+#[test]
+fn mcp_semctx_verify_change_supports_working_tree_and_git_diff_and_readiness_errors() {
+    let base_src = "export interface ServiceContract {\n  x: number;\n}\n";
+    let (_temp, root, binary) = setup_git_ts_repo(base_src);
+
+    fs::write(
+        root.join("src/service.ts"),
+        "export interface ServiceContract {\n  x: number;\n  y: number;\n}\n",
+    )
+    .unwrap();
+    let wt_res = mcp_call(&binary, &root, "semctx_verify_change", json!({}));
+    assert_ne!(wt_res["isError"], true, "{wt_res}");
+    let wt_body: Value =
+        serde_json::from_str(wt_res["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(wt_body["verdict"], "WARN");
+    assert_eq!(wt_body["changedFiles"], json!(["src/service.ts"]));
+
+    let diff_res = mcp_call(
+        &binary,
+        &root,
+        "semctx_verify_change",
+        json!({
+            "gitDiff": "--- a/src/service.ts\n+++ b/src/service.ts\n@@ -2 +2 @@\n-  return x;\n+  return x + 1;\n"
+        }),
+    );
+    assert_ne!(diff_res["isError"], true, "{diff_res}");
+    let diff_body: Value =
+        serde_json::from_str(diff_res["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(diff_body["verdict"], "BLOCK");
+    assert_eq!(diff_body["head"], "(provided)");
+    assert!(
+        diff_body["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| {
+                item["rule"] == "index_binding_stale"
+                    && item["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("SOURCE_IDENTITY_ABSENT")
+            })
+    );
+
+    let bad_diff = mcp_call(
+        &binary,
+        &root,
+        "semctx_verify_change",
+        json!({
+            "gitDiff": "diff --git a/bin.dat b/bin.dat\nBinary files a/bin.dat and b/bin.dat differ\n"
+        }),
+    );
+    assert_eq!(bad_diff["isError"], true);
+    let bad_err: Value =
+        serde_json::from_str(bad_diff["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(bad_err["code"], "INVALID_TASK_INPUT");
+
+    fs::remove_file(root.join(".semctx/semctx.db")).unwrap();
+    let missing_db = mcp_call(&binary, &root, "semctx_verify_change", json!({}));
+    assert_eq!(missing_db["isError"], true);
+    let db_err: Value =
+        serde_json::from_str(missing_db["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(db_err["code"], "REPO_NOT_INDEXED");
+}
+
+#[test]
+fn verify_diff_record_publishes_v3_baseline_and_refuses_untracked_inputs() {
+    let base_src = "// comment\nexport interface Contract {\n  id: number;\n}\n";
+    let (_temp, root, binary) = setup_git_ts_repo(base_src);
+
+    let baseline_path = root.join(".semctx/verification-state.json");
+    assert!(!baseline_path.exists());
+
+    fs::write(
+        root.join("src/service.ts"),
+        "// updated comment\nexport interface Contract {\n  id: number;\n}\n",
+    )
+    .unwrap();
+    let recorded = verify_json(&binary, &root, &["--record"], 0);
+    assert_eq!(recorded["verdict"], "PASS");
+    assert!(baseline_path.exists());
+    let prior_bytes = fs::read(&baseline_path).unwrap();
+    let state: Value = serde_json::from_slice(&prior_bytes).unwrap();
+    assert_eq!(state["version"], 3);
+    assert_eq!(state["verdict"], "PASS");
+    assert_eq!(state["headCommit"], git_head(&root));
+
+    fs::write(root.join("src/untracked.ts"), "export const extra = 1;\n").unwrap();
+    refuses(
+        verify_cli(&binary, &root, &["--record", "--json"]),
+        "INVALID_TASK_INPUT",
+    );
+    assert_eq!(fs::read(&baseline_path).unwrap(), prior_bytes);
+
+    git(&root, &["add", "-N", "src/untracked.ts"]);
+    refuses(
+        verify_cli(&binary, &root, &["--record", "--json"]),
+        "INVALID_TASK_INPUT",
+    );
+    assert_eq!(fs::read(&baseline_path).unwrap(), prior_bytes);
+
+    git(&root, &["reset", "HEAD", "--", "src/untracked.ts"]);
+    fs::remove_file(root.join("src/untracked.ts")).unwrap();
+    git(
+        &root,
+        &["update-index", "--skip-worktree", "src/service.ts"],
+    );
+    refuses(
+        verify_cli(&binary, &root, &["--record", "--json"]),
+        "INVALID_TASK_INPUT",
+    );
+    assert_eq!(fs::read(&baseline_path).unwrap(), prior_bytes);
+    git(
+        &root,
+        &["update-index", "--no-skip-worktree", "src/service.ts"],
+    );
+}
+
+#[test]
+fn verify_diff_qualified_static_v1_produces_strict_analysis_admission() {
+    let base_src = "export interface QualifiedContract {\n  amount: number;\n}\n";
+    let (_temp, root, binary) = setup_git_ts_repo(base_src);
+    let base_sha = git_head(&root);
+
+    let mut cfg: Value =
+        serde_json::from_str(&fs::read_to_string(root.join(".semctx/config.json")).unwrap())
+            .unwrap();
+    cfg["version"] = json!(2);
+    cfg["selectionMode"] = json!("qualified-static-v1");
+    cfg["analysisProfile"] = json!("public-monorepo-static-v1");
+    cfg["include"] = json!(["src/**/*"]);
+    cfg["languages"] = json!({"typescript": "on", "javascript": "on"});
+    fs::write(
+        root.join(".semctx/config.json"),
+        serde_json::to_string_pretty(&cfg).unwrap(),
+    )
+    .unwrap();
+
+    fs::write(
+        root.join("src/service.ts"),
+        "export interface QualifiedContract {\n  amount: number;\n  currency: string;\n}\n",
+    )
+    .unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-q", "-m", "qualified contract update"]);
+    let reindexed = index(&binary, &root);
+    assert!(reindexed.status.success());
+
+    let report = verify_json(&binary, &root, &["--base", &base_sha, "--head", "HEAD"], 0);
+    assert_eq!(report["verdict"], "WARN");
+    assert_eq!(report["analysisAdmission"]["schemaVersion"], 1);
+    assert_eq!(
+        report["analysisAdmission"]["profile"],
+        "public-monorepo-static-v1"
+    );
+    assert_eq!(report["analysisAdmission"]["status"], "admitted");
+    assert_eq!(
+        report["analysisAdmission"]["changeCoverage"]["analyzed"],
+        json!(["src/service.ts"])
+    );
+    assert_eq!(
+        report["analysisAdmission"]["proofObligations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+
+    let patch_path = root.join("qual.patch");
+    fs::write(
+        &patch_path,
+        "--- a/src/service.ts\n+++ b/src/service.ts\n@@ -2 +2 @@\n-  amount: number;\n+  amount: string;\n",
+    )
+    .unwrap();
+    let rejected = verify_json(
+        &binary,
+        &root,
+        &["--from-file", patch_path.to_str().unwrap()],
+        3,
+    );
+    assert_eq!(rejected["verdict"], "BLOCK");
+    assert_eq!(rejected["analysisAdmission"]["status"], "rejected");
+}

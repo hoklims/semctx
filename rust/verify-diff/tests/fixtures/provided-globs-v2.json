@@ -1,0 +1,353 @@
+{
+  "config": {
+    "include": [
+      "src/**/*.rs"
+    ],
+    "exclude": [
+      "**/target/**"
+    ],
+    "docsDirs": [
+      "docs"
+    ],
+    "migrationsDirs": [
+      "migrations"
+    ],
+    "testGlobs": [
+      "**/*.{test,spec}.{ts,tsx,mts,cts}",
+      "test/**/*.{ts,tsx,mts,cts,py}",
+      "tests/**/*.{ts,tsx,mts,cts,py}",
+      "**/test_*.py",
+      "**/*_test.py"
+    ],
+    "semanticProvider": "none",
+    "blockingRules": [
+      {
+        "id": "invariant-needs-test",
+        "description": "A change touching an invariant-constrained symbol must be covered by a test.",
+        "when": "invariant_touched_without_test",
+        "severity": "block",
+        "tier": "strict"
+      },
+      {
+        "id": "critical-contract-needs-test",
+        "description": "A change to a critical exported contract (tagged `critical`/`security`) must be covered by a test.",
+        "when": "critical_contract_changed_without_test",
+        "severity": "block",
+        "tier": "strict"
+      },
+      {
+        "id": "security-needs-verification",
+        "description": "A security-surface change needs an explicit verification.",
+        "when": "security_surface_without_verification",
+        "severity": "block",
+        "tier": "strict"
+      },
+      {
+        "id": "contract-needs-test",
+        "description": "A change to an exported contract should be covered by a contract test.",
+        "when": "contract_changed_without_test",
+        "severity": "warn",
+        "tier": "advisory"
+      },
+      {
+        "id": "contradiction-unresolved",
+        "description": "An unresolved contradiction in touched sources should be surfaced.",
+        "when": "contradiction_unresolved",
+        "severity": "warn",
+        "tier": "advisory"
+      }
+    ],
+    "version": 2,
+    "selectionMode": "globs-v1",
+    "languages": {
+      "rust": "on"
+    },
+    "repositoryRoot": "/fixture"
+  },
+  "rows": {
+    "graph": {
+      "nodes": [
+        {
+          "id": "mod:src/lib.rs",
+          "kind": "module",
+          "name": "lib.rs",
+          "filePath": "src/lib.rs",
+          "evidence": [
+            {
+              "filePath": "src/lib.rs",
+              "sourceKind": "code"
+            }
+          ],
+          "tags": [],
+          "metadata": {
+            "language": "rust",
+            "grammar": "tree-sitter-rust@0.24.2",
+            "runtime": "web-tree-sitter@0.27.1"
+          }
+        },
+        {
+          "id": "repo:fixture",
+          "kind": "repository",
+          "name": "fixture",
+          "evidence": [],
+          "tags": [],
+          "metadata": {
+            "root": "/fixture"
+          }
+        },
+        {
+          "id": "sym:function:src/lib.rs:amount",
+          "kind": "function",
+          "name": "amount",
+          "filePath": "src/lib.rs",
+          "exported": true,
+          "evidence": [
+            {
+              "filePath": "src/lib.rs",
+              "startLine": 3,
+              "endLine": 3,
+              "sourceKind": "code",
+              "excerpt": "pub fn amount() -> u64 { 1 }"
+            }
+          ],
+          "tags": [],
+          "metadata": {
+            "language": "rust",
+            "rustKind": "function_item",
+            "visibility": "pub",
+            "testContext": false,
+            "scope": "",
+            "startOffset": 41,
+            "endOffset": 69,
+            "startByte": 44,
+            "endByte": 72,
+            "parser": "tree-sitter-rust@0.24.2/web-tree-sitter@0.27.1"
+          }
+        },
+        {
+          "id": "sym:type:src/lib.rs:Ledger",
+          "kind": "type",
+          "name": "Ledger",
+          "filePath": "src/lib.rs",
+          "exported": true,
+          "evidence": [
+            {
+              "filePath": "src/lib.rs",
+              "startLine": 2,
+              "endLine": 2,
+              "sourceKind": "code",
+              "excerpt": "pub struct Ledger(pub u64);"
+            }
+          ],
+          "tags": [],
+          "metadata": {
+            "language": "rust",
+            "rustKind": "struct_item",
+            "visibility": "pub",
+            "testContext": false,
+            "scope": "",
+            "startOffset": 12,
+            "endOffset": 39,
+            "startByte": 15,
+            "endByte": 42,
+            "parser": "tree-sitter-rust@0.24.2/web-tree-sitter@0.27.1"
+          }
+        }
+      ],
+      "edges": [
+        {
+          "id": "edge:belongs_to:3ab35ff4",
+          "kind": "belongs_to",
+          "from": "mod:src/lib.rs",
+          "to": "repo:fixture",
+          "evidence": [
+            {
+              "filePath": "src/lib.rs",
+              "sourceKind": "code"
+            }
+          ],
+          "metadata": {}
+        },
+        {
+          "id": "edge:declares:7cc882a5",
+          "kind": "declares",
+          "from": "mod:src/lib.rs",
+          "to": "sym:function:src/lib.rs:amount",
+          "evidence": [
+            {
+              "filePath": "src/lib.rs",
+              "startLine": 3,
+              "endLine": 3,
+              "sourceKind": "code",
+              "excerpt": "pub fn amount() -> u64 { 1 }"
+            }
+          ],
+          "metadata": {}
+        },
+        {
+          "id": "edge:declares:c8536148",
+          "kind": "declares",
+          "from": "mod:src/lib.rs",
+          "to": "sym:type:src/lib.rs:Ledger",
+          "evidence": [
+            {
+              "filePath": "src/lib.rs",
+              "startLine": 2,
+              "endLine": 2,
+              "sourceKind": "code",
+              "excerpt": "pub struct Ledger(pub u64);"
+            }
+          ],
+          "metadata": {}
+        }
+      ]
+    },
+    "claims": [
+      {
+        "id": "claim:contract:exported-type-ledger-is-a-public-compile-6e02c554",
+        "kind": "contract",
+        "statement": "Exported type \"Ledger\" is a public, compiler-enforced contract.",
+        "subjectNodeIds": [
+          "sym:type:src/lib.rs:Ledger"
+        ],
+        "evidenceIds": [
+          "ev:code:src/lib.rs:2:2"
+        ],
+        "authority": 0.95,
+        "freshness": 0.9,
+        "confidence": 0.8116666666666666,
+        "verificationStatus": "statically_verified",
+        "tags": [
+          "contract",
+          "exported"
+        ]
+      }
+    ],
+    "evidence": [
+      {
+        "id": "ev:code:src/lib.rs:0:0",
+        "filePath": "src/lib.rs",
+        "sourceKind": "code"
+      },
+      {
+        "id": "ev:code:src/lib.rs:2:2",
+        "filePath": "src/lib.rs",
+        "startLine": 2,
+        "endLine": 2,
+        "sourceKind": "code",
+        "excerpt": "pub struct Ledger(pub u64);"
+      },
+      {
+        "id": "ev:code:src/lib.rs:3:3",
+        "filePath": "src/lib.rs",
+        "startLine": 3,
+        "endLine": 3,
+        "sourceKind": "code",
+        "excerpt": "pub fn amount() -> u64 { 1 }"
+      }
+    ]
+  },
+  "cases": [
+    {
+      "diff": "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -3 +3 @@\n-pub fn amount() -> u64 { 1 }\n+pub fn amount() -> u64 { 2 }\n",
+      "path": "src/lib.rs",
+      "report": {
+        "schemaVersion": 1,
+        "verdict": "BLOCK",
+        "base": null,
+        "head": "(provided)",
+        "mergeBase": null,
+        "range": null,
+        "changedFiles": [
+          "src/lib.rs"
+        ],
+        "changedSymbols": [
+          {
+            "id": "sym:function:src/lib.rs:amount",
+            "name": "amount",
+            "kind": "function",
+            "file": "src/lib.rs"
+          }
+        ],
+        "impactedContracts": [],
+        "impactedInvariants": [],
+        "recommendedTests": [],
+        "contradictions": [],
+        "unknowns": [
+          "No impact conclusion holds while the index binding is broken (SOURCE_IDENTITY_ABSENT). Re-run `semctx index`, then verify again.",
+          "No complete negative reference, dependency, test-link, or impact conclusion is available for: src/lib.rs."
+        ],
+        "findings": [
+          {
+            "rule": "index_binding_stale",
+            "tier": "strict",
+            "severity": "block",
+            "message": "impact was computed against an index bound to a different source state: SOURCE_IDENTITY_ABSENT",
+            "nodeIds": [],
+            "locations": []
+          },
+          {
+            "rule": "analysis_scope_incomplete",
+            "tier": "advisory",
+            "severity": "warn",
+            "message": "Plane-A analysis is partial for negative impact/test conclusions: src/lib.rs",
+            "nodeIds": [
+              "mod:src/lib.rs",
+              "sym:function:src/lib.rs:amount"
+            ],
+            "locations": [
+              {
+                "file": "src/lib.rs"
+              },
+              {
+                "file": "src/lib.rs",
+                "line": 3
+              }
+            ]
+          }
+        ],
+        "summary": {
+          "blockCount": 1,
+          "warnCount": 1
+        }
+      }
+    },
+    {
+      "diff": "diff --git a/excluded.rs b/excluded.rs\n--- a/excluded.rs\n+++ b/excluded.rs\n@@ -3 +3 @@\n-pub fn amount() -> u64 { 1 }\n+pub fn amount() -> u64 { 2 }\n",
+      "path": "excluded.rs",
+      "report": {
+        "schemaVersion": 1,
+        "verdict": "BLOCK",
+        "base": null,
+        "head": "(provided)",
+        "mergeBase": null,
+        "range": null,
+        "changedFiles": [
+          "excluded.rs"
+        ],
+        "changedSymbols": [],
+        "impactedContracts": [],
+        "impactedInvariants": [],
+        "recommendedTests": [],
+        "contradictions": [],
+        "unknowns": [
+          "No impact conclusion holds while the index binding is broken (SOURCE_IDENTITY_ABSENT). Re-run `semctx index`, then verify again."
+        ],
+        "findings": [
+          {
+            "rule": "index_binding_stale",
+            "tier": "strict",
+            "severity": "block",
+            "message": "impact was computed against an index bound to a different source state: SOURCE_IDENTITY_ABSENT",
+            "nodeIds": [],
+            "locations": []
+          }
+        ],
+        "summary": {
+          "blockCount": 1,
+          "warnCount": 0
+        }
+      }
+    }
+  ]
+}

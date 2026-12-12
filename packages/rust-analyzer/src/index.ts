@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Language, Parser, type Node } from "web-tree-sitter";
@@ -6,13 +6,26 @@ import { Language, Parser, type Node } from "web-tree-sitter";
 import type { RustSource, RustRange, RustMarker, RustSymbol, RustExtraction } from "./model";
 export type { RustSource, RustRange, RustMarker, RustSymbol, RustLimitation, RustExtraction } from "./model";
 export { extractRustSync } from "./worker-client";
+export { runRustWorker } from "./worker";
 export { rustToolchainIdentity } from "./navigation";
 
 let language: Promise<Language> | undefined;
 
+function resolvePackagedRustParserDir(): string {
+  const byDir = join(import.meta.dir, "rust-parser");
+  if (existsSync(join(byDir, "tree-sitter-rust.wasm"))) return byDir;
+  try {
+    const byExec = join(dirname(realpathSync(process.execPath)), "rust-parser");
+    if (existsSync(join(byExec, "tree-sitter-rust.wasm"))) return byExec;
+  } catch {
+    // fall through to package-relative resolution
+  }
+  return byDir;
+}
+
 function rustLanguage(): Promise<Language> {
   language ??= (async () => {
-    const packaged = join(import.meta.dir, "rust-parser");
+    const packaged = resolvePackagedRustParserDir();
     const runtime = existsSync(join(packaged, "web-tree-sitter.wasm"))
       ? join(packaged, "web-tree-sitter.wasm")
       : fileURLToPath(import.meta.resolve("web-tree-sitter/web-tree-sitter.wasm"));

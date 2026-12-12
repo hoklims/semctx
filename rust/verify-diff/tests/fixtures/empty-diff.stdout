@@ -1,0 +1,1 @@
+{"schemaVersion":1,"verdict":"PASS","base":null,"head":"HEAD","mergeBase":null,"range":null,"changedFiles":[],"changedSymbols":[],"impactedContracts":[],"impactedInvariants":[],"recommendedTests":[],"contradictions":[],"unknowns":["No changes detected in the diff."],"findings":[],"summary":{"blockCount":0,"warnCount":0}}

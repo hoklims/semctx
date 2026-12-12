@@ -118,7 +118,7 @@ Do **not** auto-run setup merely because control status is `UNSEALED` or `STALE`
 and an explicit re-index policy instead of silent re-setup.
 
 Never auto-setup silently. Never invent `confirm: true` from a preflight payload alone.
-CLI fallbacks (`bun "<plugin-root>/dist/semctx.js" setup` or global `semctx setup`) remain
+CLI fallbacks (`node "<plugin-root>/dist/semctx.js" setup` or global `semctx setup`) remain
 valid when MCP is unavailable.
 
 ## CLI compatibility preflight
@@ -216,13 +216,13 @@ field remains uncertainty, never evidence of compatibility.
 
 <!-- BEGIN host-cli-ladder:semctx-control -->
 Prefer MCP tools when they are connected. For shell fallbacks, use a global `semctx` on
-PATH (`bun install -g semctx@latest` / `bunx semctx@latest`) — keep it on the **same version** as the plugin
+PATH (`npm install -g semctx@latest` / `npx semctx@latest`) — keep it on the **same version** as the plugin
 (`semctx --version` should match the marketplace plugin version).
 
 This host does **not** substitute a plugin-root path into skill content, and the agent's shell cwd
 is the user's repository (not the plugin package root), so the bundled `dist/semctx.js` is not
-addressable via a relative path such as `bun ./dist/semctx.js` or a placeholder. The plugin still
-ships the CLI next to the MCP runtime for lockstep releases and for humans who know the absolute
+addressable via a relative path such as `node ./dist/semctx.js` or a placeholder. The plugin still
+ships the CLI launcher next to the MCP launcher for lockstep releases and for humans who know the absolute
 path.
 
 If `semctx` is not available, say so and continue with MCP-only or ask the user to install the CLI

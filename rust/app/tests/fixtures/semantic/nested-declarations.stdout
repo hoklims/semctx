@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "kind": "semantic_check",
+  "ok": true,
+  "reasonCodes": [
+    "ACTIVE_CHANGE_POINTER_MISSING"
+  ],
+  "diagnostics": [],
+  "duplicateIds": [],
+  "invalidIds": [],
+  "danglingReferences": [],
+  "staleLinks": [],
+  "lifecycleFindings": [
+    {
+      "code": "ACTIVE_CHANGE_POINTER_MISSING",
+      "severity": "warning",
+      "message": "One or more non-terminal change contracts exist without an active working pointer.",
+      "subjectIds": [
+        "change.checkout"
+      ]
+    }
+  ],
+  "anchorFindings": [],
+  "graphIndexed": false,
+  "counts": {
+    "nodes": 1,
+    "changes": 1,
+    "errors": 0,
+    "warnings": 1
+  }
+}

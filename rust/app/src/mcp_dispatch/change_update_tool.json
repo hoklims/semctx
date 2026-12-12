@@ -1,0 +1,263 @@
+{
+  "name": "semctx_change_update",
+  "title": "Update a change contract",
+  "description": "Additively patch a change contract: refine its non-verified lifecycle, add served goals, preserved invariants, required evidence, open unknowns, links or tags. Resolving an unknown requires its authored node to have a proved_by relation to evidence in a proven status. The verified lifecycle is derived only by semctx_change_close after composed verification.",
+  "inputSchema": {
+    "type": "object",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "repositoryRoot": {
+        "description": "absolute repository root; required on every call so plugin-cache launch directories cannot become implicit targets",
+        "type": "string",
+        "minLength": 1
+      },
+      "id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "statement": {
+        "type": "string"
+      },
+      "status": {
+        "type": "string",
+        "enum": [
+          "draft",
+          "active",
+          "partial",
+          "blocked",
+          "stale",
+          "superseded"
+        ]
+      },
+      "addServes": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "addPreserves": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "addRequires": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "addUnknowns": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "resolveUnknowns": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "addLinks": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "addTags": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "repositoryRoot",
+      "id"
+    ]
+  },
+  "annotations": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false
+  },
+  "_meta": {
+    "ui": {
+      "visibility": [
+        "model"
+      ]
+    }
+  },
+  "outputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "statement": {
+        "type": "string"
+      },
+      "lifecycle": {
+        "type": "string",
+        "enum": [
+          "draft",
+          "active",
+          "verified",
+          "partial",
+          "blocked",
+          "stale",
+          "superseded"
+        ]
+      },
+      "provenance": {
+        "type": "string",
+        "enum": [
+          "author",
+          "agent",
+          "derived"
+        ]
+      },
+      "sourceRefs": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "file": {
+              "type": "string"
+            },
+            "line": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "file",
+            "line"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "serves": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "preserves": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "requiresEvidence": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "openUnknowns": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "repositoryLinks": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "symbol",
+                "file",
+                "claim",
+                "invariant",
+                "contract",
+                "capability",
+                "test",
+                "migration",
+                "evidence"
+              ]
+            },
+            "ref": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "kind",
+            "ref"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "tags": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "metadata": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": {
+          "type": "string"
+        }
+      },
+      "appliesAtLevel": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 6
+      },
+      "targetBinding": {
+        "type": "object",
+        "properties": {
+          "schemaVersion": {
+            "type": "number",
+            "const": 1
+          },
+          "targetId": {
+            "type": "string",
+            "pattern": "^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$"
+          },
+          "revision": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
+          "artifactHash": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          }
+        },
+        "required": [
+          "schemaVersion",
+          "targetId",
+          "revision",
+          "artifactHash"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "required": [
+      "id",
+      "statement",
+      "lifecycle",
+      "provenance",
+      "sourceRefs",
+      "serves",
+      "preserves",
+      "requiresEvidence",
+      "openUnknowns",
+      "repositoryLinks",
+      "tags"
+    ],
+    "additionalProperties": false
+  }
+}

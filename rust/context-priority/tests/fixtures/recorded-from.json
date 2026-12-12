@@ -1,0 +1,38 @@
+{
+  "unit": "packages/context-engine/src/priority-engine.ts",
+  "files": 3,
+  "fingerprint": "d0ca0028c262257b",
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false
+  },
+  "cases": 10,
+  "cases_hash": "c51f6c83c43e0c32",
+  "coverage": {
+    "lines": 426,
+    "reached": 332,
+    "files": [
+      {
+        "file": "packages/context-engine/src/graph-index.ts",
+        "lines": 128,
+        "reached": 37,
+        "missed": "29, 33-39, 46-48, 50-52, 54-56, 58-61, 63-66, 69-78, 81-110, 113-136, 139-140"
+      },
+      {
+        "file": "packages/context-engine/src/priority-engine.ts",
+        "lines": 221,
+        "reached": 221,
+        "missed": ""
+      },
+      {
+        "file": "packages/context-engine/src/scoring.ts",
+        "lines": 77,
+        "reached": 74,
+        "missed": "60-62"
+      }
+    ]
+  },
+  "generated": 10,
+  "dropped": 0,
+  "inapplicable": 0
+}

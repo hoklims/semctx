@@ -140,7 +140,7 @@ function productionFixture(source: RawHomeSource, drift: boolean, orphan: boolea
           const peerRoot = join(codexHome, "plugins", "cache", "semctx-stable", "semctx-control", peer.version);
           addFile(join(peerRoot, ".codex-plugin", "plugin.json"),
             JSON.stringify({ name: "semctx-control", version: peer.version }));
-          for (const bundle of ["semctx-index-worker.js", "semctx-mcp.js", "semctx-shared.js", "semctx.js"]) {
+          for (const bundle of ["semctx-mcp.js", "semctx.js"]) {
             addFile(join(peerRoot, "dist", bundle), peer.bundlePrefix + bundle);
           }
         };
@@ -164,7 +164,7 @@ function productionFixture(source: RawHomeSource, drift: boolean, orphan: boolea
         if (jsonFixture.artifacts.localSidecar) addFile(join(marketplace, ".codex-marketplace-install.json"),
           JSON.stringify({ source_type: "local", source: marketplace, ref_name: null, sparse_paths: [], revision: "" }));
         if (jsonFixture.artifacts.matchingBundles) {
-          for (const bundle of ["semctx-index-worker.js", "semctx-mcp.js", "semctx-shared.js", "semctx.js"]) {
+          for (const bundle of ["semctx-mcp.js", "semctx.js"]) {
             addFile(join(marketplace, "plugins", "semctx-control", "dist", bundle), "same bundle: " + bundle);
             addFile(join(versionedCache, "dist", bundle), "same bundle: " + bundle);
           }
@@ -188,7 +188,7 @@ function productionFixture(source: RawHomeSource, drift: boolean, orphan: boolea
           JSON.stringify({ name: "semctx-control", version: "0.3.6" }));
         addFile(join(marketplace, "plugins", "semctx-control", ".codex-plugin", "plugin.json"),
           jsonFixture.recovery.snapshotManifest ?? JSON.stringify({ name: "semctx-control", version: fixtureVersion }));
-        for (const bundle of ["semctx-index-worker.js", "semctx-mcp.js", "semctx-shared.js", "semctx.js"]) {
+        for (const bundle of ["semctx-mcp.js", "semctx.js"]) {
           addFile(join(marketplace, "plugins", "semctx-control", "dist", bundle), "same bundle: " + bundle);
         }
       }
@@ -387,7 +387,7 @@ function productionFixture(source: RawHomeSource, drift: boolean, orphan: boolea
             const versioned = join(codexHome, "plugins", "cache", "semctx-stable", "semctx-control", fixtureVersion);
             addFile(join(versioned, ".codex-plugin", "plugin.json"), jsonFixture.recovery.cacheManifest
               ?? JSON.stringify({ name: "semctx-control", version: fixtureVersion }));
-            for (const bundle of ["semctx-index-worker.js", "semctx-mcp.js", "semctx-shared.js", "semctx.js"]) {
+            for (const bundle of ["semctx-mcp.js", "semctx.js"]) {
               addFile(join(versioned, "dist", bundle), "same bundle: " + bundle);
             }
             if (jsonFixture.transport !== undefined) return runOwnedHost(semanticArgv, options);

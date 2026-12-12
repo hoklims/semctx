@@ -45,7 +45,13 @@ export interface PackagedCliIdentity {
  */
 export function identifyPackagedCli(cliPath: string, sourceProvenance?: string): PackagedCliIdentity {
   const cli = identifyFile(cliPath);
-  const workerPath = join(dirname(cliPath), "semctx-index-worker.js");
+  const nativeWorkerPath = join(
+    dirname(cliPath),
+    "bin",
+    process.platform === "win32" ? "semctx-typescript-indexer.exe" : "semctx-typescript-indexer",
+  );
+  const legacyWorkerPath = join(dirname(cliPath), "semctx-index-worker.js");
+  const workerPath = existsSync(nativeWorkerPath) ? nativeWorkerPath : legacyWorkerPath;
   const indexWorker = existsSync(workerPath) ? identifyFile(workerPath) : null;
   const root = dirname(cliPath);
   const runtimeFiles: FileIdentity[] = [];

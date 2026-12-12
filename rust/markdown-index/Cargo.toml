@@ -1,0 +1,15 @@
+[package]
+name = "semctx-markdown-index"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[dependencies]
+context-scoring = { path = "../context-scoring" }
+regex = "1"
+ryu-js = "=1.0.2"
+serde = { version = "1", features = ["derive"] }
+
+serde_json = { version = "1", features = ["preserve_order"] }
+unicode-normalization = "0.1"

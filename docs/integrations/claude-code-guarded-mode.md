@@ -140,7 +140,7 @@ the **end of the chain** instead.
 
 With this declaration the guard stops requiring a sample-only hooks directory, keeps both tree
 checks, and still rejects `--no-verify`. The project must run the CLI **last**, after its last
-writer, from a pinned dependency on the hook's own PATH (`bunx semctx` / `npx semctx`; the plugin
+writer, from a pinned dependency on the hook's own PATH (`npx semctx`; the plugin
 bundle is not on that PATH):
 
 ```yaml
@@ -154,14 +154,14 @@ pre-push:
   parallel: false
   commands:
     checks: { run: bun run validate }
-    semctx: { run: bunx semctx verify hook pre-push }   # last, never parallel
+    semctx: { run: npx semctx verify hook pre-push }   # last, never parallel
 ```
 
 ```sh
 # scripts/pre-commit.sh
 set -e
 bunx biome check --write . && git add -u    # last writer
-bunx semctx verify hook pre-commit          # last job: proof of the tree Git will record
+npx semctx verify hook pre-commit          # last job: proof of the tree Git will record
 ```
 
 - `verify hook pre-commit` compares the post-writer tree with the record. Unchanged and non-`BLOCK`:

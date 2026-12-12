@@ -19,12 +19,12 @@ d’arrêter le changement.
 L’analyse tourne sur votre machine. Elle lit vos fichiers et votre historique Git local, sans
 appeler de LLM ni de service réseau. Pour l’essayer sur votre code, partez d’une copie de travail
 propre, dans un dépôt qui compte au moins un commit, avec une version récente de
-[Bun](https://bun.sh) :
+[Node](https://nodejs.org) 22.12.0 ou plus récent :
 
 ```sh
-bunx semctx@latest setup          # une seule fois : config et index local
+npx semctx@latest setup           # une seule fois : config et index local
 # ...modifiez du code...
-bunx semctx@latest verify diff    # verdict sur vos modifications non commitées
+npx semctx@latest verify diff     # verdict sur vos modifications non commitées
 ```
 
 Le [démarrage rapide](#démarrage-rapide) montre la vérification de branche que lance la CI.
@@ -109,8 +109,8 @@ plus grave fixe le verdict. Les codes de sortie du schéma sont ceux par défaut
 
 ## Démarrage rapide
 
-Il vous faut une version récente de [Bun](https://bun.sh) (la version minimale est fixée par le
-champ `engines.bun` de [`apps/cli/package.json`](apps/cli/package.json)) et un dépôt Git qui compte
+Il vous faut une version récente de [Node](https://nodejs.org) (la version minimale est fixée par le
+champ `engines.node` de [`apps/cli/package.json`](apps/cli/package.json)) et un dépôt Git qui compte
 au moins un commit. Ce parcours vérifie une branche commitée par rapport à `main`, exactement
 comme le fait l’action GitHub.
 
@@ -118,7 +118,7 @@ comme le fait l’action GitHub.
    avant) :
 
    ```sh
-   bunx semctx@latest setup
+   npx semctx@latest setup
    ```
 
 2. Faites votre modification sur une branche et commitez-la :
@@ -132,8 +132,8 @@ comme le fait l’action GitHub.
 3. Indexez ce commit, puis vérifiez la branche par rapport à `main` :
 
    ```sh
-   bunx semctx@latest index
-   bunx semctx@latest verify diff --base main
+   npx semctx@latest index
+   npx semctx@latest verify diff --base main
    ```
 
 `setup` écrit `.semctx/config.json` et six modèles `.sem` dans `.semctx/semantic/` (ils ne
@@ -176,7 +176,7 @@ WARN setup succeeded, but incomplete analysis cannot justify negative conclusion
 
 `--base` attend une référence qui existe en local, car semctx ne fait jamais de fetch. Remplacez
 `main` par le nom de votre branche par défaut si besoin. Pour ne plus taper le préfixe
-`bunx semctx@latest`, installez la CLI une fois pour toutes avec `bun add -g semctx@latest`. La
+`npx semctx@latest`, installez la CLI une fois pour toutes avec `npm install -g semctx@latest`. La
 suite de ce README écrit simplement `semctx`.
 
 ## Les trois verdicts
@@ -317,8 +317,8 @@ sur une seule ligne.
 | --- | --- | --- | --- |
 | CLI | `semctx verify diff` | Le verdict en texte, en annotations GitHub (`--format github`) ou en rapport JSON versionné (`--format json`) | [Référence CLI](docs/reference/cli.md) |
 | GitHub Actions | le workflow [`examples/github-actions/semctx.yml`](examples/github-actions/semctx.yml) | Une annotation sur chaque symbole concerné par un constat, un résumé de job et une sortie `verdict` ; BLOCK fait échouer le job | [GitHub Actions](docs/integrations/github-actions.md) |
-| Claude Code | `bunx semctx@latest install` | Les outils MCP et les skills semctx, plus un mode protégé optionnel qui retient `git commit` tant que le diff n’est pas vérifié | [Claude Code](docs/integrations/claude-code.md) |
-| Codex | `bunx semctx@latest install --host codex` | Les mêmes outils MCP et skills | [Codex](docs/integrations/codex-control-plane.md) |
+| Claude Code | `npx semctx@latest install` | Les outils MCP et les skills semctx, plus un mode protégé optionnel qui retient `git commit` tant que le diff n’est pas vérifié | [Claude Code](docs/integrations/claude-code.md) |
+| Codex | `npx semctx@latest install --host codex` | Les mêmes outils MCP et skills | [Codex](docs/integrations/codex-control-plane.md) |
 | Tout client MCP | l’outil `semctx_verify_change` | La même vérification de diff via MCP, à côté des autres outils typés du serveur | [Configuration MCP](docs/integrations/claude-code.md#mcp-without-the-plugin) |
 
 ### GitHub Actions
@@ -358,7 +358,7 @@ Le WARN de la démo, affiché avec `semctx verify diff --format github` :
 
 ### Claude Code et Codex
 
-Lancez `bunx semctx@latest install` depuis le dépôt que vous voulez vérifier. La commande installe
+Lancez `npx semctx@latest install` depuis le dépôt que vous voulez vérifier. La commande installe
 ou met à jour le plugin semctx pour chaque hôte détecté (Claude Code ou Codex doit déjà être
 installé), puis lance `setup`. `--dry-run` montre le plan, `--host codex|claude|all` choisit les
 hôtes, et `--skip-setup` installe pour la machine seulement. Vous pouvez la relancer sans risque sur
@@ -378,7 +378,7 @@ que BLOCK pour exactement ce contenu. Si rien n’est enregistré, le hook répo
 `SEMCTX_GUARD=off`.
 
 Codex n’a pas de mode protégé. Quand l’agent Codex lance semctx depuis le shell, il appelle un
-`semctx` global : installez-en un avec `bun add -g semctx@latest`.
+`semctx` global : installez-en un avec `npm install -g semctx@latest`.
 
 Les plugins se mettent à jour depuis la branche `stable`, qui n’avance que lorsqu’une version est
 publiée sur npm. `semctx plugin-status` affiche la version que vous avez. L’installation ne
@@ -561,9 +561,10 @@ tous les guides. Commencez par [getting started](docs/getting-started.md) ou par
 [vue d’ensemble de l’architecture](docs/architecture/overview.md) et les
 [décisions de conception](docs/adr/) expliquent comment les pièces s’assemblent.
 
-Pour lancer la démo depuis un clone du dépôt : `bun install --frozen-lockfile`, puis
-`bun scripts/first-use-demo.ts --cli apps/cli/src/index.ts --out demo-evidence` (un dossier qui
-n’existe pas encore), puis ouvrez `demo-evidence/report.md`.
+Pour lancer la démo depuis un clone du dépôt, installez les dépendances avec
+`bun install --frozen-lockfile` et compilez le CLI avec `bun run cli:build`. Exécutez
+`bun scripts/first-use-demo.ts --cli apps/cli/dist/index.js --out demo-evidence` (un nouveau
+dossier), puis ouvrez `demo-evidence/report.md`.
 
 Pour contribuer, commencez par la [première vérification du contributeur](docs/contributing/first-check.md)
 et [CONTRIBUTING.md](CONTRIBUTING.md). Les questions et les rapports de bug passent par

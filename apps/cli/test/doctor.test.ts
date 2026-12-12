@@ -90,7 +90,7 @@ describe("doctor CLI compatibility advisory", () => {
       requiredVersion: report.version,
       compatible: false,
       reason: "CLI_NOT_FOUND",
-      upgradeCommand: `bun install -g semctx@${report.version}`,
+      upgradeCommand: `npm install -g semctx@${report.version}`,
     });
     expect(report.healthy).toBe(false);
     expect(report.checks.some((check: { name: string }) => check.name === "cliCompatibility"))
@@ -102,7 +102,7 @@ describe("doctor CLI compatibility advisory", () => {
 
     expect(result.out).toContain("[warn] global cli");
     expect(result.out).toContain("CLI_NOT_FOUND");
-    expect(result.out).toContain("bun install -g semctx@");
+    expect(result.out).toContain("npm install -g semctx@");
   });
 });
 

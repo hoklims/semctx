@@ -67,7 +67,7 @@ git push origin v<package-version>
 
 The tag workflow publishes npm first, proves both hosts can install the immutable tag, then advances
 the automation-owned `stable` branch to that exact release commit and creates the GitHub Release.
-This ordering keeps `bunx semctx@latest` and both
+This ordering keeps `npx semctx@latest` and both
 plugin marketplaces on the same public version. Do not push `stable` manually. All steps are
 rerunnable only for the same commit: an existing npm version must expose a `gitHead` exactly equal
 to the tag commit before `stable` can move. An unchanged `stable` ref or GitHub Release is treated
