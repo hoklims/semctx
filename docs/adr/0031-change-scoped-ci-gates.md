@@ -157,3 +157,12 @@ Every platform build requires a successful matrix and checks the six distinct
 results against the tagged commit before compiling. Missing, stale, duplicate or
 failed groups block all packaging. No prior PR result is substituted for a release
 run. Keep the staging, npm and two-host promotion order in ADR 0013 unchanged.
+
+## Amendment — verify the release branch before tagging (accepted 2026-12-12)
+
+For v0.5.2, pushes to `codex/semctx-release-*` run the same six groups in
+read-only mode. The Rust tests use the process supervisor built for the run.
+Check the group's commit identities and require all six successes on the exact
+candidate before tagging. A branch run cannot build release archives or publish.
+An annotated version tag in the history of `main` repeats the six checks on fresh
+runners. Only this tag run can start platform builds.

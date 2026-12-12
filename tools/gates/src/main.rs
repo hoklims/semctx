@@ -198,6 +198,17 @@ fn verify_release_group(args: &[String]) -> Result<u8> {
         executable.to_str().ok_or("non-UTF8 gate executable path")?,
         root.to_str().ok_or("non-UTF8 source root")?,
     )?;
+    if group == "rust-tools" {
+        let helper = std::env::var_os("SEMCTX_PROCESS_HELPER")
+            .ok_or("missing SEMCTX_PROCESS_HELPER for release Rust tests")?;
+        if Path::new(&helper)
+            .canonicalize()
+            .map_err(|e| e.to_string())?
+            != executable.canonicalize().map_err(|e| e.to_string())?
+        {
+            return Err("SEMCTX_PROCESS_HELPER must be the current release gate".into());
+        }
+    }
     let sha = std::env::var("GITHUB_SHA").map_err(|_| "missing release SHA")?;
     let check = || -> Result<()> {
         let head = plan::git(&root, &["rev-parse", "HEAD"])?;
@@ -244,6 +255,28 @@ fn report_routing_failures(stdout: &str) {
     }
 }
 
+fn report_rust_failures(action: &receipt::Action, stdout: &str) {
+    let manifest = action
+        .argv
+        .windows(2)
+        .find(|pair| pair[0] == "--manifest-path")
+        .map_or("product workspaces", |pair| pair[1].as_str());
+    eprintln!("[rust tests] {manifest}");
+    for name in stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("test ")?.strip_suffix(" ... FAILED"))
+        .filter(|name| {
+            name.len() <= 240
+                && name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b':' | b'_'))
+        })
+        .take(12)
+    {
+        eprintln!("  {name}");
+    }
+}
+
 fn execute_actions(root: &Path, actions: Vec<receipt::Action>, release: bool) -> Result<u8> {
     for action in actions {
         if release || process::interactive_progress() {
@@ -254,6 +287,9 @@ fn execute_actions(root: &Path, actions: Vec<receipt::Action>, release: bool) ->
         if outcome.kind != "success" {
             if release && action.label == "index routing regressions" {
                 report_routing_failures(&outcome.stdout);
+            }
+            if release && action.label == "Rust tests" {
+                report_rust_failures(&action, &outcome.stdout);
             }
             let _ = writeln!(
                 std::io::stderr(),

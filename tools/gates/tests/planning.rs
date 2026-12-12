@@ -755,6 +755,41 @@ fn verify_pr_refuses_missing_root_before_launching_tools() {
 }
 
 #[test]
+fn release_rust_tools_require_the_built_supervisor_before_tests() {
+    let repo = Repo::new();
+    let output = repo.outer.join("rust-source.json");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_semctx-gates"));
+    command
+        .current_dir(&repo.root)
+        .args([
+            "verify-release-group",
+            "--group",
+            "rust-tools",
+            "--index",
+            "4",
+            "--total",
+            "6",
+            "--receipt",
+        ])
+        .arg(&output)
+        .env("GITHUB_SHA", &repo.base)
+        .env_remove("SEMCTX_PROCESS_HELPER");
+    let missing = command.output().unwrap();
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("missing SEMCTX_PROCESS_HELPER"));
+    let wrong = command
+        .env(
+            "SEMCTX_PROCESS_HELPER",
+            env!("CARGO_BIN_EXE_semctx-gates-fixture"),
+        )
+        .output()
+        .unwrap();
+    assert_eq!(wrong.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("must be the current release gate"));
+    assert!(!output.exists());
+}
+
+#[test]
 fn release_group_writes_only_its_own_current_success() {
     let repo = Repo::new();
     let tools = repo.outer.join("release-tools");
