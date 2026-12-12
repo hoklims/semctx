@@ -115,6 +115,13 @@ pub(crate) fn run(raw_args: &[OsString]) -> Option<i32> {
             return Some(emit_error(&coded(code, error)));
         }
     };
+    // Reject invalid destinations before range analysis can start a companion.
+    // The destination is checked again at publication in case the path changed.
+    if let Some(requested) = output_path
+        && let Err(error) = validate_output_path(&canonical_root, requested)
+    {
+        return Some(emit_error(&error));
+    }
     let record_ctx = if record_flag {
         match record::capture_before(&canonical_root) {
             Ok(ctx) => Some(ctx),
