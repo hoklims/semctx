@@ -359,7 +359,13 @@ fn nested_workspace_conflict_at_git_root_blocks_all_host_commands() {
         host(bin.path(), name, Fake::default());
     }
     let report = install(&nested, bin.path(), "all", 1);
-    assert_eq!(report["setup"]["status"], "failed");
+    // Both the Unix conflict preflight and the general installer return
+    // the public workspace result before either host can be invoked.
+    assert_eq!(report["ok"], false);
+    assert_eq!(report["workspace"]["status"], "failed", "{report}");
+    for host in ["claude", "codex"] {
+        assert_eq!(report["hosts"][host]["steps"], json!([]));
+    }
     assert!(!bin.path().join("calls").exists());
     assert_eq!(
         fs::read_to_string(repo.path().join(".semctx")).unwrap(),
