@@ -960,3 +960,51 @@ fn verify_diff_range_uses_only_base_file_locations_for_deleted_guards() {
         "{report}"
     );
 }
+
+#[test]
+fn verify_diff_range_separates_a_moved_contract_from_a_retained_invariant() {
+    let source = "/** @invariant limit: keep amounts positive */\nexport interface Order { amount: number }\n";
+    let (_temp, root, binary) = setup_git_ts_repo(source);
+    git(&root, &["mv", "src/service.ts", "src/moved.ts"]);
+    git(&root, &["commit", "-qm", "move and keep the invariant"]);
+    assert!(index(&binary, &root).status.success());
+    let report = verify_json(
+        &binary,
+        &root,
+        &["--base", "HEAD^", "--head", "HEAD", "--fail-on", "none"],
+        0,
+    );
+    assert_eq!(report["verdict"], "WARN", "{report}");
+    assert_eq!(report["findings"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        report["findings"][0]["rule"],
+        "contract_changed_without_test"
+    );
+}
+
+#[test]
+fn verify_diff_range_detects_a_detached_invariant_after_documentation_insertion() {
+    let source = "/** @invariant limit: keep amounts positive */\nexport function amount(n: number) { return Math.max(n, 0); }\n";
+    let (_temp, root, binary) = setup_git_ts_repo(source);
+    fs::write(
+        root.join("src/service.ts"),
+        source.replace(
+            "export function",
+            "/** new documentation */\nexport function",
+        ),
+    )
+    .unwrap();
+    git(&root, &["commit", "-qam", "insert documentation"]);
+    assert!(index(&binary, &root).status.success());
+    let report = verify_json(
+        &binary,
+        &root,
+        &["--base", "HEAD^", "--head", "HEAD", "--fail-on", "none"],
+        0,
+    );
+    assert_eq!(report["verdict"], "BLOCK", "{report}");
+    assert_eq!(
+        report["findings"][0]["rule"],
+        "invariant_touched_without_test"
+    );
+}
