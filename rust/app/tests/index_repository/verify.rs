@@ -639,3 +639,75 @@ fn verify_diff_qualified_static_v1_produces_strict_analysis_admission() {
     assert_eq!(rejected["verdict"], "BLOCK");
     assert_eq!(rejected["analysisAdmission"]["status"], "rejected");
 }
+
+#[test]
+fn verify_diff_range_uses_current_test_coverage_per_guarded_symbol() {
+    let source = "/** @tag security */\nexport function amount() { return 1; }\n";
+    let (_temp, root, binary) = setup_git_ts_repo(source);
+    fs::write(root.join("src/other.ts"), source.replace("amount", "other")).unwrap();
+    git(&root, &["add", "src"]);
+    git(&root, &["commit", "-qm", "two security markers"]);
+    let base = git_head(&root);
+    for name in ["service", "other"] {
+        let function = if name == "service" { "amount" } else { "other" };
+        fs::write(
+            root.join(format!("src/{name}.ts")),
+            format!("export function {function}() {{ return 2; }}\n"),
+        )
+        .unwrap();
+    }
+    fs::create_dir(root.join("test")).unwrap();
+    for (name, symbol, expected) in [("service", "amount", 3), ("other", "other", 0)] {
+        let test = format!(
+            "import {{ {symbol} }} from '../src/{name}';\nif ({symbol}() !== 2) throw Error();\n"
+        );
+        fs::write(root.join(format!("test/{name}.test.ts")), test).unwrap();
+        git(&root, &["add", "src", "test"]);
+        git(&root, &["commit", "-qm", "cover one more symbol"]);
+        assert!(index(&binary, &root).status.success());
+        let report = verify_json(
+            &binary,
+            &root,
+            &["--base", &base, "--head", "HEAD"],
+            expected,
+        );
+        if expected == 3 {
+            let findings = report["findings"].as_array().unwrap();
+            assert_eq!(findings.len(), 1, "{report}");
+            let finding = &findings[0];
+            assert_eq!(finding["rule"], "security_surface_without_verification");
+            assert_eq!(
+                finding["nodeIds"],
+                json!(["sym:function:src/other.ts:other"]),
+                "{report}"
+            );
+            assert_eq!(finding["locations"].as_array().unwrap().len(), 1);
+            assert_eq!(finding["locations"][0]["file"], "src/other.ts");
+            assert!(!finding["message"].as_str().unwrap().contains("amount"));
+        } else {
+            assert_eq!(report["verdict"], "PASS", "{report}");
+            assert_eq!(report["findings"], json!([]));
+        }
+    }
+}
+
+#[test]
+fn verify_diff_range_does_not_duplicate_a_retained_guard_after_git_mv() {
+    let source = "/** @tag security */\nexport function amount(n: number) {\n  const floor = 0;\n  return Math.max(n, floor);\n}\n";
+    let (_temp, root, binary) = setup_git_ts_repo(source);
+    git(&root, &["mv", "src/service.ts", "src/moved.ts"]);
+    fs::write(
+        root.join("src/moved.ts"),
+        source.replace("floor = 0", "floor = 1"),
+    )
+    .unwrap();
+    git(&root, &["commit", "-qam", "move and edit"]);
+    assert!(index(&binary, &root).status.success());
+    let report = verify_json(&binary, &root, &["--base", "HEAD^", "--head", "HEAD"], 3);
+    assert_eq!(report["findings"].as_array().unwrap().len(), 1, "{report}");
+    assert_eq!(
+        report["findings"][0]["nodeIds"],
+        json!(["sym:function:src/moved.ts:amount"])
+    );
+    assert_eq!(report["changedSymbols"].as_array().unwrap().len(), 1);
+}
