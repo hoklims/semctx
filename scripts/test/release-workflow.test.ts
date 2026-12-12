@@ -98,6 +98,36 @@ describe("native release delivery", () => {
     }
   });
 
+  test("repeats the six-file check before a retried publication or promotion", () => {
+    const name = "Compare all six public downloads with the verified candidate";
+    for (const [job, effect] of [["publish", publishScript], ["promote", stableScript]] as const) {
+      const steps = workflow.jobs[job]!.steps;
+      const download = steps.findIndex((step) => step.uses?.startsWith("actions/download-artifact@")
+        && step.with?.name === "release-assets" && step.with?.path === "${{ runner.temp }}/release-assets");
+      const check = steps.findIndex((step) => step.name === name);
+      expect(download).toBeGreaterThanOrEqual(0);
+      expect(check).toBeGreaterThan(download);
+      expect(check).toBeLessThan(steps.findIndex((step) => step.run === effect));
+      expect(releaseScript(job, name)).toBe(releaseScript("stage-assets", name));
+    }
+  });
+
+  test.each(["same", "empty-cli", "empty-action", "blocked"])("verifies the fixture symbol in both reports: %s", (mode) => {
+    const check = releaseScript("smoke-native", "Check the Action verdict against the installed CLI");
+    const ok = { verdict: "PASS", changedSymbols: [{ id: "sym:function:src/value.ts:value" }] };
+    const empty = { verdict: "PASS", changedSymbols: [] };
+    const cli = mode === "empty-cli" ? empty : ok;
+    const action = mode === "empty-action" ? empty : ok;
+    if (mode === "blocked") ok.verdict = "BLOCK";
+    const result = runShell(check, `
+mkdir -p consumer-fixture/.semctx/reports
+echo '${JSON.stringify(cli)}' > report.json
+echo '${JSON.stringify(action)}' > consumer-fixture/.semctx/reports/verify.json
+`, { ACTION_VERDICT: action.verdict });
+    expect(result.exitCode).toBe(mode === "same" ? 0 : 1);
+    if (mode !== "same") expect(result.stderr).toContain("unexpected fixture report");
+  });
+
   test.each(["ok", "missing", "corrupt"])("public asset read-back rejects drift: %s", (mode) => {
     const script = releaseScript("stage-assets", "Compare all six public downloads with the verified candidate");
     const result = runShell(script, `

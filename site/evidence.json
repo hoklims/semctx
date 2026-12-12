@@ -4,10 +4,7 @@
   "phase": "candidate",
   "generatedAt": "2026-10-13T17:21:38.819Z",
   "evidenceState": "OBSERVED",
-  "releaseCommit": {
-    "value": "6072cb4a85999a3a58b2118d7422c208868e5bad",
-    "authority": "caller-asserted"
-  },
+  "releaseCommit": null,
   "demo": {
     "status": "COMPLETED",
     "observedAt": "2026-10-13T17:21:03.458Z",

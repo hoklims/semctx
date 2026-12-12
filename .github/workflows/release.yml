@@ -261,7 +261,8 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 1
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - &download-release-assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-assets
           path: ${{ runner.temp }}/release-assets
@@ -314,7 +315,8 @@ jobs:
             body="$(gh api "$release_api" --jq '.body // ""')"
           fi
           [[ "$body" == *"$brief_title"* ]]
-      - name: Compare all six public downloads with the verified candidate
+      - &compare-release-assets
+        name: Compare all six public downloads with the verified candidate
         shell: bash
         run: |
           set -euo pipefail
@@ -394,7 +396,16 @@ jobs:
           ACTION_VERDICT: ${{ steps.action-smoke.outputs.verdict }}
         shell: bash
         run: |
-          node -e 'if (require(process.argv[1]).verdict !== process.env.ACTION_VERDICT) process.exit(1)' "$RUNNER_TEMP/report.json"
+          node -e '
+            const fs = require("node:fs");
+            for (const path of process.argv.slice(1)) {
+              const { verdict, changedSymbols } = JSON.parse(fs.readFileSync(path, "utf8"));
+              if (verdict !== "PASS" || verdict !== process.env.ACTION_VERDICT ||
+                  !changedSymbols?.some(s => s.id === "sym:function:src/value.ts:value")) {
+                throw new Error("unexpected fixture report: " + path);
+              }
+            }
+          ' "$RUNNER_TEMP/report.json" consumer-fixture/.semctx/reports/verify.json
 
   publish:
     name: publish npm package
@@ -417,6 +428,8 @@ jobs:
         with:
           name: npm-package
           path: ${{ runner.temp }}/npm-package
+      - *download-release-assets
+      - *compare-release-assets
       - name: Publish semctx to npm or prove the existing version is this commit
         id: package
         working-directory: ${{ runner.temp }}/npm-package
@@ -564,6 +577,8 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 1
           persist-credentials: false
+      - *download-release-assets
+      - *compare-release-assets
       - name: Recheck the staged release before advancing stable
         shell: bash
         env:

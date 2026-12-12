@@ -26,9 +26,11 @@ short-lived OIDC credentials; no long-lived `NPM_TOKEN` is stored. Its permissio
 3. `stage-assets` uses `contents: write` to create a public prerelease without moving
    `latest` or `stable`. It downloads all six files anonymously and compares their
    bytes with the candidate. A retry preserves existing downloads. Investigate any
-   mismatch before proceeding. Never overwrite an archive referenced by npm.
+   mismatch before proceeding. The publisher and promotion job each repeat this
+   comparison on every attempt. Never overwrite an archive referenced by npm.
 4. `smoke-native` installs the locked tarball offline on each target, indexes
-   a fixture, verifies a change, and compares the local Action verdict with the CLI.
+   a fixture and requires both the Action and CLI to report PASS and identify the
+   modified function.
 5. `publish` has only `id-token: write`. It verifies the transferred npm tarball
    without a checkout and publishes it through npm trusted publishing.
 6. `registry-ready` waits up to 30 minutes for the public package to report the
@@ -36,7 +38,8 @@ short-lived OIDC credentials; no long-lived `NPM_TOKEN` is stored. Its permissio
    an existing package. `deliver` proves installation through fresh Codex and Claude Code
    homes from the same tag.
 7. Only then can `promote` fast-forward `stable` and mark the prerelease as the
-   latest release. Its only write permission is `contents: write`.
+   latest release. Promotions run one at a time and verify the resulting tag and
+   stable commit. The job's only write permission is `contents: write`.
 
 The jobs use Node 24 and pinned npm. The verification gate covers TypeScript, ESLint, Ruff,
 workflow analysis, Python 3.10 compilation and portability smoke, tests, and plugin artifacts.
