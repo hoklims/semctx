@@ -103,7 +103,10 @@ cycle. The delivery sequence in `.github/workflows/release.yml` takes precedence
 the historical ordering in ADR 0014 for these releases. The v0.5.0 workflow
 stopped before packaging. The v0.5.1 matrix also stopped before packaging.
 For v0.5.2, ADR 0031 requires the six source checks on the release branch and
-again on the tag before distribution.
+again on the tag before distribution. The v0.5.2 prerelease stopped before
+npm because GitHub rejected the composite Action's unpinned report uploader.
+The v0.5.3 candidate retains the same delivery sequence and exercises the
+report upload on the preparation branch. Release authorization remains separate.
 
 Read-only verification and platform builds produce four archives, `checksums.sha256`,
 `release-manifest.json` and a universal npm tarball with the release commit as `gitHead`.

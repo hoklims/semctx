@@ -166,3 +166,8 @@ Check the group's commit identities and require all six successes on the exact
 candidate before tagging. A branch run cannot build release archives or publish.
 An annotated version tag in the history of `main` repeats the six checks on fresh
 runners. Only this tag run can start platform builds.
+
+The v0.5.3 candidate adds a separate read-only branch job that runs the
+composite Action and uploads a report for a known function change. This
+checks dependency resolution on GitHub before tagging. The four platform
+tests on the tag still exercise downloads from the public prerelease.
