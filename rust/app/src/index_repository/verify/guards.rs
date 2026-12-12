@@ -21,14 +21,17 @@ pub(super) fn apply_lost_guards(
     changes: &ParsedDiffChanges,
     report: &mut Value,
 ) -> Result<(), Failure> {
-    let removes_base = changes.files.iter().any(|file| {
-        matches!(file.status, DiffStatus::Deleted | DiffStatus::Renamed)
-            || file.hunks.iter().any(|hunk| hunk.old.lines > 0)
-    }) || changes
-        .unscoped
+    // Even an insertion can detach an authored marker from its declaration.
+    // Brand-new files alone cannot remove any existing guards.
+    let may_lose_guards = changes
+        .files
         .iter()
-        .any(|block| block.reason == UnscopedReason::RenameOnly);
-    if !removes_base {
+        .any(|file| file.status != DiffStatus::Added)
+        || changes
+            .unscoped
+            .iter()
+            .any(|block| block.reason == UnscopedReason::RenameOnly);
+    if !may_lose_guards {
         return Ok(());
     }
 

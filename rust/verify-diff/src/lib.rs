@@ -980,20 +980,30 @@ fn compute_verification<'a>(
         .iter()
         .filter(|node| candidate(node, &files))
         .collect();
+    let mut guard_only = HashSet::new();
     let impacted_nodes = sorted_nodes(candidates.iter().copied().filter(|node| {
-        head.is_some_and(|coverage| {
-            config
-                .blocking_rules
-                .iter()
-                .any(|rule| coverage.lost(rule.when, node, &index))
-        }) || node
+        let touched = node
             .file_path
             .is_some_and(|path| whole_files.contains(path))
             || node.range().is_none_or(|range| {
                 node.file_path
                     .and_then(|path| files.get(path))
                     .is_some_and(|hunks| hunks.iter().any(|hunk| touches(hunk, range, source)))
-            })
+            });
+        if touched {
+            return true;
+        }
+        // A metadata-only edit may drop one protection and preserve another.
+        if head.is_some_and(|coverage| {
+            config
+                .blocking_rules
+                .iter()
+                .any(|rule| coverage.lost(rule.when, node, &index))
+        }) {
+            guard_only.insert(node.id);
+            return true;
+        }
+        false
     }));
     let impacted_ids: HashSet<_> = impacted_nodes.iter().map(|node| node.id).collect();
     let mut impacted_claims: Vec<_> = facts
@@ -1042,6 +1052,7 @@ fn compute_verification<'a>(
         &untested,
         conflicts.len(),
         head,
+        &guard_only,
     );
     let mut unknowns = match head {
         Some(coverage) => untested
@@ -1153,6 +1164,7 @@ fn findings<'a>(
     untested: &[&Node<'a>],
     conflict_count: usize,
     head: Option<&general::HeadCoverage<'_>>,
+    guard_only: &HashSet<&str>,
 ) -> (Vec<Value>, usize, usize) {
     let mut tiers = HashMap::new();
     for rule in rules {
@@ -1177,7 +1189,13 @@ fn findings<'a>(
                     .iter()
                     .copied()
                     .filter(|node| matches_rule(rule.when, node, index))
-                    .filter(|node| !head.is_some_and(|coverage| coverage.reported(rule.when, node)))
+                    .filter(|node| {
+                        head.is_none_or(|coverage| {
+                            !coverage.reported(rule.when, node)
+                                && (!guard_only.contains(node.id)
+                                    || coverage.lost(rule.when, node, index))
+                        })
+                    })
                     .collect();
                 if nodes.is_empty() {
                     continue;
