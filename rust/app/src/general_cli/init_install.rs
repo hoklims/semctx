@@ -290,29 +290,302 @@ fn find_on_path(binary: &str) -> Option<PathBuf> {
     None
 }
 
+const PLUGIN_LIST: &[&str] = &["plugin", "list", "--json"];
+const CODEX_PLUGIN: &str = "semctx-control@semctx-stable";
+const CLAUDE_PLUGIN: &str = "semctx@semctx-stable";
+
 fn run_host_cmd(
     program: &Path,
     args: &[&str],
     cwd: &Path,
-) -> Result<(i32, String, String), String> {
-    let output = if cfg!(windows)
+) -> std::io::Result<std::process::Output> {
+    let mut command = if cfg!(windows)
         && program
             .extension()
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
     {
         let mut cmd = Command::new("cmd.exe");
-        cmd.arg("/c").arg(program).args(args).current_dir(cwd);
-        cmd.output()
+        cmd.args(["/d", "/c"]).arg(program);
+        cmd
     } else {
-        Command::new(program).args(args).current_dir(cwd).output()
+        Command::new(program)
+    };
+    let seconds = if args == PLUGIN_LIST { 5 } else { 120 };
+    semctx_git_observation::command_output(
+        command.args(args).current_dir(cwd),
+        std::time::Duration::from_secs(seconds),
+        2 * 1024 * 1024,
+    )
+}
+
+// A successful host command alone does not say which version the next session will load.
+fn installed_version_matches(host: &str, bytes: &[u8]) -> bool {
+    let Ok(inventory) = serde_json::from_slice::<Value>(bytes) else {
+        return false;
+    };
+    if crate::plugin_status::metadata::unique_json_object_keys(bytes) != Some(true) {
+        return false;
     }
-    .map_err(|e| e.to_string())?;
-    Ok((
-        output.status.code().unwrap_or(1),
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-    ))
+    let rows = if host == "codex" {
+        &inventory["installed"]
+    } else {
+        &inventory
+    };
+    let Some(rows) = rows.as_array() else {
+        return false;
+    };
+    let mut matches = rows.iter().filter(|row| match host {
+        "codex" => row["pluginId"] == CODEX_PLUGIN,
+        "claude" => row["id"] == CLAUDE_PLUGIN && row["scope"] == "user",
+        _ => false,
+    });
+    let Some(plugin) = matches.next() else {
+        return false;
+    };
+    matches.next().is_none()
+        && plugin["enabled"] == true
+        && (host != "codex" || plugin["installed"] == true)
+        && plugin["version"] == env!("SEMCTX_CLI_VERSION")
+}
+
+mod inventory;
+
+// The MCP preflight describes a default, empty project. An upgrade can
+// already contain authored files. Inspect every destination before making
+// host changes, and use the same validated config and model as setup.
+fn preflight_install(top: &Path) -> Result<(), ()> {
+    let dir = top.join(".semctx");
+    if super::is_linked_or_reparse(&dir) || super::is_linked_or_reparse(&top.join(".gitignore")) {
+        return Err(());
+    }
+    if !crate::setup_native::mcp::check_workspace_entries(top).map_err(|_| ())? {
+        return crate::setup_native::mcp::report(top, false, false, || false)
+            .map(|_| ())
+            .map_err(|_| ());
+    }
+    for name in ["context-packs", "working", "semantic"] {
+        let path = dir.join(name);
+        if super::is_linked_or_reparse(&path)
+            || (path.try_exists().map_err(|_| ())? && !path.is_dir())
+        {
+            return Err(());
+        }
+    }
+    for (name, _) in crate::setup_native::templates().ok_or(())? {
+        let path = dir.join("semantic").join(name);
+        if super::is_linked_or_reparse(&path)
+            || (path.try_exists().map_err(|_| ())? && !path.is_file())
+        {
+            return Err(());
+        }
+    }
+    let ignore = top.join(".gitignore");
+    if ignore.try_exists().map_err(|_| ())? {
+        crate::setup_native::read_regular(&ignore, 1024 * 1024).map_err(|_| ())?;
+    }
+    index_repository::load_config_json(top).ok_or(())?;
+    let check = crate::semantic_check::general::check(top).map_err(|_| ())?;
+    if check["diagnostics"]
+        .as_array()
+        .ok_or(())?
+        .iter()
+        .any(|d| d["severity"] == "error")
+    {
+        return Err(());
+    }
+    Ok(())
+}
+
+fn workspace(root: &Path) -> Result<Option<PathBuf>, ()> {
+    let git =
+        semctx_git_observation::git_output(root, &["rev-parse", "--show-toplevel"], 16 * 1024)
+            .map_err(|_| ())?;
+    if !git.status.success() {
+        return if git.status.code() == Some(128)
+            && git.stderr.starts_with(b"fatal: not a git repository")
+        {
+            Ok(None)
+        } else {
+            Err(())
+        };
+    }
+    let top = PathBuf::from(
+        std::str::from_utf8(&git.stdout)
+            .map_err(|_| ())?
+            .trim_end_matches(['\n', '\r']),
+    );
+    if !git.stderr.is_empty()
+        || !top.is_absolute()
+        || !crate::readiness::ordinary_path(&top)
+        || super::has_linked_or_reparse_ancestor(&top)
+    {
+        return Err(());
+    }
+    let top = semctx_index_publication::canonical_repository_path(&top).map_err(|_| ())?;
+    if !root.starts_with(&top) {
+        return Err(());
+    }
+    preflight_install(&top)?;
+    Ok(Some(top))
+}
+
+struct HostPlan {
+    name: &'static str,
+    program: Option<PathBuf>,
+    status: &'static str,
+    expected: Option<inventory::Inventory>,
+}
+
+impl HostPlan {
+    fn new(name: &'static str, selection: &str) -> Self {
+        let wanted = matches!(selection, "auto" | "all") || selection == name;
+        let program = wanted.then(|| find_on_path(name)).flatten();
+        let status = if !wanted {
+            "not-requested"
+        } else if program.is_some() {
+            "planned"
+        } else if selection == "auto" {
+            "not-detected"
+        } else {
+            "missing"
+        };
+        Self {
+            name,
+            program,
+            status,
+            expected: None,
+        }
+    }
+
+    fn inspect(&mut self, root: &Path) {
+        if self.status != "planned" {
+            return;
+        }
+        match inventory::observe(self.name, root) {
+            Err(status) => self.status = status,
+            Ok(state)
+                if self
+                    .expected
+                    .as_ref()
+                    .is_some_and(|earlier| *earlier != state) =>
+            {
+                self.status = "failed"
+            }
+            Ok(state) => self.expected = Some(state),
+        }
+    }
+
+    fn blocked(&self) -> bool {
+        matches!(self.status, "failed" | "conflict" | "missing")
+    }
+
+    fn apply(&mut self, root: &Path, steps: &mut Vec<Value>) {
+        self.inspect(root);
+        if self.status != "planned" {
+            return;
+        }
+        let (Some(program), Some(expected)) = (&self.program, &self.expected) else {
+            self.status = "failed";
+            return;
+        };
+        let existing = expected.version.is_some();
+        let market: &[&str] = match (self.name, expected.source.is_some()) {
+            ("codex", false) => &[
+                "plugin",
+                "marketplace",
+                "add",
+                "hoklims/semctx",
+                "--ref",
+                "stable",
+                "--json",
+            ],
+            ("codex", true) => &[
+                "plugin",
+                "marketplace",
+                "upgrade",
+                "semctx-stable",
+                "--json",
+            ],
+            (_, false) => &[
+                "plugin",
+                "marketplace",
+                "add",
+                "hoklims/semctx@stable",
+                "--scope",
+                "user",
+            ],
+            (_, true) => &["plugin", "marketplace", "update", "semctx-stable"],
+        };
+        let plugin: &[&str] = if self.name == "codex" {
+            &["plugin", "add", CODEX_PLUGIN, "--json"]
+        } else {
+            &[
+                "plugin",
+                if existing { "update" } else { "install" },
+                CLAUDE_PLUGIN,
+                "--scope",
+                "user",
+            ]
+        };
+        self.status = "failed";
+        for command in [market, plugin, PLUGIN_LIST] {
+            let mut step = json!({"host":self.name,"status":"failed","command":command});
+            // Only report bounded diagnostics. Neither host output stream belongs in the report.
+            let error = match run_host_cmd(program, command, root) {
+                Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+                    Some("host command timed out")
+                }
+                Err(_) => Some("host command or output capture failed"),
+                Ok(output) if !output.status.success() => {
+                    step["exitCode"] = json!(output.status.code().unwrap_or(1));
+                    Some("host command failed; check the host's plugin interface")
+                }
+                Ok(_) if command == market => {
+                    let verified = inventory::observe(self.name, root).is_ok_and(|state| {
+                        state.source.is_some()
+                            && (expected.source.is_none() || expected.source == state.source)
+                            && state.version == expected.version
+                    });
+                    (!verified).then_some("could not confirm the stable marketplace source before plugin installation")
+                }
+                Ok(output) if command == PLUGIN_LIST => {
+                    let verified = installed_version_matches(self.name, &output.stdout)
+                        && inventory::observe(self.name, root).is_ok_and(|state| {
+                            state.source.is_some()
+                                && state.version.as_deref() == Some(env!("SEMCTX_CLI_VERSION"))
+                        });
+                    (!verified)
+                        .then_some("could not confirm the installed and enabled Semctx version")
+                }
+                Ok(_) => None,
+            };
+            if let Some(detail) = error {
+                step["detail"] = json!(detail);
+                steps.push(step);
+                return;
+            }
+            step["status"] = json!("ok");
+            steps.push(step);
+        }
+        self.status = if existing { "updated" } else { "installed" };
+    }
+
+    fn report(&self, steps: &[Value]) -> Value {
+        let mut host = json!({"status":self.status,"version":null,
+            "restartRequired":matches!(self.status,"installed"|"updated"),
+            "steps":steps.iter().filter(|step|step["host"]==self.name).collect::<Vec<_>>(),
+        });
+        if self.blocked() {
+            host["error"] = json!(match self.status {
+                "missing" => "requested host executable is not on PATH",
+                "conflict" =>
+                    "resolve the conflicting marketplace, plugin registration or override before retrying",
+                _ => "could not confirm the host's declarative plugin state or installation",
+            });
+        }
+        host
+    }
 }
 
 pub(super) fn run_install(args: &ParsedArgs<'_>) -> Option<i32> {
@@ -340,158 +613,77 @@ pub(super) fn run_install(args: &ParsedArgs<'_>) -> Option<i32> {
         Ok(root) => root,
         Err(error) => return Some(emit_error("INVALID_TASK_INPUT", error)),
     };
-    let want_claude = matches!(host_arg, "auto" | "claude" | "all");
-    let want_codex = matches!(host_arg, "auto" | "codex" | "all");
-
-    let claude_bin = want_claude.then(|| find_on_path("claude")).flatten();
-    let codex_bin = want_codex.then(|| find_on_path("codex")).flatten();
-    if claude_bin.is_none() && codex_bin.is_none() {
+    let mut plans = [
+        HostPlan::new("claude", host_arg),
+        HostPlan::new("codex", host_arg),
+    ];
+    if plans.iter().all(|plan| plan.program.is_none()) {
         return None;
     }
-
-    let mut steps: Vec<Value> = Vec::new();
-    let mut claude_status = if !want_claude {
-        "not-requested"
-    } else if claude_bin.is_none() {
-        if host_arg == "auto" {
-            "not-detected"
-        } else {
-            "missing"
+    let mut steps = Vec::new();
+    let planned = workspace(&root);
+    let cwd = planned
+        .as_ref()
+        .ok()
+        .and_then(Option::as_deref)
+        .unwrap_or(&root);
+    let mut failed = planned.is_err();
+    if !failed {
+        // Reobserve every selected host together at the apply boundary.
+        for _ in 0..2 {
+            for plan in &mut plans {
+                plan.inspect(cwd);
+            }
+            if plans.iter().any(HostPlan::blocked) {
+                failed = true;
+                break;
+            }
         }
-    } else if dry_run {
-        "planned"
-    } else {
-        "installed"
+    }
+    if !failed {
+        for plan in &mut plans {
+            plan.apply(cwd, &mut steps);
+            if plan.blocked() {
+                failed = true;
+                break;
+            }
+        }
+    }
+    let setup_status = match &planned {
+        Err(()) => "failed",
+        _ if failed => "skipped",
+        Ok(None) => "not-a-repository",
+        Ok(Some(top))
+            if workspace(&root) == planned
+                && crate::setup_native::mcp::report(top, true, false, || true)
+                    .is_ok_and(|report| report["setupReady"] == true) =>
+        {
+            "ok"
+        }
+        Ok(Some(_)) => "failed",
     };
-    let mut codex_status = if !want_codex {
-        "not-requested"
-    } else if codex_bin.is_none() {
-        if host_arg == "auto" {
-            "not-detected"
-        } else {
-            "missing"
-        }
-    } else if dry_run {
-        "planned"
-    } else {
-        "installed"
+    failed |= setup_status == "failed";
+    let next = match setup_status {
+        "not-a-repository" => vec!["open a Git repository and run 'semctx setup'"],
+        "failed" => vec!["check Git and run 'semctx setup --dry-run' at the repository root"],
+        "skipped" => vec!["check the requested hosts and their plugin settings before retrying"],
+        _ => vec!["restart the host to load the installed plugin"],
     };
-
-    if let Some(ref claude) = claude_bin {
-        let cmds = [
-            vec!["plugin", "marketplace", "add", "hoklims/semctx@stable"],
-            vec!["plugin", "install", "semctx@semctx-stable"],
-        ];
-        if dry_run {
-            for c in &cmds {
-                steps.push(json!({ "host": "claude", "status": "planned", "command": c }));
-            }
-        } else {
-            for c in &cmds {
-                match run_host_cmd(claude, c, &root) {
-                    Ok((0, _, _)) => {
-                        steps.push(json!({ "host": "claude", "status": "ok", "command": c }));
-                    }
-                    Ok((code, _, err)) => {
-                        claude_status = "failed";
-                        steps.push(json!({
-                            "host": "claude",
-                            "status": "failed",
-                            "exitCode": code,
-                            "command": c,
-                            "detail": err.trim(),
-                        }));
-                        break;
-                    }
-                    Err(err) => {
-                        claude_status = "failed";
-                        steps.push(json!({
-                            "host": "claude",
-                            "status": "failed",
-                            "command": c,
-                            "detail": err,
-                        }));
-                        break;
-                    }
-                }
-            }
-        }
-    }
-
-    if let Some(ref codex) = codex_bin {
-        let cmds = [
-            vec!["plugins", "marketplace", "add", "hoklims/semctx"],
-            vec!["plugins", "install", "semctx-control@semctx-stable"],
-        ];
-        if dry_run {
-            for c in &cmds {
-                steps.push(json!({ "host": "codex", "status": "planned", "command": c }));
-            }
-        } else {
-            for c in &cmds {
-                match run_host_cmd(codex, c, &root) {
-                    Ok((0, _, _)) => {
-                        steps.push(json!({ "host": "codex", "status": "ok", "command": c }));
-                    }
-                    Ok((code, _, err)) => {
-                        codex_status = "failed";
-                        steps.push(json!({
-                            "host": "codex",
-                            "status": "failed",
-                            "exitCode": code,
-                            "command": c,
-                            "detail": err.trim(),
-                        }));
-                        break;
-                    }
-                    Err(err) => {
-                        codex_status = "failed";
-                        steps.push(json!({
-                            "host": "codex",
-                            "status": "failed",
-                            "command": c,
-                            "detail": err,
-                        }));
-                        break;
-                    }
-                }
-            }
-        }
-    }
-
-    let mut setup_status = "skipped";
-    if !skip_setup && !dry_run {
-        if let Some(0) = run_setup_inner(args, true, true) {
-            setup_status = "ok";
-        } else {
-            setup_status = "failed";
-        }
-    } else if !skip_setup && dry_run {
-        setup_status = "planned";
-    }
-
-    let failed = claude_status == "failed"
-        || codex_status == "failed"
-        || claude_status == "missing"
-        || codex_status == "missing"
-        || setup_status == "failed";
+    let workspace = json!({"status":setup_status,"root":planned.ok().flatten()});
     let report = json!({
-        "schemaVersion": 1,
-        "host": host_arg,
-        "dryRun": dry_run,
-        "hosts": {
-            "claude": { "status": claude_status },
-            "codex": { "status": codex_status },
-        },
-        "setup": { "status": setup_status },
-        "steps": steps,
+        "schemaVersion":1,"host":host_arg,"selection":host_arg,"dryRun":false,
+        "ok":!failed,"version":env!("SEMCTX_CLI_VERSION"),
+        "hosts":{"claude":plans[0].report(&steps),"codex":plans[1].report(&steps)},
+        "setup":workspace,"workspace":workspace,"steps":steps,"next":next,
     });
     if args.flag_bool("json") {
         let _ = print_json(&report);
-        return Some(if failed { 1 } else { 0 });
+    } else {
+        println!(
+            "semctx install (host={host_arg}): claude={}, codex={}, setup={setup_status}",
+            plans[0].status, plans[1].status
+        );
+        println!("{}", next[0]);
     }
-    println!(
-        "semctx install (host={host_arg}): claude={claude_status}, codex={codex_status}, setup={setup_status}"
-    );
-    Some(if failed { 1 } else { 0 })
+    Some(i32::from(failed))
 }
