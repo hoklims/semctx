@@ -1,4 +1,5 @@
 mod guards;
+mod launchers;
 mod qualified;
 mod record;
 mod source;
@@ -327,7 +328,16 @@ fn execute_verify_inner(
     let extra_breaks = apply_binding_gate(report, &status_report, &resolved, &unresolved_info);
     if config["version"] == 2 {
         let health_report = health::observe_with_status_mode(&root, recovery_mode)?;
-        apply_health_preflight(report, &root, &config, &health_report, &parsed)?;
+        let bound_range = (extra_breaks.is_empty()
+            && status_report["verdict"] == "FRESH"
+            && status_report["canRunHighRiskControl"] == true
+            && status_report["freshnessSeal"]["indexedHeadCommit"]
+                .as_str()
+                .is_some()
+            && status_report["freshnessSeal"]["indexedHeadCommit"].as_str()
+                == resolved.resolved_head_sha.as_deref())
+        .then_some(&resolved);
+        apply_health_preflight(report, &root, &config, &health_report, &parsed, bound_range)?;
         if is_qualified_profile {
             let qctx = qualified::QualifiedContext {
                 root: &root,
@@ -534,6 +544,7 @@ fn apply_health_preflight(
     config: &Value,
     health: &Value,
     parsed: &ParsedDiffChanges,
+    bound_range: Option<&source::ResolvedSource>,
 ) -> Result<(), Failure> {
     let Some(candidates) = health["candidates"].as_array() else {
         return Ok(());
@@ -551,6 +562,38 @@ fn apply_health_preflight(
         Vec::new()
     };
 
+    // This evidence only covers a complete, otherwise undiscovered generated
+    // set. Never replace a failed producer, a selected input or an older finding.
+    let version_change = bound_range
+        .filter(|_| {
+            health_ok
+                && health["freshness"]["verdict"] == "FRESH"
+                && config["selectionMode"] == "globs-v1"
+                && launchers::PATHS.iter().all(|path| {
+                    expected_paths.contains(*path)
+                        && !candidates.iter().any(|entry| entry["path"] == *path)
+                        && !live_candidates
+                            .iter()
+                            .any(|entry| entry["relPath"] == *path)
+                })
+        })
+        .and_then(|source| launchers::prove(root, source, parsed));
+    if let Some(change) = &version_change {
+        let locations: Vec<_> = launchers::PATHS
+            .iter()
+            .map(|path| json!({"file":path}))
+            .collect();
+        append_finding(
+            report,
+            json!({
+                "rule":"analysis_scope_incomplete", "tier":"advisory", "severity":"warn",
+                "message":format!("Verified only the generated launcher version change {change} against both pinned templates. JavaScript behavior remains unverified."),
+                "locations":locations, "nodeIds":[]
+            }),
+        );
+        append_unknown(report, "Generated launcher byte parity does not establish JavaScript coverage or host execution.".to_owned());
+    }
+
     let mut blocking_paths = BTreeSet::new();
     let mut partial_negative_paths = BTreeSet::new();
     for path in expected_paths {
@@ -559,7 +602,9 @@ fn apply_health_preflight(
                 .iter()
                 .find(|entry| entry["path"] == path)
                 .is_some_and(|entry| entry["selectionDecision"] == "excluded");
-            if !live_excluded {
+            let verified_launcher =
+                version_change.is_some() && launchers::PATHS.contains(&path.as_str());
+            if !live_excluded && !verified_launcher {
                 blocking_paths.insert(path);
             }
             continue;

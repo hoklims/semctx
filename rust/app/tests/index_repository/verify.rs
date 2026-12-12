@@ -4,6 +4,9 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
+#[path = "verify/launchers.rs"]
+mod launchers;
+
 fn verify_cli(binary: &Path, root: &Path, args: &[&str]) -> Output {
     Command::new(binary)
         .current_dir(root)
