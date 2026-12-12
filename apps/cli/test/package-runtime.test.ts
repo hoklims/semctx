@@ -10,7 +10,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
+import { nodeOnlyEnvironment } from "../../../scripts/test/node-only-environment";
 import { SAMPLE_REPO } from "@semantic-context/test-fixtures";
 import packageJson from "../package.json";
 
@@ -40,15 +41,6 @@ function run(
     out: new TextDecoder().decode(process.stdout),
     err: new TextDecoder().decode(process.stderr),
   };
-}
-
-function envWithoutBun(): Record<string, string | undefined> {
-  const bunExe = process.platform === "win32" ? "bun.exe" : "bun";
-  const pathValue = (process.env.PATH ?? "")
-    .split(delimiter)
-    .filter((entry) => entry.length > 0 && !existsSync(join(entry, bunExe)))
-    .join(delimiter);
-  return { ...process.env, PATH: pathValue };
 }
 
 describe("published npm CLI package", () => {
@@ -100,7 +92,7 @@ describe("published npm CLI package", () => {
       .filter((name) => name.startsWith("lib") && name.endsWith(".d.ts"));
     expect(libs.length).toBeGreaterThan(90);
 
-    const nodeOnlyEnv = envWithoutBun();
+    const nodeOnlyEnv = nodeOnlyEnvironment();
     const help = run([semctxBin, "--version"], installRoot, nodeOnlyEnv);
     expect(help.code, help.err).toBe(0);
     expect(help.out.trim()).toBe(packageJson.version);

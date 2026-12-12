@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
+import { nodeOnlyEnvironment } from "../../../scripts/test/node-only-environment";
 import { createDefaultConfig, createGlobSelectionConfig } from "@semantic-context/core";
 import { initWorkspace, toDiskConfig } from "@semantic-context/repository-store";
 import { indexRepository, runVerify } from "@semantic-context/app-services";
@@ -11,15 +12,6 @@ import { buildNativeProduct } from "../../../scripts/build-native-product";
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
 let nativeStaging = "";
 let nativeCli = "";
-
-function nodeOnlyEnv(): Record<string, string | undefined> {
-  const bunExe = process.platform === "win32" ? "bun.exe" : "bun";
-  const path = (process.env.PATH ?? "")
-    .split(delimiter)
-    .filter((entry) => entry.length > 0 && !existsSync(join(entry, bunExe)))
-    .join(delimiter);
-  return { ...process.env, PATH: path };
-}
 
 beforeAll(async () => {
   nativeStaging = mkdtempSync(join(tmpdir(), "semctx-action-native-"));
@@ -60,7 +52,7 @@ test("ordinary Action default report is created and reaches the real adapter", (
     for (const reportPath of [parsed.inputs["report-path"].default, report.replaceAll("\\", "/")]) {
     const step = Bun.spawnSync([bash, "--noprofile", "--norc", "-c", script], {
       cwd: REPO_ROOT, stdout: "pipe", stderr: "pipe", env: {
-        ...nodeOnlyEnv(), SEMCTX_CLI_BIN: nativeCli,
+        ...nodeOnlyEnvironment(), SEMCTX_CLI_BIN: nativeCli,
         SEMCTX_TARGET: root.replaceAll("\\", "/"), SEMCTX_CONFIG: "", SEMCTX_REPORT: reportPath,
         SEMCTX_BASE: "HEAD^", SEMCTX_HEAD: "HEAD", GITHUB_ACTION_PATH: join(import.meta.dir, "..").replaceAll("\\", "/"),
       },
@@ -91,7 +83,7 @@ test("trusted Action qualification requirement rejects a repository-owned config
     const parsed=Bun.YAML.parse(readFileSync(join(import.meta.dir,"../action.yml"),"utf8")) as {runs:{steps:{id?:string;run?:string}[]}};
     const script=parsed.runs.steps.find(step=>step.id==="verify")!.run!;
     const bash=process.platform==="win32"&&existsSync("C:/Program Files/Git/bin/bash.exe")?"C:/Program Files/Git/bin/bash.exe":"bash";
-    const step=Bun.spawnSync([bash,"--noprofile","--norc","-c",script],{cwd:REPO_ROOT,stdout:"pipe",stderr:"pipe",env:{...nodeOnlyEnv(),SEMCTX_CLI_BIN:nativeCli,SEMCTX_TARGET:root.replaceAll("\\","/"),SEMCTX_CONFIG:"ci-policy.json",SEMCTX_REPORT:".semctx/reports/verify.json",SEMCTX_BASE:"HEAD^",SEMCTX_HEAD:"HEAD",GITHUB_ACTION_PATH:join(import.meta.dir,"..").replaceAll("\\","/")}});
+    const step=Bun.spawnSync([bash,"--noprofile","--norc","-c",script],{cwd:REPO_ROOT,stdout:"pipe",stderr:"pipe",env:{...nodeOnlyEnvironment(),SEMCTX_CLI_BIN:nativeCli,SEMCTX_TARGET:root.replaceAll("\\","/"),SEMCTX_CONFIG:"ci-policy.json",SEMCTX_REPORT:".semctx/reports/verify.json",SEMCTX_BASE:"HEAD^",SEMCTX_HEAD:"HEAD",GITHUB_ACTION_PATH:join(import.meta.dir,"..").replaceAll("\\","/")}});
     expect(step.exitCode, step.stderr.toString()).toBe(0);
     const report=join(root,".semctx/reports/verify.json");const value=JSON.parse(readFileSync(report,"utf8")) as {analysisAdmission?:unknown;verdict:string};
     expect(value.analysisAdmission).toBeUndefined();
