@@ -140,3 +140,20 @@ configured test files execute, an intentionally failing package-boundary test re
 restoration passes. Required CI must still run on the exact candidate. The earlier runtime
 simulation predates PR #383's additional Rust build and qualification jobs; it is not a measured
 latency guarantee for this stack or for fallback changes.
+
+## Amendment — parallel release verification (accepted 2026-12-12)
+
+Starting with v0.5.1, the release source job partitions the same mandatory
+verification inventory across six Ubuntu workers. This supersedes the earlier
+single-process rule for releases. Local `verify:pr` stays unsharded by default.
+Four Bun groups use the same test roots, pinned Bun version and Linux timing file
+as the complete PR suite. The first also runs compatibility, documentation,
+quality, Python and plugin checks. The fifth runs every native tooling check.
+The sixth discovers and tests the native product workspaces.
+
+Each group runs on the annotated tag commit. A group can report only its own
+success. The existing 60-minute job and 45-minute action limits stay in force.
+Every platform build requires a successful matrix and checks the six distinct
+results against the tagged commit before compiling. Missing, stale, duplicate or
+failed groups block all packaging. No prior PR result is substituted for a release
+run. Keep the staging, npm and two-host promotion order in ADR 0013 unchanged.

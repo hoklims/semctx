@@ -32,14 +32,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0            # merge-base with the base must be available locally
-      - uses: hoklims/semctx/packages/github-action@v0.5.0
+      - uses: hoklims/semctx/packages/github-action@v0.5.1
         with:
           base: ${{ github.event.pull_request.base.sha }}
           head: ${{ github.sha }}
           fail-on: block
 ```
 
-`hoklims/semctx` is the repository that hosts this action, pinned here at `v0.5.0`. Tagged releases download the SHA-256-verified prebuilt native bundle for the runner OS/arch; untagged branch references fall back to building from source.
+`hoklims/semctx` is the repository that hosts this action, pinned here at `v0.5.1`. Tagged releases download the SHA-256-verified prebuilt native bundle for the runner OS/arch; untagged branch references fall back to building from source.
 
 ## Inputs
 

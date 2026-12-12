@@ -17,10 +17,12 @@ environment name `npm` as the package's GitHub Actions trusted publisher. Protec
 `npm` environment for `v*` tags and protect matching tags from update/deletion. The workflow uses
 short-lived OIDC credentials; no long-lived `NPM_TOKEN` is stored. Its permissions are split:
 
-1. `verify` checks the annotated tag, package version, ancestry on `origin/main`,
-   reviewed release notes and the complete local gate. The source must have passed
-   the required PR checks before tagging.
-2. `build-native` builds four archives. `pack-npm` collects their checksums, requires
+1. `verify` checks the annotated tag, package version, ancestry on `origin/main`
+   and reviewed release notes. The complete verification inventory runs in
+   [six mandatory groups](adr/0031-change-scoped-ci-gates.md) with ripgrep available.
+   The source must have passed the required PR checks before tagging.
+2. `build-native` checks all six results against the tag commit and builds four
+   archives. `pack-npm` collects their checksums, requires
    exactly one per supported platform, and embeds the resulting manifest in the
    npm tarball. The package records the source commit as `gitHead`.
 3. `stage-assets` uses `contents: write` to create a public prerelease without moving

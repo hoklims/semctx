@@ -20,8 +20,12 @@ bun run verify:pr
 The canonical command executes Rust, checks both native tools and discovers product test crates.
 The old `scripts/verify-pr.ts` path forwards to it for
 existing contributor integrations; its exported legacy functions remain differential fixtures.
-Stage intended new files before verification. `--skip-diff` is for the existing release-source
-verification contract and omits only diff hygiene. It does not remove quality or test checks.
+Stage intended new files before verification. `--skip-diff` omits only diff hygiene.
+The release command `verify-release-group` partitions that same inventory into
+four Bun shards, native tools and native product workspaces. Group one also runs
+quality, documentation, compatibility, Python and plugin checks. A group result
+only covers its assigned commands. Each platform build verifies all six artifacts
+against the tag commit before compilation. See [ADR 0031](../adr/0031-change-scoped-ci-gates.md).
 
 Clippy denies `unwrap` and `expect` in production. The root `clippy.toml` uses
 [Clippy's test option](https://doc.rust-lang.org/clippy/lint_configuration.html#allow-unwrap-in-tests)

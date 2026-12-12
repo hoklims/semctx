@@ -44,6 +44,9 @@ fn main_result(args: &[String]) -> Result<u8> {
     if operation == "verify-pr" {
         return verify_pr(args);
     }
+    if operation == "verify-release-group" {
+        return verify_release_group(args);
+    }
     let mut opts = options(args)?;
     let root = PathBuf::from(take(&mut opts, "--root")?)
         .canonicalize()
@@ -166,13 +169,92 @@ fn verify_pr(args: &[String]) -> Result<u8> {
         executable.to_str().ok_or("non-UTF8 gate executable path")?,
         root.to_str().ok_or("non-UTF8 source root")?,
     );
+    let code = execute_actions(&root, actions, false)?;
+    if code == 0 {
+        println!("[verify:pr] PASS  all checks");
+    }
+    Ok(code)
+}
+
+fn verify_release_group(args: &[String]) -> Result<u8> {
+    let mut opts = options(args)?;
+    let group = take(&mut opts, "--group")?;
+    let index = take(&mut opts, "--index")?
+        .parse()
+        .map_err(|_| "invalid group index")?;
+    let total = take(&mut opts, "--total")?
+        .parse()
+        .map_err(|_| "invalid group count")?;
+    let output = PathBuf::from(take(&mut opts, "--receipt")?);
+    if !opts.is_empty() || output.try_exists().map_err(|e| e.to_string())? {
+        return Err("invalid release options or existing output".into());
+    }
+    let root = std::env::current_dir().map_err(|e| e.to_string())?;
+    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+    let actions = receipt::release_verification(
+        &group,
+        index,
+        total,
+        executable.to_str().ok_or("non-UTF8 gate executable path")?,
+        root.to_str().ok_or("non-UTF8 source root")?,
+    )?;
+    let sha = std::env::var("GITHUB_SHA").map_err(|_| "missing release SHA")?;
+    let check = || -> Result<()> {
+        let head = plan::git(&root, &["rev-parse", "HEAD"])?;
+        if head.trim_ascii() != sha.as_bytes()
+            || !plan::git(&root, &["diff", "--name-only", "HEAD", "--"])?.is_empty()
+        {
+            return Err("release checkout differs from the tagged source".into());
+        }
+        Ok(())
+    };
+    check()?;
+    let code = execute_actions(&root, actions, true)?;
+    if code != 0 {
+        return Ok(code);
+    }
+    check()?;
+    write_json(
+        &output,
+        &serde_json::json!({"schema":1,"group":group,"index":index,"total":total,"sha":sha,"status":"passed"}),
+    )?;
+    println!("[verify-release-group] PASS {group}");
+    Ok(0)
+}
+
+fn report_routing_failures(stdout: &str) {
+    let Ok(report) = serde_json::from_str::<serde_json::Value>(stdout) else {
+        return;
+    };
+    for key in ["failures", "errors", "skipped"] {
+        let Some(items) = report[key].as_array() else {
+            continue;
+        };
+        eprintln!("[index routing] {key}: {}", items.len());
+        for item in items.iter().take(12) {
+            if let Some(id) = item.as_str().or_else(|| item["id"].as_str())
+                && id.len() <= 240
+                && id
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_'))
+            {
+                eprintln!("  {id}");
+            }
+        }
+    }
+}
+
+fn execute_actions(root: &Path, actions: Vec<receipt::Action>, release: bool) -> Result<u8> {
     for action in actions {
-        if process::interactive_progress() {
+        if release || process::interactive_progress() {
             eprintln!("[verify:pr] START {}", action.label);
         }
         let outcome =
-            process::run_logged(&action.argv, &root, action.timeout_ms, action.output_cap)?;
+            process::run_logged(&action.argv, root, action.timeout_ms, action.output_cap)?;
         if outcome.kind != "success" {
+            if release && action.label == "index routing regressions" {
+                report_routing_failures(&outcome.stdout);
+            }
             let _ = writeln!(
                 std::io::stderr(),
                 "[verify:pr] FAIL {} ({}, exit={})",
@@ -187,8 +269,14 @@ fn verify_pr(args: &[String]) -> Result<u8> {
                 .filter(|c| *c > 0 && *c < 256)
                 .unwrap_or(1) as u8);
         }
+        if release && action.label == "native product tests" {
+            let report: serde_json::Value =
+                serde_json::from_str(&outcome.stdout).map_err(|e| e.to_string())?;
+            if report["status"] != "passed" || report["runs"].as_array().is_none_or(Vec::is_empty) {
+                return Err("release requires executed native product tests".into());
+            }
+        }
     }
-    println!("[verify:pr] PASS  all checks");
     Ok(0)
 }
 fn main() -> ExitCode {
