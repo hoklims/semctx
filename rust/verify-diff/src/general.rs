@@ -101,6 +101,17 @@ pub fn compute_range_base(
             whole_files.insert(path);
         }
     }
+    for block in &changes.unscoped {
+        let [from, to] = block.paths.as_slice() else {
+            return Err(VerifyDiffError::UnsupportedPatch);
+        };
+        if block.reason != UnscopedReason::RenameOnly
+            || files.insert(from.as_str(), Vec::new()).is_some()
+            || renamed.insert(to.as_str(), from.as_str()).is_some()
+        {
+            return Err(VerifyDiffError::UnsupportedPatch);
+        }
+    }
     let mut moved = HashMap::new();
     for node in &graph.nodes {
         if let Some(old_path) = node.file_path.and_then(|path| renamed.get(path)) {
@@ -157,6 +168,29 @@ impl<'a> HeadCoverage<'a> {
             .get(&(old.file_path?, old.kind, old.name))
             .copied()
             .flatten()
+    }
+
+    // A marker can sit entirely outside the declaration's source range.
+    // Compare canonical guard identities, including on a path-only move.
+    pub(super) fn lost<'b>(&self, rule: &str, old: &Node<'b>, base: &Index<'b>) -> bool {
+        if !crate::matches_rule(rule, old, base) {
+            return false;
+        }
+        let Some(new) = self
+            .survivor_id(old)
+            .and_then(|id| self.index.nodes.get(id))
+        else {
+            return true;
+        };
+        match rule {
+            "invariant_touched_without_test" => base
+                .out(old.id, "constrained_by")
+                .iter()
+                .any(|id| !self.index.out(new.id, "constrained_by").contains(id)),
+            "security_surface_without_verification" => !crate::matches_rule(rule, new, &self.index),
+            // Exported contracts are also identified by their module address.
+            _ => old.id != new.id || !crate::matches_rule(rule, new, &self.index),
+        }
     }
 
     pub(super) fn reported(&self, rule: &str, old: &Node<'_>) -> bool {
