@@ -147,8 +147,11 @@ impl<'a> Index<'a> {
             .get(&name_key(path, kind, name))
             .map(Vec::as_slice)
             .unwrap_or_default();
-        if self.nodes.contains(reference) || by_name.len() == 1 {
-            return json!({"resolved":true,"legacy":true});
+        if self.nodes.contains(reference) {
+            return json!({"resolved":true,"legacy":true,"target":reference});
+        }
+        if let [id] = by_name {
+            return json!({"resolved":true,"legacy":true,"target":id});
         }
         if by_name.len() > 1 {
             return unresolved(
@@ -232,6 +235,35 @@ impl<'a> Index<'a> {
             "symbol node id not found in the graph",
             elsewhere,
         )
+    }
+}
+
+// A resolved fact need not have a coordinate. Only files can fan out to
+// multiple repository nodes. Legacy anchors must use the resolver's exact match.
+pub(crate) fn coordinate_resolver(
+    facts: &Value,
+) -> impl Fn(&Value) -> Result<Vec<String>, Value> + '_ {
+    let index = Index::new(facts);
+    move |link| {
+        let resolution = index.resolve(link);
+        if resolution["resolved"] != true {
+            return Err(resolution);
+        }
+        let reference = string(link, "ref");
+        Ok(match string(link, "kind") {
+            "claim" | "evidence" => Vec::new(),
+            "file" => index.files[reference]
+                .iter()
+                .copied()
+                .map(str::to_owned)
+                .collect(),
+            _ => vec![
+                resolution["target"]
+                    .as_str()
+                    .unwrap_or(reference)
+                    .to_owned(),
+            ],
+        })
     }
 }
 

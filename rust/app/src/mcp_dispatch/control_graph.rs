@@ -6,6 +6,9 @@ use serde_json::{Map, Value, json};
 
 use super::control_explain::{query_seal, stable_sql_facts};
 
+#[cfg(all(feature = "native-only", any(unix, windows)))]
+mod general;
+
 pub(crate) fn report(root: &Path) -> Option<Value> {
     let status = crate::mcp_read_only::unavailable_control_status(root)
         .or_else(|| crate::index_read::mcp_status(root));
@@ -25,50 +28,72 @@ pub(crate) fn report(root: &Path) -> Option<Value> {
                         if let Some(rows) = stable_sql_facts(root, &status) {
                             project(&rows, None)?
                         } else {
-                            project_general_repository(root)?
+                            project_specialized_repository(root, &status)?
                         }
                     }
                     #[cfg(unix)]
                     "DIRTY_KNOWN" => dirty_sql_graph(root, &status)
-                        .or_else(|| project_general_repository(root))?,
+                        .or_else(|| project_specialized_repository(root, &status))?,
                     #[cfg(not(unix))]
-                    "DIRTY_KNOWN" => project_general_repository(root)?,
+                    "DIRTY_KNOWN" => project_specialized_repository(root, &status)?,
                     _ => return None,
                 };
                 (freshness, graph)
             }
         }
-        None => authored(root).or_else(|| general_control_graph(root))?,
+        None => match authored(root) {
+            Some(authored) => authored,
+            None => return general_control_graph(root),
+        },
     };
-    let refused = payload.is_null();
-    Some(json!({
-        "schemaVersion":1, "kind":"coordinate_graph", "freshness":freshness,
-        "terminalStatus":if refused { "refused" } else { "success" },
-        "reasonCodes":if refused { vec!["INDEX_STALE"] } else { vec![] },
-        "payload":payload,
-    }))
+    Some(envelope(freshness, payload, "INDEX_STALE"))
 }
 
-fn project_general_repository(root: &Path) -> Option<Value> {
+fn envelope(freshness: Value, payload: Value, refusal: &str) -> Value {
+    let refused = payload.is_null();
+    json!({
+        "schemaVersion":1, "kind":"coordinate_graph", "freshness":freshness,
+        "terminalStatus":if refused { "refused" } else { "success" },
+        "reasonCodes":if refused { vec![refusal] } else { vec![] },
+        "payload":payload,
+    })
+}
+
+fn project_specialized_repository(root: &Path, status: &Value) -> Option<Value> {
     let snapshot = semctx_index_snapshot::read_checkpointed_index_health_snapshot(root).ok()?;
     let rows = semctx_index_snapshot::decode_repository_facts(snapshot).ok()?;
+    let seal = &status["freshnessSeal"];
+    if semctx_index_publication::repository_facts_hash(&rows).ok()? != seal["repositoryGraphHash"]
+        || crate::index_read::mcp_status(root).as_ref() != Some(status)
+    {
+        return None;
+    }
     project(&rows, None)
 }
 
-fn general_control_graph(root: &Path) -> Option<(Value, Value)> {
+fn general_control_graph(root: &Path) -> Option<Value> {
     #[cfg(all(feature = "native-only", any(unix, windows)))]
     {
-        let status = crate::index_repository::status::observe(root).ok()?;
+        let (status, inputs) = crate::index_repository::status::observe_graph(root).ok()?;
+        let attestation_hash = inputs
+            .as_ref()
+            .and_then(|input| input.attestation_set_hash.as_deref());
         let freshness = json!({
             "verdict": status["verdict"],
             "reasons": status["reasons"],
-            "seal": query_seal(&status["freshnessSeal"])?,
+            "seal": super::control_explain::query_seal_with_attestations(&status["freshnessSeal"], attestation_hash)?,
         });
         if status["canRunHighRiskControl"] != true {
-            return Some((freshness, Value::Null));
+            return Some(envelope(freshness, Value::Null, "INDEX_STALE"));
         }
-        let graph = project_general_repository(root)?;
-        Some((freshness, graph))
+        let inputs = inputs?;
+        // The general index seals declarations, not the evidence for refinement.
+        // Only authored() above has verified that evidence.
+        if !inputs.model["refinementRelations"].as_array()?.is_empty() {
+            return Some(envelope(freshness, Value::Null, "ATTESTATION_UNBOUND"));
+        }
+        let graph = general::project(&inputs.facts, &inputs.model)?;
+        Some(envelope(freshness, graph, "INDEX_STALE"))
     }
     #[cfg(not(all(feature = "native-only", any(unix, windows))))]
     {
@@ -128,6 +153,29 @@ pub(crate) fn project(rows: &Value, goal: Option<&Value>) -> Option<Value> {
 }
 
 fn project_goals(rows: &Value, goals: &[Value]) -> Option<Value> {
+    project_declarations(rows, goals, Vec::new())
+}
+
+fn edge(from: &str, to: &str, relation: &str, mut references: Vec<String>) -> (String, Value) {
+    references.dedup();
+    let key = format!(
+        "{from}\0{to}\0{relation}\0{relation}\0{}",
+        references.join("\u{1}")
+    );
+    (
+        key,
+        json!({
+            "from":from,"to":to,"relation":relation,"sourceRelation":relation,
+            "evidenceRefs":references,
+        }),
+    )
+}
+
+fn project_declarations(
+    rows: &Value,
+    declarations: &[Value],
+    mut edges: Vec<(String, Value)>,
+) -> Option<Value> {
     let mut nodes = rows["graph"]["nodes"]
         .as_array()?
         .iter()
@@ -137,31 +185,22 @@ fn project_goals(rows: &Value, goals: &[Value]) -> Option<Value> {
         .iter()
         .filter_map(|node| node["id"].as_str())
         .collect::<BTreeSet<_>>();
-    let mut edges = Vec::new();
-    for edge in rows["graph"]["edges"].as_array()? {
-        let from = format!("repo:{}", edge["from"].as_str()?);
-        let to = format!("repo:{}", edge["to"].as_str()?);
+    for source in rows["graph"]["edges"].as_array()? {
+        let from = format!("repo:{}", source["from"].as_str()?);
+        let to = format!("repo:{}", source["to"].as_str()?);
         if ids.contains(from.as_str()) && ids.contains(to.as_str()) {
-            let relation = edge["kind"].as_str()?;
-            let mut references = evidence_refs(edge)?;
-            references.dedup();
-            let key = format!(
-                "{from}\0{to}\0{relation}\0{relation}\0{}",
-                references.join("\u{1}")
-            );
-            edges.push((
-                key,
-                json!({
-                    "from":from,"to":to,"relation":relation,"sourceRelation":relation,
-                    "evidenceRefs":references,
-                }),
+            edges.push(edge(
+                &from,
+                &to,
+                source["kind"].as_str()?,
+                evidence_refs(source)?,
             ));
         }
     }
     edges.sort_by(|left, right| utf16(&left.0, &right.0));
     edges.dedup_by(|left, right| left.0 == right.0);
-    for goal in goals {
-        nodes.push(semantic_node(goal)?);
+    for declaration in declarations {
+        nodes.push(semantic_node(declaration)?);
     }
     nodes.sort_by(|left, right| {
         utf16(
@@ -171,7 +210,7 @@ fn project_goals(rows: &Value, goals: &[Value]) -> Option<Value> {
     });
     let coverage: Vec<_> = (0..=6).map(|level| {
         let mapped: Vec<_> = nodes.iter().filter(|node| node["appliesAtLevel"] == level).collect();
-        json!({"level":level, "categories":mapped.iter().map(|node| &node["category"]).collect::<Vec<_>>(),
+        json!({"level":level, "categories":mapped.iter().filter_map(|node| node["category"].as_str()).collect::<BTreeSet<_>>(),
             "coordinateIds":mapped.iter().map(|node| &node["id"]).collect::<Vec<_>>()})
     }).collect();
     Some(json!({
@@ -199,6 +238,24 @@ fn repository_node(node: &Value) -> Option<Value> {
 
 fn semantic_node(node: &Value) -> Option<Value> {
     let id = node["id"].as_str()?;
+    let kind = node["kind"].as_str()?;
+    let category = match (kind, node["appliesAtLevel"].as_u64()) {
+        (_, None) => None,
+        ("goal", Some(6)) => Some("strategy"),
+        ("goal" | "invariant" | "decision", _) => Some(kind),
+        (_, Some(level)) => Some(
+            *[
+                "syntax",
+                "code_entity",
+                "bounded_context",
+                "capability",
+                "policy",
+                "goal",
+                "strategy",
+            ]
+            .get(level as usize)?,
+        ),
+    };
     let epistemic = match (node["status"].as_str()?, node["provenance"].as_str()?) {
         ("tested", _) => "test_observed",
         ("statically_verified", _) => "statically_observed",
@@ -207,6 +264,25 @@ fn semantic_node(node: &Value) -> Option<Value> {
         (_, "derived") => "statically_observed",
         _ => "llm_inferred",
     };
+    let mut coordinate = json!({
+        "id":format!("semantic:{id}"), "plane":"semantic", "sourceId":id, "sourceKind":kind,
+        "appliesAtLevel":node["appliesAtLevel"],"category":category,
+        "label":node["statement"], "epistemicStatus":epistemic, "references":source_refs(node)?,
+    });
+    if let Some(metadata) = node.get("metadata") {
+        let mut entries: Vec<_> = metadata.as_object()?.iter().collect();
+        entries.sort_by(|left, right| utf16(left.0, right.0));
+        coordinate["metadata"] = Value::Object(
+            entries
+                .into_iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        );
+    }
+    Some(coordinate)
+}
+
+fn source_refs(node: &Value) -> Option<Vec<String>> {
     let mut references = node["sourceRefs"]
         .as_array()?
         .iter()
@@ -219,11 +295,7 @@ fn semantic_node(node: &Value) -> Option<Value> {
         })
         .collect::<Option<Vec<_>>>()?;
     references.sort_by(|left, right| utf16(left, right));
-    Some(json!({
-        "id":format!("semantic:{id}"), "plane":"semantic", "sourceId":id, "sourceKind":"goal",
-        "appliesAtLevel":node["appliesAtLevel"],"category":if node["appliesAtLevel"] == 6 { "strategy" } else { "goal" },
-        "label":node["statement"], "epistemicStatus":epistemic, "references":references,
-    }))
+    Some(references)
 }
 
 fn metadata_string(value: &Value) -> Option<String> {
