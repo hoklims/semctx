@@ -1043,7 +1043,13 @@ fn compute_verification<'a>(
         conflicts.len(),
         head,
     );
-    let mut unknowns = unknowns(files.is_empty(), &invariant_claims, &untested, &index);
+    let mut unknowns = match head {
+        Some(coverage) => untested
+            .iter()
+            .filter_map(|node| coverage.removed_invariants(node, &index))
+            .collect(),
+        None => unknowns(files.is_empty(), &invariant_claims, &untested, &index),
+    };
     let head = if matches!(source, Source::Provided { .. }) {
         findings.push(json!({
             "rule": "index_binding_stale", "tier": "strict", "severity": "block",
