@@ -123,7 +123,7 @@ pub(crate) fn check(root: &Path) -> Result<Value, Failure> {
     let baseline = lifecycle::capture_baseline(&root);
     let (stale_links, anchor_findings, unobservable_links) =
         links::inspect(&loaded, facts.as_ref());
-    let dangling = loaded.dangling_references();
+    let dangling = dangling_references(&loaded.nodes, &loaded.changes);
     let invalid_ids = loaded.invalid_ids();
     let lifecycle = lifecycle::inspect(&root, &loaded, inputs.active.as_deref(), &baseline)?;
     let lifecycle_errors = lifecycle
@@ -212,41 +212,44 @@ impl Model {
         sort_by_fields(&mut invalid, &["id"]);
         invalid
     }
+}
 
-    fn dangling_references(&self) -> Vec<Value> {
-        let ids: BTreeSet<_> = self
-            .nodes
-            .iter()
-            .chain(&self.changes)
-            .map(|item| string(item, "id"))
-            .collect();
-        let mut references = Vec::new();
-        let mut append = |item: &Value, field: &str, reference: &Value| {
-            if !ids.contains(reference.as_str().unwrap_or_default()) {
-                references.push(json!({"ownerId":item["id"],"field":field,"ref":reference}));
-            }
-        };
-        for node in &self.nodes {
-            for relation in values(node, "relations") {
-                append(node, string(relation, "kind"), &relation["to"]);
-            }
+pub(crate) use links::coordinate_resolver;
+
+pub(crate) fn dangling_references(nodes: &[Value], changes: &[Value]) -> Vec<Value> {
+    let ids: BTreeSet<_> = nodes
+        .iter()
+        .chain(changes)
+        .map(|item| string(item, "id"))
+        .collect();
+    let mut references = Vec::new();
+    let mut append = |item: &Value, field: &str, reference: &Value| {
+        if !ids.contains(reference.as_str().unwrap_or_default()) {
+            references.push(json!({"ownerId":item["id"],"field":field,"ref":reference}));
         }
-        for change in &self.changes {
-            for (key, field) in [
-                ("serves", "serves"),
-                ("preserves", "preserves"),
-                ("requiresEvidence", "requires_evidence"),
-                ("openUnknowns", "unknown"),
-            ] {
-                for reference in values(change, key) {
-                    append(change, field, reference);
-                }
-            }
+    };
+    for node in nodes {
+        for relation in values(node, "relations") {
+            append(node, string(relation, "kind"), &relation["to"]);
         }
-        sort_by_fields(&mut references, &["ownerId", "field", "ref"]);
-        references
     }
+    for change in changes {
+        for (key, field) in [
+            ("serves", "serves"),
+            ("preserves", "preserves"),
+            ("requiresEvidence", "requires_evidence"),
+            ("openUnknowns", "unknown"),
+        ] {
+            for reference in values(change, key) {
+                append(change, field, reference);
+            }
+        }
+    }
+    sort_by_fields(&mut references, &["ownerId", "field", "ref"]);
+    references
+}
 
+impl Model {
     fn load(sources: &[(String, String)]) -> Self {
         let mut collections: [BTreeMap<String, Value>; 2] = Default::default();
         let mut diagnostics = Vec::new();
