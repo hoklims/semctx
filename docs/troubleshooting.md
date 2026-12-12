@@ -37,6 +37,21 @@ Use the stable reason code and attached evidence location. `WARN` preserves an u
 proof; `BLOCK` means the configured gate refuses the change. Semctx selects risks and candidate checks
 statically. Run the relevant build or tests separately to prove runtime behavior.
 
+## An indexed repository reports a Git capture limit during verification
+
+Range verification reads the base revision to detect rules removed by the change.
+A small diff can therefore involve a large tree. The base capture is limited to
+64 MiB per Git stream and 16 MiB per file. On an oversized `globs-v1` tree,
+Semctx can retain only the names of large, unchanged data files and archives.
+It checks that discovery excludes them and that the input manifest does not
+require them. A missing exclusion, an inherited configuration input or a matching
+TypeScript reference stops verification. Qualified snapshots still require the
+full capture. Treat a capture error as an incomplete comparison.
+
+On Windows, prefer full commit IDs when calling the npm command through
+`cmd.exe`. The shell can consume the caret in `HEAD^`. Check that the report's
+base and head match the two intended revisions.
+
 ## GitHub Actions uses a different result from my machine
 
 Confirm the workflow pins `hoklims/semctx/packages/github-action@v0.4.0`, fetches full Git history,
