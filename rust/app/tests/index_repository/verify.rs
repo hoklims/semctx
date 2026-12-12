@@ -951,6 +951,68 @@ fn verify_diff_large_archive_refuses_unavailable_compiler_inputs() {
 }
 
 #[test]
+fn verify_diff_large_archive_refuses_json_module_reads_outside_selection() {
+    let (_temp, root, binary) = setup_git_ts_repo("export const amount = 1;\n");
+    configure_ts_globs(&root);
+    fs::write(
+        root.join("runtime.json"),
+        format!("{{\"amount\":1}}{}", " ".repeat(20 * 1024)),
+    )
+    .unwrap();
+    fs::File::create(root.join("archive.zip"))
+        .unwrap()
+        .set_len(16 * 1024 * 1024 + 1)
+        .unwrap();
+    git(&root, &["add", "-f", "archive.zip", "runtime.json"]);
+    for (source, dependency, config) in [
+        (
+            "import data from '../runtime.json'; export const amount = data.amount;\n",
+            "",
+            "{}",
+        ),
+        (
+            "import {data} from './dependency.js'; export const amount = data.amount;\n",
+            "export {default as data} from /* retained but outside selection */ '../runtime.json';\n",
+            "{}",
+        ),
+        (
+            "import data from '@runtime'; export const amount = data.amount;\n",
+            "",
+            r#"{"compilerOptions":{"paths":{"@runtime":["./runtime.json"]}}}"#,
+        ),
+    ] {
+        fs::write(root.join("src/service.ts"), source).unwrap();
+        fs::write(root.join("src/dependency.js"), dependency).unwrap();
+        fs::write(root.join("tsconfig.json"), config).unwrap();
+        git(
+            &root,
+            &[
+                "add",
+                "src/service.ts",
+                "src/dependency.js",
+                "tsconfig.json",
+            ],
+        );
+        git(&root, &["commit", "-qm", "import the excluded JSON module"]);
+        let base = git_head(&root);
+        fs::write(root.join("src/service.ts"), "export const amount = 4;\n").unwrap();
+        git(&root, &["commit", "-qam", "edit service"]);
+        super::success(index(&binary, &root));
+        let output = verify_cli(
+            &binary,
+            &root,
+            &["--base", &base, "--head", "HEAD", "--json"],
+        );
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{source}: {output:?}");
+        assert!(
+            error.contains("GIT_ERROR") && error.contains("runtime.json"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn verify_diff_large_archive_preserves_a_removed_invariant() {
     let body = "export function amount(n: number) { return Math.max(n, 0); }\n";
     let (_temp, root, binary) = setup_git_ts_repo(&format!(

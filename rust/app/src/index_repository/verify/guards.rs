@@ -9,6 +9,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Component, Path};
+use std::sync::LazyLock;
 
 const TREE_CAPTURE_LIMIT: usize = 64 * 1024 * 1024;
 const BLOB_SIZE_LIMIT: usize = 16 * 1024 * 1024;
@@ -221,29 +222,30 @@ fn materialize_commit_tree(
     if !objects.status.success() {
         return Err(coded("GIT_ERROR", "failed to read base commit blobs"));
     }
-    if !names_only.is_empty() {
-        check_indirect_references(&names_only, &objects.stdout)?;
-    }
-    write_batch_blobs(&canonical_dest, &entries, &objects.stdout)?;
+    let omitted_names = names_only
+        .iter()
+        .filter_map(|path| path.rsplit('/').next())
+        .map(str::to_lowercase)
+        .collect();
+    write_batch_blobs(&canonical_dest, &entries, &objects.stdout, &omitted_names)?;
     Ok(names_only)
 }
 
-// TS preProcessFile follows literal triple-slash paths even from dependencies
-// outside the discovery ledger. Scan every retained blob, including unselected
+// The compiler follows references and JSON modules even from dependencies
+// outside the discovery ledger. Scan all retained blobs, including unselected
 // dependencies. A basename match is deliberately conservative across directories.
-fn check_indirect_references(paths: &BTreeSet<String>, bytes: &[u8]) -> Result<(), Failure> {
-    let directive = regex::bytes::Regex::new(
-        r#"(?i)///\s*<reference\s+[^>\r\n]*?\bpath\s*=\s*(?:"([^"\r\n]+)"|'([^'\r\n]+)')"#,
-    )
-    .expect("static reference pattern");
-    let names: HashSet<_> = paths
-        .iter()
-        .filter_map(|p| p.rsplit('/').next())
-        .map(str::to_lowercase)
-        .collect();
-    for fields in directive.captures_iter(bytes) {
-        let (_, [target]) = fields.extract();
-        let target = std::str::from_utf8(target).map_err(|error| coded("GIT_ERROR", error))?;
+fn check_indirect_references(
+    names: &HashSet<String>,
+    path: &str,
+    bytes: &[u8],
+) -> Result<(), Failure> {
+    static DIRECTIVE: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
+        regex::bytes::Regex::new(
+            r#"(?i)///\s*<reference\s+[^>\r\n]*?\bpath\s*=\s*(?:"([^"\r\n]+)"|'([^'\r\n]+)')"#,
+        )
+        .expect("static reference pattern")
+    });
+    let check = |target: &str| {
         if target
             .rsplit(['/', '\\'])
             .next()
@@ -254,6 +256,72 @@ fn check_indirect_references(paths: &BTreeSet<String>, bytes: &[u8]) -> Result<(
                 format!("base reference requires omitted asset: {target}"),
             ));
         }
+        Ok(())
+    };
+    for fields in DIRECTIVE.captures_iter(bytes) {
+        let (_, [target]) = fields.extract();
+        let target = std::str::from_utf8(target).map_err(|error| coded("GIT_ERROR", error))?;
+        check(target)?;
+    }
+
+    // Include re-exports, side-effect imports, dynamic imports and require().
+    // Match comments between tokens, and decode escapes before comparing names.
+    const QUOTED: &str =
+        r#"(?:"((?:[^"\\\r\n]|\\.)*)"|'((?:[^'\\\r\n]|\\.)*)'|\x60((?:[^\x60\\]|\\.)*)\x60)"#;
+    static MODULES: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
+        let gap = r"(?:\s|\uFEFF|//[^\r\n\u2028\u2029]*|/\*.*?\*/)*";
+        regex::bytes::Regex::new(&format!(
+            r"(?s)\b(?:from|import|(?:import|require){gap}\(){gap}{QUOTED}"
+        ))
+        .expect("static module specifier pattern")
+    });
+    static SETTINGS: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
+        regex::bytes::Regex::new(QUOTED).expect("static configuration string pattern")
+    });
+    static ESCAPES: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?s)\\(?:u\{([a-fA-F0-9]+)\}|u([a-fA-F0-9]{4})|x([a-fA-F0-9]{2})|\r\n|.)",
+        )
+        .expect("static module escape pattern")
+    });
+    // The import itself can be an alias. Include package targets and paths
+    // inherited from JSON configuration with an arbitrary filename.
+    let filename = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    let settings = filename == "package.json"
+        || filename.starts_with("tsconfig")
+        || filename.starts_with("jsconfig")
+        || ((filename.ends_with(".json") || filename.ends_with(".jsonc"))
+            && bytes
+                .windows(b"compilerOptions".len())
+                .any(|s| s == b"compilerOptions"));
+    let literals = if settings { &SETTINGS } else { &MODULES };
+    for fields in literals.captures_iter(bytes) {
+        let (_, [raw]) = fields.extract();
+        let literal = std::str::from_utf8(raw).map_err(|error| coded("GIT_ERROR", error))?;
+        let decoded = ESCAPES.replace_all(literal, |m: &regex::Captures<'_>| {
+            if let Some(hex) = m.iter().skip(1).flatten().next() {
+                u32::from_str_radix(hex.as_str(), 16)
+                    .ok()
+                    .and_then(char::from_u32)
+                    .unwrap_or(char::REPLACEMENT_CHARACTER)
+                    .to_string()
+            } else {
+                m[0][1..]
+                    .trim_matches(['\n', '\r', '\u{2028}', '\u{2029}'])
+                    .to_owned()
+            }
+        });
+        if settings
+            && decoded.contains('*')
+            && decoded.ends_with(".json")
+            && names.iter().any(|name| name.ends_with(".json"))
+        {
+            return Err(coded(
+                "GIT_ERROR",
+                format!("base JSON mapping could require omitted input: {decoded}"),
+            ));
+        }
+        check(&decoded)?;
     }
     Ok(())
 }
@@ -330,6 +398,7 @@ fn write_batch_blobs(
     canonical_dest: &Path,
     entries: &[(String, String, usize)],
     stream: &[u8],
+    omitted_names: &HashSet<String>,
 ) -> Result<(), Failure> {
     let mut cursor = stream;
     for (oid, path, expected) in entries {
@@ -361,6 +430,9 @@ fn write_batch_blobs(
         }
         let content = &cursor[..size];
         cursor = &cursor[size + 1..];
+        if !omitted_names.is_empty() {
+            check_indirect_references(omitted_names, path, content)?;
+        }
         write_base_file(canonical_dest, path, content)?;
     }
     if !cursor.is_empty() {
@@ -524,6 +596,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn omitted_json_must_not_feed_the_module_resolver() {
+        let names = HashSet::from(["runtime.json".to_owned()]);
+        for source in [
+            "import data from '../assets/runtime.json';",
+            "export { default as data } from /* unselected dependency */ './runtime.json';",
+            "const viaRequire = require( /* cjs */ './Runtime.json');",
+            "const viaImport = import(\n \x60./runtime.json\x60);",
+            r#"import "./runti\u006de.json";"#,
+            "type T = import('./runtime.json');",
+        ] {
+            assert!(
+                check_indirect_references(&names, "src/index.ts", source.as_bytes()).is_err(),
+                "{source}"
+            );
+        }
+        check_indirect_references(&names, "src/index.ts", b"import data from './other.json';")
+            .unwrap();
+        for (path, source) in [
+            ("package.json", r#"{"exports":"./runtime.json"}"#),
+            (
+                "config/base.json",
+                r#"{"compilerOptions":{"paths":{"@data":["./runtime.json"]}}}"#,
+            ),
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"paths":{"@data/*":["./*.json"]}}}"#,
+            ),
+        ] {
+            assert!(
+                check_indirect_references(&names, path, source.as_bytes()).is_err(),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
     fn asset_omission_requires_an_exclusion_and_no_consumed_input() {
         let paths = BTreeSet::from(["large.json".to_owned()]);
         let excluded = json!({"discovery":{"candidates":[{
@@ -550,11 +658,14 @@ mod tests {
         ] {
             assert!(!is_data_asset(name));
         }
+        let names = HashSet::from(["large.json".to_owned()]);
         assert!(
-            check_indirect_references(&paths, b"/// <reference path='../large.json' />").is_err()
+            check_indirect_references(&names, "file.ts", b"/// <reference path='../large.json' />")
+                .is_err()
         );
         assert!(
-            check_indirect_references(&paths, b"/// <reference path='./types.d.ts' />").is_ok()
+            check_indirect_references(&names, "file.ts", b"/// <reference path='./types.d.ts' />")
+                .is_ok()
         );
     }
 
@@ -573,10 +684,10 @@ mod tests {
             b"abc blob 2\nXX\n",
             b"abc blob 1\nX!",
         ] {
-            assert!(write_batch_blobs(&dest, &planned, bytes).is_err());
+            assert!(write_batch_blobs(&dest, &planned, bytes, &HashSet::new()).is_err());
             assert!(!dest.join("name").exists());
         }
-        write_batch_blobs(&dest, &planned, b"abc blob 1\nX\n").unwrap();
+        write_batch_blobs(&dest, &planned, b"abc blob 1\nX\n", &HashSet::new()).unwrap();
         assert_eq!(fs::read(dest.join("name")).unwrap(), b"X");
     }
 
