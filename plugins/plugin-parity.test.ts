@@ -555,7 +555,7 @@ describe("Codex and Claude Code plugin parity", () => {
     expect(serverSource).toContain("version: packageJson.version");
   });
 
-  test("publishes one verified artifact monotonically across npm, stable, and GitHub Release", () => {
+  test("stages native downloads before npm and promotes the verified prerelease after stable", () => {
     const workflow = read(".github/workflows/release.yml");
     expect(workflow).toContain("environment: npm");
     expect(workflow).toContain("fetch-depth: 0");
@@ -593,7 +593,10 @@ describe("Codex and Claude Code plugin parity", () => {
     expect(publish).toBeGreaterThanOrEqual(0);
     expect(confirm).toBeGreaterThan(publish);
     expect(stable).toBeGreaterThan(confirm);
-    expect(release).toBeGreaterThan(stable);
+    const promote = workflow.indexOf("--prerelease=false --latest");
+    expect(release).toBeGreaterThanOrEqual(0);
+    expect(publish).toBeGreaterThan(release);
+    expect(promote).toBeGreaterThan(stable);
   });
 
   test("proves immutable two-host delivery before exposing the commit through stable", () => {

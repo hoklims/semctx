@@ -68,6 +68,7 @@ describe("action.yml runs native semctx and never runs Bun inside the analysed c
 
     const verify = steps().find((step) => step.id === "verify");
     expect(verify?.["working-directory"]).toBe(TRUSTED_CWD);
+    expect(verify?.env?.SEMCTX_CLI_BIN).toBe("");
     expect(verify?.env?.SEMCTX_TARGET).toBe("${{ steps.target.outputs.root }}");
     expect(verify?.run).not.toMatch(/(^|\s)bun\s/);
     const cliLines = (verify?.run ?? "").split("\n").filter((line) => /^\s*"\$semctx_bin"\s/.test(line));

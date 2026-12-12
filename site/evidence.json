@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "kind": "semctx-public-evidence-v1",
-  "phase": "release",
+  "phase": "candidate",
   "generatedAt": "2026-10-13T17:21:38.819Z",
   "evidenceState": "OBSERVED",
   "releaseCommit": {

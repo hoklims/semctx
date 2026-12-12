@@ -66,7 +66,7 @@ test("ordinary Action default report is created and reaches the real adapter", (
       },
     });
     console.info(JSON.stringify({ exitCode: step.exitCode, stderr: new TextDecoder().decode(step.stderr) }));
-    expect(step.exitCode).toBe(0);
+    expect(step.exitCode, step.stderr.toString()).toBe(0);
     const content = JSON.parse(readFileSync(report, "utf8")) as { analysisAdmission?: unknown; verdict: string };
     expect(content.analysisAdmission).toBeUndefined();
     const outputs = join(root, "outputs"); const summary = join(root, "summary");
@@ -92,7 +92,7 @@ test("trusted Action qualification requirement rejects a repository-owned config
     const script=parsed.runs.steps.find(step=>step.id==="verify")!.run!;
     const bash=process.platform==="win32"&&existsSync("C:/Program Files/Git/bin/bash.exe")?"C:/Program Files/Git/bin/bash.exe":"bash";
     const step=Bun.spawnSync([bash,"--noprofile","--norc","-c",script],{cwd:REPO_ROOT,stdout:"pipe",stderr:"pipe",env:{...nodeOnlyEnv(),SEMCTX_CLI_BIN:nativeCli,SEMCTX_TARGET:root.replaceAll("\\","/"),SEMCTX_CONFIG:"ci-policy.json",SEMCTX_REPORT:".semctx/reports/verify.json",SEMCTX_BASE:"HEAD^",SEMCTX_HEAD:"HEAD",GITHUB_ACTION_PATH:join(import.meta.dir,"..").replaceAll("\\","/")}});
-    expect(step.exitCode).toBe(0);
+    expect(step.exitCode, step.stderr.toString()).toBe(0);
     const report=join(root,".semctx/reports/verify.json");const value=JSON.parse(readFileSync(report,"utf8")) as {analysisAdmission?:unknown;verdict:string};
     expect(value.analysisAdmission).toBeUndefined();
     const adapter=Bun.spawnSync(["node",join(import.meta.dir,"../src/adapter.mjs"),report],{stdout:"pipe",stderr:"pipe",env:{...process.env,INPUT_FAIL_ON:"none",INPUT_REQUIRE_QUALIFIED:"true"}});

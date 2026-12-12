@@ -95,17 +95,33 @@ accepted bounded migration plan. Issue
   can be accepted.
 - `zizmor` statically audits repository workflows as part of quality validation.
 
-The npm release uses three GitHub-hosted jobs with disjoint permissions. A read-only job verifies
-the tag and repository, builds one tarball with the release commit as `gitHead`, records its
-SHA-256, and transfers both through a short-lived workflow artifact. An `id-token: write` job with
-no checkout or repository scripts verifies and publishes that exact tarball through npm trusted
-publishing. Only the final promotion job receives `contents: write`; it advances `stable`
-fast-forward through the GitHub API and creates the GitHub Release after npm exposes the expected
-`gitHead`.
+### Native release amendment (2026-12-12, accepted for v0.5.0)
 
-npm provenance covers the distributed tarball. Public GitHub artifact attestations are deferred
-while npm is the only distributed artifact; they become relevant if separately downloadable
-binaries or archives are published with a documented verification path.
+The npm launcher and both plugins need the native archive on first use. Waiting for
+successful plugin installation before making the archive public creates a dependency
+cycle. The delivery sequence in `.github/workflows/release.yml` takes precedence over
+the historical ordering in ADR 0014 for this release.
+
+Read-only verification and platform builds produce four archives, `checksums.sha256`,
+`release-manifest.json` and a universal npm tarball with the release commit as `gitHead`.
+A dedicated job with `contents: write` stages the six downloads as a public prerelease
+on the existing annotated tag. It has no npm authority. All six public files must match
+the locally verified artifacts byte for byte before npm publication. A retry never
+replaces an existing asset. A missing file, failed download or mismatch stops publication.
+The four supported runners must install the packed launcher and exercise the release
+before publishing it. A tagged Action must refuse a failed download or integrity check.
+
+Only the isolated publisher receives `id-token: write`. It verifies and publishes the
+transferred npm tarball without a checkout or repository scripts. After registry identity
+and fresh Codex and Claude Code delivery both pass, the final promotion job can
+fast-forward `stable` and promote that prerelease. It alone may modify `stable`.
+A failed candidate leaves the previous plugin channel available. Keep the prior version
+pinned for rollback and preserve all previous release assets. A published version with
+different bytes requires a new version. See [publishing](../publishing.md).
+
+Test the job dependencies, disjoint permissions, retry identity, corrupt and missing
+downloads, generated Action pin and real launcher startup. Keep host installation and
+activation in an existing session as separate observations.
 
 ## Rejected alternatives
 

@@ -3,6 +3,13 @@
 - Status: accepted
 - Date: 2026-07-04
 
+## Native release amendment (2026-12-12)
+
+Under the [native release amendment](0013-contributor-autonomy-and-required-ci.md),
+a version tag requires the matching verified platform archive. A failed download,
+unsupported platform or verification error stops the Action. Source references retain
+the isolated build described below. The adapter and exit policy remain unchanged.
+
 ## Context
 
 We want a plug-and-play GitHub Action so a consumer repo can gate PRs with `semctx verify diff`

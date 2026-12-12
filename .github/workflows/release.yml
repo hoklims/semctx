@@ -61,7 +61,7 @@ jobs:
     needs: verify
     strategy:
       fail-fast: false
-      matrix:
+      matrix: &native-platforms
         include:
           - os: ubuntu-latest
             target: linux-x64
@@ -112,11 +112,13 @@ jobs:
           rm -f "$stage/bin/semctx-mcp" "$stage/bin/semctx-mcp.exe"
           asset="semctx-v$version-$SEMCTX_TARGET.$SEMCTX_EXT"
           if [[ "$SEMCTX_EXT" == "zip" ]]; then
-            (cd "$stage" && tar -a -cf "$out/$asset" bin)
+            # Git Bash can resolve GNU tar, which cannot create a ZIP archive.
+            (cd "$stage" && "$SYSTEMROOT/System32/tar.exe" -a -cf "$out/$asset" bin)
+            test "$(head -c 2 "$out/$asset")" = PK
           else
             tar -czf "$out/$asset" -C "$stage" bin
           fi
-          (cd "$out" && sha256sum "$asset" > "$asset.sha256")
+          (cd "$out" && sha256sum --text "$asset" > "$asset.sha256")
       - name: Upload platform native bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -174,9 +176,12 @@ jobs:
               const [, sha256, asset] = m;
               const tm = /^semctx-v[^-]+-([a-z0-9]+-[a-z0-9]+)\.(?:tar\.gz|zip)$/.exec(asset);
               if (!tm) throw new Error("unexpected asset name: " + asset);
+              const ext = tm[1] === "win32-x64" ? "zip" : "tar.gz";
+              if (targets[tm[1]] || asset !== "semctx-v" + version + "-" + tm[1] + "." + ext) throw new Error("duplicate or mismatched asset: " + asset);
               const baseUrl = `https://github.com/${repo}/releases/download/v${version}`;
               targets[tm[1]] = { asset, sha256: sha256.toLowerCase(), url: `${baseUrl}/${asset}`, checksumsUrl: `${baseUrl}/checksums.sha256` };
             }
+            if (lines.length !== 4) throw new Error("expected exactly four checksums");
             for (const required of ["linux-x64", "linux-arm64", "darwin-arm64", "win32-x64"]) {
               if (!targets[required]) throw new Error("missing platform target: " + required);
             }
@@ -204,6 +209,19 @@ jobs:
           (
             cd "$package_dir"
             sha256sum "$tarball" > "$tarball.sha256"
+            # Bind the offline smoke installation to these bytes on all four runners.
+            mkdir consumer
+            node -e '
+              const fs = require("node:fs");
+              const [file, version] = process.argv.slice(1);
+              const resolved = "file:../" + file;
+              const integrity = "sha512-" + require("node:crypto").createHash("sha512").update(fs.readFileSync(file)).digest("base64");
+              const project = { private: true, dependencies: { semctx: resolved } };
+              const pkg = { version, resolved, integrity, bin: { semctx: "dist/index.js" } };
+              fs.writeFileSync("consumer/package.json", JSON.stringify(project));
+              fs.writeFileSync("consumer/package-lock.json", JSON.stringify({
+                lockfileVersion: 3, packages: { "": project, "node_modules/semctx": pkg }
+              }));' "$tarball" "$version"
           )
       - id: upload
         name: Upload the verified npm package
@@ -223,12 +241,162 @@ jobs:
           retention-days: 1
           compression-level: 0
 
+  stage-assets:
+    name: stage and verify public native downloads
+    needs: pack-npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: ${{ runner.temp }}/release-assets
+      - name: Check the release assets before staging
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/release-assets"
+          sha256sum --strict --check checksums.sha256
+          test -s release-manifest.json
+      - name: Stage native downloads as a prerelease before npm
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          notes_file="docs/releases/v$version.md"
+          test -s "$notes_file"
+          # The brief's title line is the marker that separates a reviewed body from generated-only
+          # notes; it must survive the read-back below.
+          brief_title="$(head -n 1 "$notes_file")"
+          test -n "$brief_title"
+          release_api="repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME"
+          release_error="$RUNNER_TEMP/github-release.err"
+          if gh api "$release_api" --silent 2>"$release_error"; then
+            # A rerun, or a release created ahead of the workflow: never recreate it, but verify it
+            # below and repair a generated-only body with the reviewed brief.
+            existing=1
+          else
+            status=$?
+            if ! grep -q 'HTTP 404' "$release_error"; then
+              cat "$release_error" >&2
+              exit "$status"
+            fi
+            existing=0
+            assets="$RUNNER_TEMP/release-assets"
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --verify-tag --notes-file "$notes_file" --prerelease --latest=false \
+              "$assets"/semctx-"$GITHUB_REF_NAME"-{linux-x64,linux-arm64,darwin-arm64}.tar.gz \
+              "$assets/semctx-$GITHUB_REF_NAME-win32-x64.zip" \
+              "$assets/checksums.sha256" "$assets/release-manifest.json"
+          fi
+          # Read the release back: the exact tag, published rather than draft, and a body carrying
+          # the reviewed brief. A draft cannot be repaired here: it would publish silently.
+          test "$(gh api "$release_api" --jq .tag_name)" = "$GITHUB_REF_NAME"
+          test "$(gh api "$release_api" --jq .draft)" = "false"
+          test "$(gh api "$release_api" --jq .prerelease)" = "true"
+          body="$(gh api "$release_api" --jq '.body // ""')"
+          if [[ "$existing" == 1 && "$body" != *"$brief_title"* ]]; then
+            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file "$notes_file"
+            body="$(gh api "$release_api" --jq '.body // ""')"
+          fi
+          [[ "$body" == *"$brief_title"* ]]
+      - name: Compare all six public downloads with the verified candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/release-assets"
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
+          for file in semctx-"$GITHUB_REF_NAME"-{linux-x64,linux-arm64,darwin-arm64}.tar.gz \
+              "semctx-$GITHUB_REF_NAME-win32-x64.zip" checksums.sha256 release-manifest.json; do
+            test -s "$file"
+            curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
+              "$base/$file" --output "$RUNNER_TEMP/downloaded-asset"
+            cmp "$file" "$RUNNER_TEMP/downloaded-asset"
+          done
+
+  smoke-native:
+    name: test native installation (${{ matrix.target }})
+    needs: stage-assets
+    strategy:
+      fail-fast: false
+      matrix: *native-platforms
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/npm-package
+      - name: Install the exact npm tarball and verify a change with a cold cache
+        shell: bash
+        env:
+          SEMCTX_CACHE_DIR: ${{ runner.temp }}/consumer-cache
+          SEMCTX_TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          test "$(node -p 'process.platform + "-" + process.arch')" = "$SEMCTX_TARGET"
+          test ! -e "$SEMCTX_CACHE_DIR"
+          package_dir="$RUNNER_TEMP/npm-package"
+          (cd "$package_dir" && sha256sum --check "semctx-$version.tgz.sha256")
+          (cd "$package_dir/consumer" && npm ci --offline --ignore-scripts --no-audit --no-fund)
+          cli="$package_dir/consumer/node_modules/.bin/semctx"
+          mkdir -p consumer-fixture/src
+          cd consumer-fixture
+          git init -q
+          git config user.name "Semctx Release"
+          git config user.email "semctx@example.test"
+          test "$("$cli" --version)" = "$version"
+          "$cli" init
+          for n in 1 2; do
+            echo "export function value() { return $n; }" > src/value.ts
+            git add .
+            git commit -qm "fixture $n"
+          done
+          "$cli" index
+          "$cli" verify diff --base HEAD^ --head HEAD --format json --fail-on none > "$RUNNER_TEMP/report.json"
+          node -e 'if (!["PASS","WARN","BLOCK"].includes(require(process.argv[1]).verdict)) process.exit(1)' "$RUNNER_TEMP/report.json"
+      - name: Run the release Action against the same change
+        uses: $/packages/github-action
+        id: action-smoke
+        with:
+          working-directory: consumer-fixture
+          base: HEAD^
+          head: HEAD
+          fail-on: none
+      - name: Check the Action verdict against the installed CLI
+        env:
+          ACTION_VERDICT: ${{ steps.action-smoke.outputs.verdict }}
+        shell: bash
+        run: |
+          node -e 'if (require(process.argv[1]).verdict !== process.env.ACTION_VERDICT) process.exit(1)' "$RUNNER_TEMP/report.json"
+
   publish:
     name: publish npm package
-    needs: pack-npm
+    needs: smoke-native
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: npm
+    outputs:
+      integrity: ${{ steps.package.outputs.integrity }}
     permissions:
       id-token: write
     steps:
@@ -243,6 +411,7 @@ jobs:
           name: npm-package
           path: ${{ runner.temp }}/npm-package
       - name: Publish semctx to npm or prove the existing version is this commit
+        id: package
         working-directory: ${{ runner.temp }}/npm-package
         shell: bash
         run: |
@@ -262,6 +431,13 @@ jobs:
           if (manifest.name !== "semctx") throw new Error("unexpected package name");
           if (manifest.version !== process.env.EXPECTED_VERSION) throw new Error("unexpected package version");
           if (manifest.gitHead !== process.env.GITHUB_SHA) throw new Error("unexpected package gitHead");'
+
+          integrity="$(node -e '
+            const bytes = require("node:fs").readFileSync(process.argv[1]);
+            console.log("sha512-" + require("node:crypto").createHash("sha512").update(bytes).digest("base64"));
+          ' "$tarball")"
+          test -n "$integrity"
+          echo "integrity=$integrity" >> "$GITHUB_OUTPUT"
 
           npm_view_field() {
             local field="$1"
@@ -299,6 +475,11 @@ jobs:
               echo "::error::semctx@$version exists without the expected gitHead $GITHUB_SHA"
               exit 1
             fi
+            published_integrity="$(npm_view_field dist.integrity)"
+            if [[ "$published_integrity" != "$integrity" ]]; then
+              echo "::error::NPM_INTEGRITY_MISMATCH: semctx@$version contains different bytes"
+              exit 1
+            fi
           else
             npm publish "$tarball" --access public --ignore-scripts
           fi
@@ -318,6 +499,8 @@ jobs:
           package-manager-cache: false
       - run: npm install --global npm@12.0.1 # zizmor: ignore[adhoc-packages] exact read-only registry client pin
       - name: Wait for the accepted npm package to become public
+        env:
+          EXPECTED_INTEGRITY: ${{ needs.publish.outputs.integrity }}
         shell: bash
         run: |
           version="${GITHUB_REF_NAME#v}"
@@ -328,6 +511,11 @@ jobs:
               confirmed_sha="$(printf '%s' "$confirmed_sha" | tr -d '\r\n')"
               if [[ "$confirmed_sha" != "$GITHUB_SHA" ]]; then
                 echo "::error::NPM_IDENTITY_MISMATCH: semctx@$version does not identify $GITHUB_SHA"
+                exit 1
+              fi
+              confirmed_integrity="$(npm view "semctx@$version" dist.integrity --fetch-retries=0 --fetch-timeout=10000)"
+              if [[ -z "$EXPECTED_INTEGRITY" || "$confirmed_integrity" != "$EXPECTED_INTEGRITY" ]]; then
+                echo "::error::NPM_INTEGRITY_MISMATCH: semctx@$version contains different bytes"
                 exit 1
               fi
               echo "NPM_AVAILABLE: semctx@$version identifies $GITHUB_SHA"
@@ -363,6 +551,24 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 1
           persist-credentials: false
+      - name: Recheck the staged release before advancing stable
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          release_api="repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME"
+          test "$(gh api "$release_api" --jq .tag_name)" = "$GITHUB_REF_NAME"
+          test "$(gh api "$release_api" --jq .draft)" = false
+          case "$(gh api "$release_api" --jq .prerelease)" in
+            true) ;;
+            false)
+              # A completed promotion can be retried only on the same release.
+              test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$GITHUB_REF_NAME"
+              test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/stable" --jq .object.sha)" = "$GITHUB_SHA"
+              ;;
+            *) exit 1 ;;
+          esac
       - name: Advance the stable plugin channel after npm and two-host delivery are proven
         env:
           GH_TOKEN: ${{ github.token }}
@@ -387,61 +593,21 @@ jobs:
             gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/stable" \
               -f sha="$GITHUB_SHA" -F force=false
           fi
-      - name: Create the GitHub Release after candidate delivery is proven
+      - name: Promote the verified prerelease without replacing its downloads
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          notes_file="docs/releases/v$version.md"
-          test -s "$notes_file"
-          # The brief's title line is the marker that separates a reviewed body from generated-only
-          # notes; it must survive the read-back below.
-          brief_title="$(head -n 1 "$notes_file")"
-          test -n "$brief_title"
-          release_api="repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME"
-          release_error="$RUNNER_TEMP/github-release.err"
-          if gh api "$release_api" --silent 2>"$release_error"; then
-            # A rerun, or a release created ahead of the workflow: never recreate it, but verify it
-            # below and repair a generated-only body with the reviewed brief.
-            existing=1
-          else
-            status=$?
-            if ! grep -q 'HTTP 404' "$release_error"; then
-              cat "$release_error" >&2
-              exit "$status"
-            fi
-            existing=0
-            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-              --verify-tag --notes-file "$notes_file"
-          fi
-          # Read the release back: the exact tag, published rather than draft, and a body carrying
-          # the reviewed brief. A draft cannot be repaired here: it would publish silently.
-          test "$(gh api "$release_api" --jq .tag_name)" = "$GITHUB_REF_NAME"
-          test "$(gh api "$release_api" --jq .draft)" = "false"
-          body="$(gh api "$release_api" --jq '.body // ""')"
-          if [[ "$existing" == 1 && "$body" != *"$brief_title"* ]]; then
-            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file "$notes_file"
-            body="$(gh api "$release_api" --jq '.body // ""')"
-          fi
-          [[ "$body" == *"$brief_title"* ]]
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-assets
-          path: ${{ runner.temp }}/release-assets
-      - name: Attach verified multi-platform binaries to the GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
         run: |
           set -euo pipefail
-          assets_dir="$RUNNER_TEMP/release-assets"
-          (cd "$assets_dir" && sha256sum --check checksums.sha256)
-          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber \
-            "$assets_dir"/semctx-*.tar.gz \
-            "$assets_dir"/semctx-*.zip \
-            "$assets_dir/checksums.sha256" \
-            "$assets_dir/release-manifest.json"
+          release_api="repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME"
+          test "$(gh api "$release_api" --jq .tag_name)" = "$GITHUB_REF_NAME"
+          test "$(gh api "$release_api" --jq .draft)" = false
+          prerelease="$(gh api "$release_api" --jq .prerelease)"
+          if [[ "$prerelease" == true ]]; then
+            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest
+          fi
+          test "$(gh api "$release_api" --jq .prerelease)" = false
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$GITHUB_REF_NAME"
 
   deliver:
     name: prove immutable candidate marketplace delivery
@@ -511,21 +677,8 @@ jobs:
           command -v codex
           command -v claude
       - run: bun install --frozen-lockfile
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: native-bundle-linux-x64
-          path: ${{ runner.temp }}/delivery-native-bundle
-      - name: Extract verified candidate native runtime for marketplace delivery proof
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/delivery-native"
-          (cd "$RUNNER_TEMP/delivery-native-bundle" && sha256sum --check *.sha256)
-          tar -xzf "$RUNNER_TEMP/delivery-native-bundle"/semctx-*-linux-x64.tar.gz -C "$RUNNER_TEMP/delivery-native"
-          test -x "$RUNNER_TEMP/delivery-native/bin/semctx"
       - name: Prove both hosts can install the immutable release candidate
         env:
-          SEMCTX_NATIVE_BIN_DIR: ${{ runner.temp }}/delivery-native/bin
           SEMCTX_DELIVERY_RELEASE_REF: ${{ github.ref_name }}
           SEMCTX_DELIVERY_SANDBOX: ${{ runner.temp }}/delivery-sandbox
           SEMCTX_RELEASE_CHECKOUT: ${{ github.workspace }}

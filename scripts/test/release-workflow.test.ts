@@ -14,6 +14,7 @@ const workflowPath = join(root, ".github", "workflows", "release.yml");
 const workflow = Bun.YAML.parse(readFileSync(workflowPath, "utf8")) as {
   jobs: Record<string, {
     needs?: string;
+    strategy?: { matrix: { include: Array<{ target: string }> } };
     permissions?: Record<string, string>;
     "timeout-minutes"?: number;
     steps: Array<{ name?: string; run?: string; uses?: string; with?: Record<string, unknown> }>;
@@ -44,8 +45,8 @@ const stableScript = releaseScript(
   "Advance the stable plugin channel after npm and two-host delivery are proven",
 );
 const githubReleaseScript = releaseScript(
-  "promote",
-  "Create the GitHub Release after candidate delivery is proven",
+  "stage-assets",
+  "Stage native downloads as a prerelease before npm",
 );
 
 function runRegistry(mode: string): ShellResult {
@@ -55,7 +56,12 @@ SECONDS=0
 sleep() { SECONDS=$((SECONDS + $1)); printf 'SLEEP %s\\n' "$1" >> "$TEST_LOG"; }
 npm() {
   printf '%s\\n' "$*" >> "$TEST_LOG"
-  if [[ "$1" != "view" || "$2" != "semctx@1.2.3" || "$3" != "gitHead" ]]; then return 99; fi
+  if [[ "$1" != "view" || "$2" != "semctx@1.2.3" ]]; then return 99; fi
+  if [[ "$3" == "dist.integrity" ]]; then
+    if [[ "$NPM_SCENARIO" == drift ]]; then echo sha512-different; else echo sha512-archive; fi
+    return 0
+  fi
+  if [[ "$3" != "gitHead" ]]; then return 99; fi
   case "$NPM_SCENARIO" in
     delayed) if [[ "$SECONDS" -lt 450 ]]; then printf 'E404 pending\\n' >&2; return 1; fi ;;
     timeout) printf 'E404 pending\\n' >&2; return 1 ;;
@@ -65,8 +71,100 @@ npm() {
   esac
   printf '%s\\n' "$GITHUB_SHA"
 }
-`, { NPM_SCENARIO: mode });
+`, { NPM_SCENARIO: mode, EXPECTED_INTEGRITY: "sha512-archive" });
 }
+
+describe("native release delivery", () => {
+  test("all four platforms must start the packed launcher before publishing", () => {
+    const jobs = workflow.jobs;
+    expect(jobs["stage-assets"]?.needs).toBe("pack-npm");
+    expect(jobs["smoke-native"]?.needs).toBe("stage-assets");
+    expect(jobs.publish?.needs).toBe("smoke-native");
+    const matrix = jobs["build-native"]?.strategy?.matrix.include;
+    expect(matrix?.map((row) => row.target).sort()).toEqual([
+      "darwin-arm64", "linux-arm64", "linux-x64", "win32-x64",
+    ]);
+    expect(jobs["smoke-native"]?.strategy?.matrix.include).toEqual(matrix);
+    const install = releaseScript("smoke-native", "Install the exact npm tarball and verify a change with a cold cache");
+    expect(install).toContain('test ! -e "$SEMCTX_CACHE_DIR"');
+    expect(install).toContain("npm ci --offline --ignore-scripts");
+    expect(install).toContain('"$cli" index');
+    expect(install).toContain('"$cli" verify diff --base HEAD^ --head HEAD');
+    expect(releaseScript("smoke-native", "Check the Action verdict against the installed CLI"))
+      .toContain("verdict !== process.env.ACTION_VERDICT");
+    for (const job of ["smoke-native", "deliver"]) {
+      expect(JSON.stringify(jobs[job])).not.toContain("SEMCTX_NATIVE_BIN_DIR");
+    }
+  });
+
+  test.each(["ok", "missing", "corrupt"])("public asset read-back rejects drift: %s", (mode) => {
+    const script = releaseScript("stage-assets", "Compare all six public downloads with the verified candidate");
+    const result = runShell(script, `
+mkdir release-assets
+for file in semctx-v1.2.3-{linux-x64,linux-arm64,darwin-arm64}.tar.gz semctx-v1.2.3-win32-x64.zip checksums.sha256 release-manifest.json; do
+  echo "$file" > "release-assets/$file"
+done
+curl() {
+  local url="" output=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      https://github.com/hoklims/semctx/releases/download/v1.2.3/*) url="$1" ;;
+      --output) shift; output="$1" ;;
+    esac
+    shift
+  done
+  local file="\${url##*/}"
+  echo "$file" >> "$TEST_LOG"
+  if [[ "$file" == release-manifest.json && "$MODE" == missing ]]; then return 22; fi
+  if [[ "$file" == release-manifest.json && "$MODE" == corrupt ]]; then echo wrong > "$output"
+  else echo "$file" > "$output"; fi
+}
+`, { MODE: mode });
+    expect(result.log.trim().split("\n").sort()).toEqual([
+      "checksums.sha256", "release-manifest.json", "semctx-v1.2.3-darwin-arm64.tar.gz",
+      "semctx-v1.2.3-linux-arm64.tar.gz", "semctx-v1.2.3-linux-x64.tar.gz", "semctx-v1.2.3-win32-x64.zip",
+    ]);
+    expect(result.exitCode).toBe(mode === "ok" ? 0 : mode === "missing" ? 22 : 1);
+    if (mode === "corrupt") expect(result.stdout).toContain("differ");
+  });
+
+  test("a release tag refuses an incorrect checksum before starting the binary", () => {
+    const action = Bun.YAML.parse(readFileSync(join(root, "packages/github-action/action.yml"), "utf8")) as {
+      runs: { steps: { run?: string; if?: string; uses?: string }[] };
+    };
+    const download = action.runs.steps.find((step) => step.run?.includes("checksums.sha256"))?.run;
+    expect(download).toBeDefined();
+    for (const step of action.runs.steps.filter((step) => step.uses?.includes("setup-bun") || step.run?.includes("rustup"))) {
+      expect(step.if).toBe("steps.acquire.outputs.build == 'true'");
+    }
+    const result = runShell(download!, `
+curl() {
+  case "$2" in
+    */checksums.sha256) printf '%064d  semctx-v1.2.3-linux-x64.tar.gz\\n' 0 > "$4" ;;
+    */semctx-v1.2.3-linux-x64.tar.gz) echo wrong > "$4" ;;
+    *) return 99 ;;
+  esac
+}
+`, { RUNNER_OS: "Linux", RUNNER_ARCH: "X64", SEMCTX_ACTION_REF: "v1.2.3", SEMCTX_ACTION_REPO: "hoklims/semctx" });
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain("incorrect SHA-256");
+  });
+
+  test("a missing archive on a release tag cannot trigger a source build", () => {
+    const action = Bun.YAML.parse(readFileSync(join(root, "packages/github-action/action.yml"), "utf8")) as {
+      runs: { steps: { run?: string }[] };
+    };
+    const download = action.runs.steps.find((step) => step.run?.includes("checksums.sha256"))?.run;
+    expect(download).toBeDefined();
+    const result = runShell(download!, `
+curl() { printf 'UNAVAILABLE\\n' >> "$TEST_LOG"; return 22; }
+rustup() { printf 'BUILD\\n' >> "$TEST_LOG"; return 99; }
+bun() { printf 'BUILD\\n' >> "$TEST_LOG"; return 99; }
+`, { RUNNER_OS: "Linux", RUNNER_ARCH: "X64", SEMCTX_ACTION_REF: "v1.2.3", SEMCTX_ACTION_REPO: "hoklims/semctx" });
+    expect(result.log).toBe("UNAVAILABLE\n");
+    expect(result.exitCode).toBe(22);
+  });
+});
 
 describe("registry availability gate", () => {
   test("promotion checks out the exact release commit before reading curated notes", () => {
@@ -112,6 +210,13 @@ describe("registry availability gate", () => {
       expect(result.log).not.toContain("SLEEP");
     });
   }
+
+  test("rejects a public package with the same commit but different bytes", () => {
+    const result = runRegistry("drift");
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain("NPM_INTEGRITY_MISMATCH");
+    expect(result.log).not.toContain("publish");
+  });
 
   test("preserves registry access failure without retry or publication", () => {
     const result = runRegistry("denied");
@@ -178,7 +283,7 @@ function runShell(script: string, prelude: string, environment: Record<string, s
   };
 }
 
-function runPublish(mode: "absent" | "same" | "other" | "lookup-error"): ShellResult {
+function runPublish(mode: "absent" | "same" | "other" | "drift" | "lookup-error"): ShellResult {
   const cwd = mkdtempSync(join(tmpdir(), "semctx-release-package-"));
   temporaryDirectories.push(cwd);
   writeFileSync(join(cwd, "semctx-1.2.3.tgz"), "archive");
@@ -188,7 +293,7 @@ function runPublish(mode: "absent" | "same" | "other" | "lookup-error"): ShellRe
   const prelude = `
 sha256sum() { return 0; }
 tar() { printf '%s\\n' '{"name":"semctx","version":"1.2.3","gitHead":"expected-sha"}'; }
-node() { return 0; }
+
 sleep() { return 0; }
 npm() {
   if [[ "$1" == "publish" ]]; then
@@ -205,8 +310,10 @@ npm() {
     absent:gitHead)
       if [[ -f "$RUNNER_TEMP/published" ]]; then printf '%s\\n' "$GITHUB_SHA"; return 0; fi
       printf '%s\\n' E404 >&2; return 1 ;;
-    same:version|other:version) printf '%s\\n' '1.2.3'; return 0 ;;
-    same:gitHead) printf '%s\\n' "$GITHUB_SHA"; return 0 ;;
+    same:version|drift:version|other:version) printf '%s\\n' '1.2.3'; return 0 ;;
+    same:dist.integrity) echo "sha512-$(node -e 'console.log(require("node:crypto").createHash("sha512").update("archive").digest("base64"))')"; return 0 ;;
+    drift:dist.integrity) echo sha512-different; return 0 ;;
+    same:gitHead|drift:gitHead) printf '%s\\n' "$GITHUB_SHA"; return 0 ;;
     other:gitHead) printf '%s\\n' 'different-sha'; return 0 ;;
     lookup-error:version) printf '%s\\n' 'E500 registry unavailable' >&2; return 23 ;;
     *) return 98 ;;
@@ -223,6 +330,7 @@ npm() {
         GITHUB_REF_NAME: "v1.2.3",
         GITHUB_SHA: "expected-sha",
         NPM_SCENARIO: mode,
+        GITHUB_OUTPUT: shellPath(join(cwd, "output")),
         RUNNER_TEMP: shellPath(cwd),
         TEST_LOG: shellPath(logPath),
       },
@@ -274,7 +382,7 @@ gh() {
   exists=0
   case "$RELEASE_SCENARIO" in
     absent) if [[ -f "$RUNNER_TEMP/created" ]]; then exists=1; fi ;;
-    present|draft|generated) exists=1 ;;
+    present|draft|generated|already-public) exists=1 ;;
     lookup-error) printf '%s\n' 'HTTP 502: unavailable' >&2; return 19 ;;
     *) return 98 ;;
   esac
@@ -282,6 +390,7 @@ gh() {
   case "$*" in
     *"--silent"*) return 0 ;;
     *"--jq .tag_name"*) printf '%s\n' "\${RELEASE_READBACK_TAG:-$GITHUB_REF_NAME}" ;;
+    *"--jq .prerelease"*) if [[ "$RELEASE_SCENARIO" == already-public ]]; then echo false; else echo true; fi ;;
     *"--jq .draft"*) if [[ "$RELEASE_SCENARIO" == draft ]]; then printf 'true\n'; else printf 'false\n'; fi ;;
     *"--jq .body"*)
       printf '%s\n' READBACK_BODY >> "$TEST_LOG"
@@ -298,7 +407,9 @@ describe("release workflow shell syntax", () => {
   for (const [name, script] of [
     ["npm publication", publishScript],
     ["stable promotion", stableScript],
-    ["GitHub release", githubReleaseScript],
+    ["GitHub prerelease", githubReleaseScript],
+    ["promotion", releaseScript("promote", "Promote the verified prerelease without replacing its downloads")],
+    ["consumer smoke", releaseScript("smoke-native", "Install the exact npm tarball and verify a change with a cold cache")],
   ] as const) {
     test(`${name} script passes bash syntax validation`, () => {
       const result = Bun.spawnSync([bashExecutable(), "--noprofile", "--norc", "-n"], {
@@ -325,6 +436,13 @@ describe("npm publication fallback", () => {
     expect(result.log).toBe("");
   });
 
+  test("refuses a retry with a matching gitHead and different package bytes", () => {
+    const result = runPublish("drift");
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain("NPM_INTEGRITY_MISMATCH");
+    expect(result.log).toBe("");
+  });
+
   test("fails without publishing when the existing version has another commit", () => {
     const result = runPublish("other");
     expect(result.exitCode).toBe(1);
@@ -336,6 +454,42 @@ describe("npm publication fallback", () => {
     expect(result.exitCode).toBe(23);
     expect(result.log).toBe("");
   });
+});
+
+describe("prerelease promotion", () => {
+  const recheck = releaseScript("promote", "Recheck the staged release before advancing stable");
+  const promote = releaseScript("promote", "Promote the verified prerelease without replacing its downloads");
+  const gh = `
+gh() {
+  case "$*" in
+    "release edit $GITHUB_REF_NAME --repo $GITHUB_REPOSITORY --prerelease=false --latest")
+      echo EDIT >> "$TEST_LOG"; : > "$RUNNER_TEMP/edited" ;;
+    "api repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME --jq .tag_name") echo "$GITHUB_REF_NAME" ;;
+    "api repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME --jq .draft") echo false ;;
+    "api repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME --jq .prerelease")
+      if [[ -f "$RUNNER_TEMP/edited" || "$MODE" == complete || "$MODE" == wrong-stable ]]; then echo false; else echo true; fi ;;
+    "api repos/$GITHUB_REPOSITORY/releases/latest --jq .tag_name")
+      if [[ "$MODE" == wrong-latest ]]; then echo v0.0.1; else echo "$GITHUB_REF_NAME"; fi ;;
+    "api repos/$GITHUB_REPOSITORY/git/ref/heads/stable --jq .object.sha")
+      if [[ "$MODE" == wrong-stable ]]; then echo wrong; else echo "$GITHUB_SHA"; fi ;;
+    *) return 99 ;;
+  esac
+}
+`;
+
+  test("checks precede the stable write and promotion follows it", () => {
+    const steps = workflow.jobs.promote!.steps.map((step) => step.run);
+    expect(steps.indexOf(recheck)).toBeLessThan(steps.indexOf(stableScript));
+    expect(steps.indexOf(promote)).toBeGreaterThan(steps.indexOf(stableScript));
+  });
+
+  for (const mode of ["staged", "complete", "wrong-stable", "wrong-latest"]) {
+    test(`promotes once and validates the final tag: ${mode}`, () => {
+      const result = runShell(recheck + "\n" + promote, gh, { MODE: mode });
+      expect(result.exitCode).toBe(mode.startsWith("wrong") ? 1 : 0);
+      expect(result.log).toBe(mode === "staged" || mode === "wrong-latest" ? "EDIT\n" : "");
+    });
+  }
 });
 
 describe("stable branch fallback", () => {
@@ -376,7 +530,7 @@ describe("GitHub Release fallback", () => {
     expect(packSteps).toContain("Assemble release checksums and immutable universal npm package");
     expect(releaseScript("verify", "Require reviewed release notes before anything is published"))
       .toContain('test -s "$notes_file"');
-    expect(workflow.jobs.publish?.needs).toBe("pack-npm");
+    expect(workflow.jobs.publish?.needs).toBe("smoke-native");
     expect(stableScript).not.toContain("notes_file");
   });
 
@@ -384,7 +538,8 @@ describe("GitHub Release fallback", () => {
     const result = runShell(githubReleaseScript, releasePrelude, { RELEASE_SCENARIO: "absent" });
     expect(result.exitCode).toBe(0);
     expect(result.log).toBe("CREATE\nREADBACK_BODY\n");
-    expect(githubReleaseScript).toContain('--verify-tag --notes-file "$notes_file"');
+    expect(githubReleaseScript).toContain('--verify-tag --notes-file "$notes_file" --prerelease --latest=false');
+    expect(JSON.stringify(workflow.jobs)).not.toContain("--clobber");
   });
 
   test("keeps an existing release that already carries the brief, without recreating or editing it", () => {
@@ -401,6 +556,12 @@ describe("GitHub Release fallback", () => {
 
   test("fails on an existing draft release instead of publishing it silently", () => {
     const result = runShell(githubReleaseScript, releasePrelude, { RELEASE_SCENARIO: "draft" });
+    expect(result.exitCode).not.toBe(0);
+    expect(result.log).toBe("");
+  });
+
+  test("rejects an already public release during staging", () => {
+    const result = runShell(githubReleaseScript, releasePrelude, { RELEASE_SCENARIO: "already-public" });
     expect(result.exitCode).not.toBe(0);
     expect(result.log).toBe("");
   });

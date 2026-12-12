@@ -6,7 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const GITHUB_ACTION_WORKFLOW: &str = r#"name: semctx-verify
+const GITHUB_ACTION_WORKFLOW: &str = concat!(
+    r#"name: semctx-verify
 
 on:
   pull_request:
@@ -21,11 +22,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: hoklims/semctx/packages/github-action@stable
+      - uses: hoklims/semctx/packages/github-action@v"#,
+    env!("SEMCTX_CLI_VERSION"),
+    r#"
         with:
           base: ${{ github.event.pull_request.base.sha }}
           head: ${{ github.event.pull_request.head.sha }}
-"#;
+"#
+);
 
 const CLAUDE_SETTINGS_SNIPPET: &str = r#"{
   "mcpServers": {

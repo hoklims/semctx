@@ -16,7 +16,7 @@ steps:
   - uses: actions/checkout@v4
     with:
       fetch-depth: 0        # required: the merge-base with the base must be local
-  - uses: hoklims/semctx/packages/github-action@v0.4.5
+  - uses: hoklims/semctx/packages/github-action@v0.5.0
     with:
       base: ${{ github.event.pull_request.base.sha }}
       head: ${{ github.sha }}
@@ -70,6 +70,7 @@ history. If the base is missing, the action fails with a clear message pointing 
 
 ## Packaging note (ADR 0006)
 
-This is a composite action that sets up Bun and runs the CLI, because the verify engine uses
-`bun:sqlite` and cannot run under plain Node. The annotation/summary/exit-code adapter is pure
-Node and consumes the CLI's versioned JSON report (ADR 0008).
+The tagged composite action checks the archive's SHA-256 and runs the native CLI.
+An unsupported platform, missing file or integrity error stops the check. Source
+references still require Bun and Rust. The Node adapter consumes the CLI's versioned
+JSON report (ADR 0008).

@@ -1,6 +1,6 @@
 # Semctx roadmap
 
-> Revised 2026-10-12. Source baseline: **v0.4.5** (candidate). Publication and host delivery are gated separately.
+> Revised 2026-12-12. Source baseline: **v0.5.0** (candidate). Publication and host delivery are gated separately.
 > Future versions are outcome targets, not available features or promised dates.
 
 ## Understand the risk of a change before running the checks
@@ -32,12 +32,12 @@ without deciding any proof. The release briefs for [0.3.0](docs/releases/v0.3.0.
 budgets, Mac/lobby performance and independent human outcomes remain open; publication does not
 complete the whole 0.3 roadmap.
 
-The current npm release and `latest` channel are **0.4.2**, with registry `gitHead`
-`745bac21925dd96c936e99ad62dd6b6b266525b0` observed on 2026-10-12. Its patch fixes Codex
-installation metadata, native cache selection and Windows launchers. This registry observation
-establishes npm publication, not that a host installed it or an active session loaded it.
-The source candidate is **0.4.5**; it is not public until its own release workflow, registry
-read-back and fresh-host delivery complete.
+The npm `latest` channel returned **0.4.5** at commit
+`6072cb4a85999a3a58b2118d7422c208868e5bad` on 2026-12-12.
+The [0.5.0 candidate](docs/releases/v0.5.0.md) runs the CLI and MCP server in Rust.
+The platform download still includes the analysis companion. Replacing it requires
+cross-platform parity, including refusal behavior. Retire the previous engine only after
+the native release, analysis and advanced commands are validated in production.
 
 TypeScript is the semantic baseline. Python support is bounded through Python 3.12; Markdown and
 SQL provide structural facts, not equivalent semantic analysis. Suggested tests are inferred from
