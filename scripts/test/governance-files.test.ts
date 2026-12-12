@@ -461,6 +461,19 @@ describe("release governance", () => {
     }
   });
 
+  test("the composite Action pins every dependency even when report upload is disabled", () => {
+    const action = Bun.YAML.parse(read("packages/github-action/action.yml")) as {
+      runs: { using: string; steps: WorkflowStep[] };
+    };
+    expect(action.runs.using).toBe("composite");
+    const references = action.runs.steps.flatMap(step => step.uses ? [step.uses] : []);
+    expect(references).toEqual([
+      SETUP_BUN.replace(/ # .*/, ""),
+      UPLOAD_ARTIFACT.replace(/ # .*/, ""),
+    ]);
+    for (const reference of references) expect(reference).toMatch(/@[0-9a-f]{40}$/);
+  });
+
   test("the release Action must use the same downloaded binary as the npm launcher", () => {
     const steps = job(releaseWorkflow, "smoke-native").steps;
     const index = steps.findIndex((step) => step.uses === "$/packages/github-action");
@@ -469,6 +482,27 @@ describe("release governance", () => {
     expect(unconditionalReleaseStep(witness)).toBe(true);
     expect(witness.run).toContain('test -s "$RUNNER_TEMP/semctx-action-download/$asset"');
     expect(witness.run).toContain('cmp "$installed" "$acquired"');
+  });
+
+  test("release branches exercise the real composite Action with report upload enabled", () => {
+    const rehearsal = job(releaseWorkflow, "action-rehearsal");
+    expect(rehearsal.if).toBe("github.repository == 'hoklims/semctx' && github.ref_type == 'branch'");
+    expect(rehearsal.permissions).toEqual({ contents: "read" });
+    expect(rehearsal["continue-on-error"]).toBeUndefined();
+    const call = rehearsal.steps.findIndex(step => step.uses === "$/packages/github-action");
+    expect(call).toBeGreaterThan(0);
+    expect(rehearsal.steps[call]?.with).toEqual({
+      "working-directory": "consumer-fixture", base: "HEAD^", head: "HEAD",
+      "fail-on": "block", "upload-report": "true", "report-path": "verify.json",
+    });
+    expect(rehearsal.steps.every(unconditionalReleaseStep)).toBe(true);
+    expect(rehearsal.steps[call + 1]?.run).toContain("sym:function:src/value.ts:value");
+    const download = rehearsal.steps[call + 2];
+    expect(download?.uses).toBe(DOWNLOAD_ARTIFACT.replace(/ # .*/, ""));
+    expect(download?.with).toEqual({ name: "semctx-report", path: "${{ runner.temp }}/rehearsal-report" });
+    expect(rehearsal.steps[call + 3]?.run?.trim()).toBe(
+      'cmp consumer-fixture/verify.json "$RUNNER_TEMP/rehearsal-report/verify.json"',
+    );
   });
 
   test("replays published delivery proof without publication authority", () => {
@@ -643,7 +677,8 @@ describe("release governance", () => {
     expect(release).toContain("no-cache: true");
     expect(release).toContain('"verifierSha": "$GITHUB_SHA"');
     // GitHub resolves the self-repository reference at the running workflow commit.
-    expect(unpinnedActions(releaseWorkflow)).toEqual(["$/packages/github-action"]);
+    // Both calls are local references to this exact commit.
+    expect(unpinnedActions(releaseWorkflow)).toEqual(["$/packages/github-action", "$/packages/github-action"]);
     expect(bunSteps).toHaveLength(4);
     expect(bunSteps.map((step) => step.with?.["bun-version"])).toEqual([
       "1.4.3",

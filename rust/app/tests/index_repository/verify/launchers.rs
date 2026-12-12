@@ -1,0 +1,211 @@
+use super::{git, git_head, index, setup_git_ts_repo, verify_json};
+use serde_json::{Value, json};
+use std::fs;
+use std::path::Path;
+
+const HOSTS: [&str; 2] = ["claude-code", "semctx-control"];
+const TOOLS: [&str; 2] = ["semctx", "semctx-mcp"];
+
+fn install_release(root: &Path, version: &str) {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let generator = "scripts/build-plugin-runtime.ts";
+    fs::create_dir_all(root.join("scripts")).unwrap();
+    fs::copy(source.join(generator), root.join(generator)).unwrap();
+    for path in [
+        "apps/cli/package.json",
+        "plugins/claude-code/.claude-plugin/plugin.json",
+        "plugins/claude-code/plugin.json",
+        "plugins/claude-code/package.json",
+        "plugins/semctx-control/.codex-plugin/plugin.json",
+    ] {
+        let file = root.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let mut package: Value =
+            serde_json::from_slice(&fs::read(source.join(path)).unwrap()).unwrap();
+        package["version"] = json!(version);
+        fs::write(file, package.to_string()).unwrap();
+    }
+    for host in HOSTS {
+        let dist = format!("plugins/{host}/dist");
+        fs::create_dir_all(root.join(&dist)).unwrap();
+        for tool in TOOLS {
+            let path = format!("{dist}/{tool}.js");
+            let rendered = fs::read_to_string(source.join(&path)).unwrap();
+            let version_line = rendered
+                .lines()
+                .find(|line| line.starts_with("const LOCKSTEP_VERSION = "))
+                .unwrap();
+            fs::write(
+                root.join(path),
+                rendered.replace(
+                    version_line,
+                    &format!("const LOCKSTEP_VERSION = \"{version}\";"),
+                ),
+            )
+            .unwrap();
+        }
+    }
+}
+
+fn commit(root: &Path) {
+    git(root, &["add", "-f", "apps", "scripts", "plugins"]);
+    git(root, &["commit", "-qm", "test generated launchers"]);
+}
+
+#[test]
+fn version_change_proves_all_four_launchers_and_retains_javascript_warning() {
+    let (_temp, root, binary) = setup_git_ts_repo("export const value = 1;\n");
+    fs::write(
+        root.join(".semctx/config.json"),
+        json!({
+            "version":2, "selectionMode":"globs-v1", "languages":{"typescript":"on"},
+            "include":["src/**/*.ts"], "exclude":["**/dist/**"], "docsDirs":[],
+            "migrationsDirs":[], "testGlobs":[], "semanticProvider":"none", "blockingRules":[]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    install_release(&root, "1.2.3");
+    commit(&root);
+    let base = git_head(&root);
+    let args = ["--base", &base, "--head", "HEAD"];
+    install_release(&root, "1.2.4");
+    commit(&root);
+    assert!(index(&binary, &root).status.success());
+    let report = verify_json(&binary, &root, &args, 0);
+    assert_eq!(report["verdict"], "WARN", "{report}");
+    let finding = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["message"].as_str().unwrap().contains("1.2.3 -> 1.2.4"))
+        .unwrap();
+    assert_eq!(finding["rule"], "analysis_scope_incomplete");
+    assert_eq!(finding["severity"], "warn");
+    assert_eq!(finding["locations"].as_array().unwrap().len(), 4);
+    assert!(report["unknowns"].to_string().contains("JavaScript"));
+    for host in HOSTS {
+        for tool in TOOLS {
+            let path = format!("plugins/{host}/dist/{tool}.js");
+            assert!(
+                report["changedFiles"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(path))
+            );
+            assert!(
+                finding["locations"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!({"file":path}))
+            );
+        }
+    }
+
+    // Neither a matching version nor byte equality across hosts is sufficient.
+    for host in HOSTS {
+        let path = root.join(format!("plugins/{host}/dist/semctx.js"));
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(
+            path,
+            text.replace("const LOCKSTEP_VERSION", "const  LOCKSTEP_VERSION"),
+        )
+        .unwrap();
+    }
+    let dirty = verify_json(&binary, &root, &args, 3);
+    assert_eq!(dirty["verdict"], "BLOCK", "{dirty}");
+    assert!(index(&binary, &root).status.success());
+    let indexed_dirty = verify_json(&binary, &root, &args, 3);
+    assert_eq!(indexed_dirty["verdict"], "BLOCK", "{indexed_dirty}");
+    commit(&root);
+    let altered_base = git_head(&root);
+    assert!(index(&binary, &root).status.success());
+    let tampered = verify_json(&binary, &root, &args, 3);
+    assert_eq!(tampered["verdict"], "BLOCK", "{tampered}");
+    assert!(!tampered["findings"].to_string().contains("1.2.3 -> 1.2.4"));
+
+    // An unindexed output elsewhere keeps its own block even when all
+    // generated bytes are restored.
+    install_release(&root, "1.2.5");
+    fs::create_dir_all(root.join("apps/other/dist")).unwrap();
+    fs::write(
+        root.join("apps/other/dist/unknown.js"),
+        "export const x = 1;\n",
+    )
+    .unwrap();
+    commit(&root);
+    assert!(index(&binary, &root).status.success());
+    let other = verify_json(&binary, &root, &args, 3);
+    let changed_base = verify_json(
+        &binary,
+        &root,
+        &["--base", &altered_base, "--head", "HEAD"],
+        3,
+    );
+    assert!(
+        !changed_base["findings"]
+            .to_string()
+            .contains("1.2.4 -> 1.2.5")
+    );
+    assert!(
+        changed_base["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| finding["severity"] == "block"
+                && finding["locations"]
+                    .to_string()
+                    .contains("plugins/claude-code/dist/semctx.js")),
+        "{changed_base}"
+    );
+    assert_eq!(other["verdict"], "BLOCK", "{other}");
+    assert!(other["findings"].to_string().contains("1.2.3 -> 1.2.5"));
+    assert!(
+        other["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| finding["severity"] == "block"
+                && finding["locations"] == json!([{"file":"apps/other/dist/unknown.js"}])),
+        "{other}"
+    );
+}
+
+#[test]
+fn nested_project_cannot_borrow_the_parent_launchers() {
+    let (_temp, root, binary) = setup_git_ts_repo("export const value = 1;\n");
+    let nested = root.join("plugins/nested");
+    fs::create_dir_all(nested.join(".semctx")).unwrap();
+    fs::write(
+        nested.join(".semctx/config.json"),
+        json!({
+            "version":2, "selectionMode":"globs-v1", "languages":{"typescript":"on"},
+            "include":["src/**/*.ts"], "exclude":["**/dist/**"], "docsDirs":[],
+            "migrationsDirs":[], "testGlobs":[], "semanticProvider":"none", "blockingRules":[]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::create_dir_all(nested.join("src")).unwrap();
+    fs::write(nested.join("src/index.ts"), "export const x = 1;\n").unwrap();
+    for (n, version) in ["1.2.3", "1.2.4"].iter().enumerate() {
+        install_release(&root, version);
+        for host in HOSTS {
+            let dist = nested.join(format!("plugins/{host}/dist"));
+            fs::create_dir_all(&dist).unwrap();
+            for name in TOOLS {
+                fs::write(
+                    dist.join(format!("{name}.js")),
+                    format!("export const value = {n};\n"),
+                )
+                .unwrap();
+            }
+        }
+        commit(&root);
+    }
+    let result = index(&binary, &nested);
+    assert!(result.status.success(), "{result:?}");
+    let report = verify_json(&binary, &nested, &["--base", "HEAD^", "--head", "HEAD"], 3);
+    assert_eq!(report["verdict"], "BLOCK", "{report}");
+    assert!(!report["findings"].to_string().contains("1.2.3 -> 1.2.4"));
+}

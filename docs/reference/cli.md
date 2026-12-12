@@ -353,6 +353,14 @@ disabled, unsupported, failed, stale, or invalidly bound analysis adds a blockin
 a warning and an explicit unknown instead of a green negative impact or test-coverage conclusion.
 Config v1 retains the legacy verification path.
 
+For Semctx's own two plugins, the native CLI can verify a release version
+change in all four generated launchers on a fresh v2 `globs-v1` Git range.
+It checks the exact template bytes, generator and manifests on both sides.
+The [launcher contract](../adr/0013-contributor-autonomy-and-required-ci.md)
+requires a visible `WARN` for the remaining JavaScript uncertainty. An incomplete
+or altered set still blocks when the launchers lack ordinary source coverage.
+The check never qualifies JavaScript or substitutes for host installation tests.
+
 An authored reference naming a target the repository does not contain is recorded with the index
 that observed it and reported as an explicit unknown by every later verification, so the gap
 survives indexing, persistence and a fresh read instead of scrolling past once.

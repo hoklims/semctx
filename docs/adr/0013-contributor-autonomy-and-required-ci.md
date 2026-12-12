@@ -95,7 +95,7 @@ accepted bounded migration plan. Issue
   can be accepted.
 - `zizmor` statically audits repository workflows as part of quality validation.
 
-### Native release amendment (2026-12-12, accepted for v0.5.0 through v0.5.2)
+### Native release amendment (2026-12-12, accepted for v0.5.0 through v0.5.3)
 
 The npm launcher and both plugins need the native archive on first use. Waiting for
 successful plugin installation before making the archive public creates a dependency
@@ -103,7 +103,10 @@ cycle. The delivery sequence in `.github/workflows/release.yml` takes precedence
 the historical ordering in ADR 0014 for these releases. The v0.5.0 workflow
 stopped before packaging. The v0.5.1 matrix also stopped before packaging.
 For v0.5.2, ADR 0031 requires the six source checks on the release branch and
-again on the tag before distribution.
+again on the tag before distribution. The v0.5.2 prerelease stopped before
+npm because GitHub rejected the composite Action's unpinned report uploader.
+The v0.5.3 candidate retains the same delivery sequence and exercises the
+report upload on the preparation branch. Release authorization remains separate.
 
 Read-only verification and platform builds produce four archives, `checksums.sha256`,
 `release-manifest.json` and a universal npm tarball with the release commit as `gitHead`.
@@ -125,6 +128,33 @@ different bytes requires a new version. See [publishing](../publishing.md).
 Test the job dependencies, disjoint permissions, retry identity, corrupt and missing
 downloads, generated Action pin and real launcher startup. Keep host installation and
 activation in an existing session as separate observations.
+
+### Generated launcher version changes (accepted 2026-12-12)
+
+The two plugins each ship the same CLI and MCP launchers. Their generated
+`dist` files are outside normal discovery. The native verifier may establish
+one narrower fact on a fresh, bound v2 `globs-v1` Git range. All four files
+must exactly reproduce the approved launcher templates at the two revisions,
+with only a forward release version change. Require a complete inventory of
+regular Git blobs, an unchanged pinned generator and consistent CLI and plugin
+manifests. Verify Git objects locally without executing repository code.
+
+The machine source remains `scripts/build-plugin-runtime.ts`. Bind the Rust
+comparison to reviewed SHA-256 digests of the generator and its two outputs
+with the version string removed. A generator or template change requires
+separate review and new evidence before updating these digests. Preserve
+the four paths in the report. Report the limited provenance as an advisory
+`analysis_scope_incomplete` finding and an explicit JavaScript unknown.
+This proof supplies neither JavaScript facts under ADR 0034 nor evidence
+that a host ran. Keep the existing binding gates, other findings, qualified
+profile and two-host release proof unchanged.
+
+Missing evidence, partial sets, extra bytes or unsupported inputs keep the
+ordinary missing-coverage block. Check both versions against the generator,
+exercise actual CLI and MCP entry points, and test tampering on either side,
+stale state and unrelated missing paths. No report schema or host path
+changes. Earlier verifiers continue to refuse these unindexed paths. Removing
+the specialized proof restores that behavior without a data migration.
 
 ## Rejected alternatives
 
