@@ -193,6 +193,37 @@ impl<'a> HeadCoverage<'a> {
         }
     }
 
+    pub(super) fn removed_invariants<'b>(
+        &self,
+        old: &Node<'b>,
+        base: &Index<'b>,
+    ) -> Option<String> {
+        let kept = self
+            .survivor_id(old)
+            .map(|id| self.index.out(id, "constrained_by"))
+            .unwrap_or_default();
+        let mut removed: Vec<_> = base
+            .out(old.id, "constrained_by")
+            .iter()
+            .copied()
+            .filter(|id| !kept.contains(id))
+            .collect();
+        if removed.is_empty() {
+            return None;
+        }
+        removed.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+        removed.dedup();
+        let names = removed
+            .into_iter()
+            .map(|id| base.nodes.get(id).map_or(id, |n| n.name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(format!(
+            "\"{}\" was constrained by [{names}] and no longer is; the guard was removed without a test.",
+            old.name
+        ))
+    }
+
     pub(super) fn reported(&self, rule: &str, old: &Node<'_>) -> bool {
         self.survivor_id(old)
             .is_some_and(|id| self.reported.contains(&(rule, id)))

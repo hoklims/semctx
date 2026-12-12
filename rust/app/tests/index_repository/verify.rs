@@ -736,6 +736,9 @@ fn verify_diff_range_recovers_a_removed_marker_without_body_changes() {
                 "invariant_touched_without_test"
             );
             assert_eq!(report["changedSymbols"][0]["name"], "amount");
+            let unknowns = report["unknowns"].to_string();
+            assert!(unknowns.contains("[limit]"), "{report}");
+            assert!(!unknowns.contains("[replacement]"), "{report}");
         }
     }
 }
@@ -751,5 +754,31 @@ fn verify_diff_range_recovers_contracts_on_a_pure_rename() {
     assert_eq!(
         report["findings"][0]["nodeIds"],
         json!(["sym:interface:src/service.ts:Order"])
+    );
+}
+
+#[test]
+fn verify_diff_range_uses_only_base_file_locations_for_deleted_guards() {
+    let source = "/** @invariant limit: keep amounts positive */\nexport function amount(n: number) { return Math.max(n, 0); }\n";
+    let (_temp, root, binary) = setup_git_ts_repo(source);
+    git(&root, &["rm", "-q", "src/service.ts"]);
+    git(&root, &["commit", "-qm", "remove guarded file"]);
+    assert!(index(&binary, &root).status.success());
+    let report = verify_json(&binary, &root, &["--base", "HEAD^", "--head", "HEAD"], 3);
+    let lost = &report["findings"][0];
+    assert_eq!(
+        lost["locations"],
+        json!([{"file":"src/service.ts"}]),
+        "{report}"
+    );
+    assert!(lost["message"].as_str().unwrap().contains("base"));
+    assert_eq!(report["changedSymbols"], json!([]));
+    assert!(
+        report["unknowns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| message.as_str().unwrap().contains("[limit]")),
+        "{report}"
     );
 }

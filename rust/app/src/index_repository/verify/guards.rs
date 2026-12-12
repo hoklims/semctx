@@ -68,7 +68,7 @@ pub(super) fn apply_lost_guards(
             .map_err(|error| coded("ANALYSIS_FAILED", error))?;
     let base_diff = compute_range_base(changes, &extracted.rows, head_rows, report, config)
         .map_err(|error| coded("INVALID_TASK_INPUT", error))?;
-    merge_lost_findings(report, &base_diff, &extracted.rows);
+    merge_lost_findings(report, &base_diff, &extracted.rows, head_rows);
     Ok(())
 }
 
@@ -228,7 +228,19 @@ fn write_batch_blobs(dest: &Path, paths: &[String], stream: &[u8]) -> Result<(),
     Ok(())
 }
 
-fn merge_lost_findings(report: &mut Value, base_report: &Value, base_rows: &Value) {
+fn merge_lost_findings(
+    report: &mut Value,
+    base_report: &Value,
+    base_rows: &Value,
+    head_rows: &Value,
+) {
+    if let Some(unknowns) = report["unknowns"].as_array_mut() {
+        for detail in base_report["unknowns"].as_array().into_iter().flatten() {
+            if !unknowns.contains(detail) {
+                unknowns.push(detail.clone());
+            }
+        }
+    }
     let mut seen_nodes: HashSet<(String, String)> = HashSet::new();
     let mut seen_signatures: HashSet<(String, String, String, String)> = HashSet::new();
     let syms = report["changedSymbols"].as_array();
@@ -278,7 +290,26 @@ fn merge_lost_findings(report: &mut Value, base_report: &Value, base_rows: &Valu
             for id in node_ids.iter().filter_map(Value::as_str) {
                 extra_symbol_ids.insert(id.to_owned());
             }
-            additions.push(finding.clone());
+            // The original line may now refer to unrelated code or be gone.
+            // Retain a file-only anchor for the GitHub adapter.
+            let mut lost = finding.clone();
+            let files: BTreeSet<_> = finding["locations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|location| location["file"].as_str())
+                .collect();
+            lost["locations"] = json!(
+                files
+                    .into_iter()
+                    .map(|file| json!({"file":file}))
+                    .collect::<Vec<_>>()
+            );
+            lost["message"] = json!(format!(
+                "{} (base guard removed, moved or no longer guarded by this change)",
+                finding["message"].as_str().unwrap_or_default()
+            ));
+            additions.push(lost);
         }
     }
     if let Some(target) = report["findings"].as_array_mut() {
@@ -286,15 +317,21 @@ fn merge_lost_findings(report: &mut Value, base_report: &Value, base_rows: &Valu
     }
     if !extra_symbol_ids.is_empty()
         && let Some(base_syms) = base_report["changedSymbols"].as_array()
+        && let Some(live_nodes) = head_rows["graph"]["nodes"].as_array()
         && let Some(head_syms) = report["changedSymbols"].as_array_mut()
     {
         let existing_ids: HashSet<String> = head_syms
             .iter()
             .filter_map(|s| s["id"].as_str().map(str::to_owned))
             .collect();
+        let surviving: HashSet<_> = live_nodes
+            .iter()
+            .filter_map(|node| node["id"].as_str())
+            .filter(|id| extra_symbol_ids.contains(*id))
+            .collect();
         for sym in base_syms {
             if let Some(id) = sym["id"].as_str()
-                && extra_symbol_ids.contains(id)
+                && surviving.contains(id)
                 && !existing_ids.contains(id)
             {
                 head_syms.push(sym.clone());
