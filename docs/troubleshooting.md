@@ -5,7 +5,7 @@ source or telemetry.
 
 ## The command is missing or reports the wrong version
 
-Run `npx semctx@0.5.1 --version`. Semctx requires Node >=22.12.0. If a global `semctx` command
+Run `npx semctx@0.5.2 --version`. Semctx requires Node >=22.12.0. If a global `semctx` command
 shows another version, use the explicit `npx` command or update the global installation before
 comparing behavior.
 

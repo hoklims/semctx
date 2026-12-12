@@ -46,7 +46,13 @@ short-lived OIDC credentials; no long-lived `NPM_TOKEN` is stored. Its permissio
 The jobs use Node 24 and pinned npm. The verification gate covers TypeScript, ESLint, Ruff,
 workflow analysis, Python 3.10 compilation and portability smoke, tests, and plugin artifacts.
 
-After release authorization, push the annotated tag for the verified commit.
+Push a `codex/semctx-release-*` branch to run all six checks without publishing.
+Download the six `release-source-*` result artifacts from that run, retaining the
+directory per artifact. Run `bun scripts/check-release-groups.ts <directory> <commit>`.
+Require a successful result and the exact PR checks on the same commit, then merge
+normally. After release authorization, push the annotated tag for that verified
+commit. The tag run verifies the version, tag object and main ancestry before
+repeating the checks. The two runs cannot share results.
 
 ```bash
 git tag -a v<package-version> -m "semctx v<package-version>"

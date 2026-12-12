@@ -2,6 +2,8 @@ name: release
 
 on:
   push:
+    branches:
+      - "codex/semctx-release-*"
     tags:
       - "v*"
 
@@ -12,7 +14,7 @@ jobs:
     name: verify release source (${{ matrix.group }})
     if: github.repository == 'hoklims/semctx'
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         group: [bun-1, bun-2, bun-3, bun-4, rust-tools, rust-product]
     runs-on: ubuntu-latest
@@ -29,6 +31,7 @@ jobs:
           bun-version: 1.4.3
           no-cache: true
       - name: Verify release tag matches the package version and main ancestry
+        if: github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: |
           bun -e "import p from './apps/cli/package.json';
@@ -42,7 +45,7 @@ jobs:
         # Checked here, before npm publication and the `stable` promotion, so a missing brief can
         # never leave a half-promoted release behind.
         run: |
-          version="${GITHUB_REF_NAME#v}"
+          version="$(bun -p 'require("./apps/cli/package.json").version')"
           notes_file="docs/releases/v$version.md"
           test -s "$notes_file"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -112,9 +115,17 @@ jobs:
             sudo apt-get install --no-install-recommends -y ripgrep
           fi
           rg --version
+      - name: Build the native transport fixture
+        if: matrix.group == 'rust-tools'
+        shell: bash
+        run: |
+          cargo build --manifest-path tools/gates/Cargo.toml --locked --release --bin semctx-gates-fixture
+          test -x "$GITHUB_WORKSPACE/tools/gates/target/release/semctx-gates-fixture"
       - name: Run the assigned source checks
         shell: bash
         env:
+          SEMCTX_PROCESS_HELPER: ${{ github.workspace }}/tools/gates/target/release/semctx-gates
+          SEMCTX_TRANSPORT_FIXTURE: ${{ github.workspace }}/tools/gates/target/release/semctx-gates-fixture
           GROUP_NAME: ${{ matrix.group }}
           GROUP_INDEX: ${{ strategy.job-index }}
           GROUP_TOTAL: ${{ strategy.job-total }}
@@ -129,6 +140,7 @@ jobs:
   build-native:
     name: build native platform bundle (${{ matrix.target }})
     needs: verify
+    if: github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
     strategy:
       fail-fast: false
       matrix: &native-platforms

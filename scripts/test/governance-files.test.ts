@@ -113,6 +113,7 @@ const unconditionalReleaseStep = (step: WorkflowStep): boolean =>
 
 const releaseVerifier = 'cargo run --manifest-path tools/gates/Cargo.toml --locked --release -- verify-release-group --group "$GROUP_NAME" --index "$GROUP_INDEX" --total "$GROUP_TOTAL" --receipt "$RUNNER_TEMP/source.json"';
 const releaseGroups = ["bun-1", "bun-2", "bun-3", "bun-4", "rust-tools", "rust-product"];
+const releaseTagOnly = "github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')";
 
 const releaseVerificationProblems = (workflow: Workflow): string[] => {
   const verify = job(workflow, "verify");
@@ -127,6 +128,9 @@ const releaseVerificationProblems = (workflow: Workflow): string[] => {
     problems.push("six release groups required");
   }
   const verifier = verify.steps[canonical[0] ?? -1];
+  if (verifier?.env?.SEMCTX_PROCESS_HELPER !== "${{ github.workspace }}/tools/gates/target/release/semctx-gates") {
+    problems.push("missing process supervisor for Rust tests");
+  }
   if (verifier?.env?.GROUP_NAME !== "${{ matrix.group }}" || verifier?.env?.GROUP_INDEX !== "${{ strategy.job-index }}"
       || verifier?.env?.GROUP_TOTAL !== "${{ strategy.job-total }}") {
     problems.push("release group identity must come from the matrix");
@@ -144,7 +148,7 @@ const releaseVerificationProblems = (workflow: Workflow): string[] => {
   const check = build.steps.findIndex(step => step.run === 'bun scripts/check-release-groups.ts "$RUNNER_TEMP/source-groups" "$GITHUB_SHA"');
   const compile = build.steps.findIndex(step => step.name === "Build and archive platform native binaries");
   if (!(download >= 0 && download < check && check < compile) || !unconditionalReleaseStep(build.steps[download]!)
-      || !unconditionalReleaseStep(build.steps[check]!) || build.if !== undefined || build["continue-on-error"] !== undefined) {
+      || !unconditionalReleaseStep(build.steps[check]!) || build.if !== releaseTagOnly || build["continue-on-error"] !== undefined) {
     problems.push("every platform needs all six results");
   }
   if (verify.if !== "github.repository == 'hoklims/semctx'" || verify["continue-on-error"] !== undefined
@@ -376,6 +380,49 @@ describe("CI governance", () => {
 });
 
 describe("release governance", () => {
+  test("release supplies the compiled process supervisor to the Rust checks", () => {
+    const verifier = job(releaseWorkflow, "verify").steps.find(step => step.run === releaseVerifier);
+    expect(verifier?.env?.SEMCTX_PROCESS_HELPER).toBe("${{ github.workspace }}/tools/gates/target/release/semctx-gates");
+    const missing = structuredClone(releaseWorkflow);
+    delete job(missing, "verify").steps.find(step => step.run === releaseVerifier)!.env!.SEMCTX_PROCESS_HELPER;
+    expect(releaseVerificationProblems(missing)).toContain("missing process supervisor for Rust tests");
+  });
+
+  test("release builds the transport fixture beside the supervisor on a clean Rust worker", () => {
+    const steps = job(releaseWorkflow, "verify").steps;
+    const fixture = steps.findIndex(step => step.name === "Build the native transport fixture");
+    const check = steps.findIndex(step => step.run === releaseVerifier);
+    const toolchain = steps.findIndex(step => step.name === "Provision the pinned Rust verification toolchain");
+    expect(toolchain).toBeGreaterThan(0);
+    expect(fixture).toBeGreaterThan(toolchain);
+    expect(fixture).toBeLessThan(check);
+    expect(steps[fixture]!.if).toBe("matrix.group == 'rust-tools'");
+    expect(steps[fixture]!["continue-on-error"]).toBeUndefined();
+    expect(steps[fixture]!.shell).toBe("bash");
+    expect(steps[fixture]!.run?.trim()).toBe(
+      'cargo build --manifest-path tools/gates/Cargo.toml --locked --release --bin semctx-gates-fixture\ntest -x "$GITHUB_WORKSPACE/tools/gates/target/release/semctx-gates-fixture"',
+    );
+    expect(steps[check]!.env?.SEMCTX_TRANSPORT_FIXTURE).toBe("${{ github.workspace }}/tools/gates/target/release/semctx-gates-fixture");
+  });
+
+  test("a release branch can run all checks but only a verified tag can start builds", () => {
+    expect(releaseWorkflow.on).toEqual({ push: { branches: ["codex/semctx-release-*"], tags: ["v*"] } });
+    const verify = job(releaseWorkflow, "verify");
+    const tag = verify.steps.findIndex(step => step.name === "Verify release tag matches the package version and main ancestry");
+    expect(tag).toBeGreaterThan(0);
+    expect(verify.steps[tag]!.if).toBe(releaseTagOnly);
+    expect(verify.steps[tag]!["continue-on-error"]).toBeUndefined();
+    expect(verify.steps[tag]!.run).toContain('git merge-base --is-ancestor "$GITHUB_SHA" origin/main');
+    expect(tag).toBeLessThan(verify.steps.findIndex(step => step.run === releaseVerifier));
+    const notes = verify.steps.find(step => step.name === "Require reviewed release notes before anything is published");
+    expect(unconditionalReleaseStep(notes!)).toBe(true);
+    expect(notes?.run).toContain("apps/cli/package.json");
+    expect(job(releaseWorkflow, "build-native").if).toBe(releaseTagOnly);
+    const missing = structuredClone(releaseWorkflow);
+    delete job(missing, "build-native").if;
+    expect(releaseVerificationProblems(missing)).toContain("every platform needs all six results");
+  });
+
   test("release provisions the same pinned navigation tools as CI before verification", () => {
     const verify = job(releaseWorkflow, "verify");
     const steps = verify.steps;
