@@ -110,7 +110,7 @@ fn confirmed_report(result: Option<(Value, i32)>) -> Result<Value, Failure> {
     Ok(report)
 }
 
-fn check_workspace_entries(root: &Path) -> Result<bool, Failure> {
+pub(crate) fn check_workspace_entries(root: &Path) -> Result<bool, Failure> {
     let workspace = root.join(".semctx");
     if !present(&workspace, true)? {
         return Ok(false);
