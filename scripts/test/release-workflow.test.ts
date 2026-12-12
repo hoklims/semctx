@@ -18,7 +18,7 @@ const workflow = Bun.YAML.parse(readFileSync(workflowPath, "utf8")) as {
     strategy?: { matrix: { include: Array<{ target: string }> } };
     permissions?: Record<string, string>;
     "timeout-minutes"?: number;
-    steps: Array<{ name?: string; run?: string; uses?: string; with?: Record<string, unknown> }>;
+    steps: Array<{ name?: string; run?: string; uses?: string; with?: Record<string, unknown>; shell?: string; if?: string; "continue-on-error"?: boolean }>;
   }>;
 };
 const temporaryDirectories: string[] = [];
@@ -107,9 +107,31 @@ describe("native release delivery", () => {
       const check = steps.findIndex((step) => step.name === name);
       expect(download).toBeGreaterThanOrEqual(0);
       expect(check).toBeGreaterThan(download);
+      for (const step of [steps[download]!, steps[check]!]) {
+        expect(step.if).toBeUndefined();
+        expect(step["continue-on-error"]).toBeUndefined();
+      }
+      expect(steps[check]!.shell).toBe("bash");
       expect(check).toBeLessThan(steps.findIndex((step) => step.run === effect));
       expect(releaseScript(job, name)).toBe(releaseScript("stage-assets", name));
     }
+  });
+
+  test.each(["valid", "source", "different"])("requires the verified Action download: %s", (mode) => {
+    const script = releaseScript("smoke-native", "Verify the Action used the downloaded release");
+    const result = runShell(script, `
+installed=consumer-cache/native/v1.2.3/linux-x64/bin
+native=semctx-action-native/bin
+mkdir -p "$installed" "$native" semctx-action-download
+for file in semctx semctx-typescript-indexer; do
+  echo "$file" > "$installed/$file"
+  echo "$file" > "$native/$file"
+done
+if [[ "$MODE" != source ]]; then echo bundle > semctx-action-download/semctx-v1.2.3-linux-x64.tar.gz; fi
+if [[ "$MODE" == different ]]; then echo wrong > "$native/semctx-typescript-indexer"; fi
+`, { MODE: mode, RUNNER_OS: "Linux", SEMCTX_TARGET: "linux-x64", SEMCTX_EXT: "tar.gz" });
+    expect(result.exitCode).toBe(mode === "valid" ? 0 : 1);
+    if (mode === "different") expect(result.stdout).toContain("differ");
   });
 
   test.each(["same", "empty-cli", "empty-action", "blocked"])("verifies the fixture symbol in both reports: %s", (mode) => {

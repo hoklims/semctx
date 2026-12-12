@@ -348,6 +348,28 @@ describe("CI governance", () => {
 });
 
 describe("release governance", () => {
+  test("release provisions the same pinned navigation tools as CI before verification", () => {
+    const verify = job(releaseWorkflow, "verify");
+    const steps = verify.steps;
+    const nav = steps.findIndex((step) => step.name === "Provision pinned Rust navigation tests");
+    expect(nav).toBeGreaterThan(0);
+    expect(nav).toBeLessThan(steps.findIndex((step) => step.run === "bun run verify:pr -- --skip-diff"));
+    expect(unconditionalReleaseStep(steps[nav]!)).toBe(true);
+    const reference = job(ciWorkflow, "gates").steps.find((step) => step.name === "Provision pinned Rust navigation tests");
+    expect(reference?.run).toBeDefined();
+    expect(steps[nav]?.run).toBe(reference?.run);
+  });
+
+  test("the release Action must use the same downloaded binary as the npm launcher", () => {
+    const steps = job(releaseWorkflow, "smoke-native").steps;
+    const index = steps.findIndex((step) => step.uses === "$/packages/github-action");
+    const witness = steps[index + 1]!;
+    expect(index).toBeGreaterThan(0);
+    expect(unconditionalReleaseStep(witness)).toBe(true);
+    expect(witness.run).toContain('test -s "$RUNNER_TEMP/semctx-action-download/$asset"');
+    expect(witness.run).toContain('cmp "$installed" "$acquired"');
+  });
+
   test("replays published delivery proof without publication authority", () => {
     expect(Object.keys(stableDeliveryProofWorkflow.on)).toEqual(["workflow_dispatch"]);
     expect(stableDeliveryProofWorkflow.permissions).toEqual({});

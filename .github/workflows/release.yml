@@ -54,6 +54,52 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Provision the pinned Rust verification toolchain
         run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+      - name: Provision pinned Rust navigation tests
+        shell: bash
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal --component rust-src
+          python - <<'PY'
+          import gzip
+          import hashlib
+          import io
+          import os
+          import stat
+          import subprocess
+          import urllib.request
+          import zipfile
+          from pathlib import Path
+
+          assets = {
+              "Linux": ("rust-analyzer-x86_64-unknown-linux-gnu.gz", "040cab4e2abc490fadd95c3f6cbc60b941a78761dbc3acf0ec66fd7a97f31db3"),
+              "Windows": ("rust-analyzer-x86_64-pc-windows-msvc.zip", "77f7a907f0e6f179281bac38e2d08435c974db9a5b99de52c5c963aff52883ec"),
+              "macOS": ("rust-analyzer-aarch64-apple-darwin.gz", "a2e45e828b37bfc4b507c2ca456e8b61096e0bdfbae225f3d33295546d1eeacf"),
+          }
+          asset, digest = assets[os.environ["RUNNER_OS"]]
+          url = f"https://github.com/rust-lang/rust-analyzer/releases/download/2026-10-12/{asset}"
+          request = urllib.request.Request(url, headers={"User-Agent": "semctx-ci"})
+          with urllib.request.urlopen(request, timeout=60) as response:
+              archive = response.read()
+          if hashlib.sha256(archive).hexdigest() != digest:
+              raise RuntimeError("Pinned rust-analyzer archive digest mismatch")
+          if asset.endswith(".zip"):
+              with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
+                  binary = bundle.read("rust-analyzer.exe")
+              binary_name = "rust-analyzer.exe"
+          else:
+              binary = gzip.decompress(archive)
+              binary_name = "rust-analyzer"
+          binary_path = Path(os.environ["RUNNER_TEMP"]) / "semctx-rust-navigation" / binary_name
+          binary_path.parent.mkdir(parents=True, exist_ok=True)
+          binary_path.write_bytes(binary)
+          binary_path.chmod(binary_path.stat().st_mode | stat.S_IXUSR)
+          sysroot = subprocess.check_output(["rustup", "run", "1.98.1", "rustc", "--print", "sysroot"], text=True).strip()
+          version = subprocess.check_output(["rustup", "run", "1.98.1", "rustc", "-vV"], text=True)
+          target = next(line.removeprefix("host: ") for line in version.splitlines() if line.startswith("host: "))
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as environment:
+              environment.write(f"SEMCTX_TEST_RUST_ANALYZER={binary_path}\n")
+              environment.write(f"SEMCTX_TEST_RUST_TOOLCHAIN={sysroot}\n")
+              environment.write(f"SEMCTX_TEST_RUST_TARGET={target}\n")
+          PY
       - run: bun run verify:pr -- --skip-diff
 
   build-native:
@@ -391,6 +437,22 @@ jobs:
           base: HEAD^
           head: HEAD
           fail-on: none
+      - name: Verify the Action used the downloaded release
+        env:
+          SEMCTX_TARGET: ${{ matrix.target }}
+          SEMCTX_EXT: ${{ matrix.ext }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          asset="semctx-$GITHUB_REF_NAME-$SEMCTX_TARGET.$SEMCTX_EXT"
+          test -s "$RUNNER_TEMP/semctx-action-download/$asset"
+          exe=""
+          if [[ "$RUNNER_OS" == Windows ]]; then exe=".exe"; fi
+          for name in semctx semctx-typescript-indexer; do
+            installed="$RUNNER_TEMP/consumer-cache/native/$GITHUB_REF_NAME/$SEMCTX_TARGET/bin/$name$exe"
+            acquired="$RUNNER_TEMP/semctx-action-native/bin/$name$exe"
+            cmp "$installed" "$acquired"
+          done
       - name: Check the Action verdict against the installed CLI
         env:
           ACTION_VERDICT: ${{ steps.action-smoke.outputs.verdict }}
