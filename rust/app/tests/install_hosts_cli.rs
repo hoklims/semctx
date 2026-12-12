@@ -9,6 +9,14 @@ const VERSION: &str = env!("SEMCTX_CLI_VERSION");
 const SOURCE: &str = "https://github.com/hoklims/semctx.git";
 const OLD: &str = "0.4.5";
 
+// Host inventories store absolute paths and intentionally reject linked parents.
+// Resolve the system temp directory before constructing any of those paths.
+fn fixture_dir() -> tempfile::TempDir {
+    let parent =
+        semctx_index_publication::canonical_repository_path(&std::env::temp_dir()).unwrap();
+    tempfile::tempdir_in(parent).unwrap()
+}
+
 fn metadata(bin: &Path, name: &str, version: Option<&str>, source: &str) -> Vec<(String, String)> {
     let mut files = Vec::new();
     if name == "codex" {
@@ -250,8 +258,8 @@ fn log(bin: &Path) -> Vec<String> {
 
 #[test]
 fn fresh_hosts_use_stable_user_commands_and_do_not_initialize_outside_git() {
-    let bin = tempfile::tempdir().unwrap();
-    let repo = tempfile::tempdir().unwrap();
+    let bin = fixture_dir();
+    let repo = fixture_dir();
     for name in ["claude", "codex"] {
         host(bin.path(), name, Fake::default());
     }
@@ -276,8 +284,8 @@ fn fresh_hosts_use_stable_user_commands_and_do_not_initialize_outside_git() {
 
 #[test]
 fn registered_stable_hosts_upgrade_in_place_and_verify_the_installed_version() {
-    let bin = tempfile::tempdir().unwrap();
-    let repo = tempfile::tempdir().unwrap();
+    let bin = fixture_dir();
+    let repo = fixture_dir();
     for name in ["claude", "codex"] {
         existing(bin.path(), name, OLD, SOURCE);
         host(bin.path(), name, Fake::default());
@@ -315,8 +323,8 @@ fn init_git(root: &Path) {
 
 #[test]
 fn host_failure_stops_before_writing_any_workspace_files_and_redacts_stderr() {
-    let bin = tempfile::tempdir().unwrap();
-    let repo = tempfile::tempdir().unwrap();
+    let bin = fixture_dir();
+    let repo = fixture_dir();
     init_git(repo.path());
     let ignore = repo.path().join(".gitignore");
     fs::write(&ignore, "keep\n").unwrap();
@@ -340,8 +348,8 @@ fn host_failure_stops_before_writing_any_workspace_files_and_redacts_stderr() {
 #[test]
 fn successful_commands_cannot_certify_a_stale_or_disabled_plugin() {
     for name in ["codex", "claude"] {
-        let bin = tempfile::tempdir().unwrap();
-        let repo = tempfile::tempdir().unwrap();
+        let bin = fixture_dir();
+        let repo = fixture_dir();
         existing(bin.path(), name, OLD, SOURCE);
         host(
             bin.path(),
@@ -364,8 +372,8 @@ fn successful_commands_cannot_certify_a_stale_or_disabled_plugin() {
 fn conflict_or_malformed_inventory_on_either_host_prevents_both_from_starting() {
     for name in ["codex", "claude"] {
         for broken in [false, true] {
-            let bin = tempfile::tempdir().unwrap();
-            let repo = tempfile::tempdir().unwrap();
+            let bin = fixture_dir();
+            let repo = fixture_dir();
             for host_name in ["claude", "codex"] {
                 host(bin.path(), host_name, Fake::default());
             }
@@ -402,8 +410,8 @@ fn conflict_or_malformed_inventory_on_either_host_prevents_both_from_starting() 
 #[test]
 fn changed_source_after_add_never_reaches_plugin_install() {
     for name in ["codex", "claude"] {
-        let bin = tempfile::tempdir().unwrap();
-        let repo = tempfile::tempdir().unwrap();
+        let bin = fixture_dir();
+        let repo = fixture_dir();
         host(
             bin.path(),
             name,
@@ -420,8 +428,8 @@ fn changed_source_after_add_never_reaches_plugin_install() {
 
 #[test]
 fn nested_workspace_conflict_at_git_root_blocks_all_host_commands() {
-    let bin = tempfile::tempdir().unwrap();
-    let repo = tempfile::tempdir().unwrap();
+    let bin = fixture_dir();
+    let repo = fixture_dir();
     init_git(repo.path());
     let nested = repo.path().join("subdirectory");
     fs::create_dir(&nested).unwrap();
@@ -448,8 +456,8 @@ fn nested_workspace_conflict_at_git_root_blocks_all_host_commands() {
 
 #[test]
 fn existing_authored_workspace_is_checked_before_the_upgrade_and_never_overwritten() {
-    let bin = tempfile::tempdir().unwrap();
-    let repo = tempfile::tempdir().unwrap();
+    let bin = fixture_dir();
+    let repo = fixture_dir();
     let root = repo.path();
     init_git(root);
     let semantic = root.join(".semctx/semantic");
@@ -509,8 +517,8 @@ fn incompatible_inventory_on_either_host_stops_both_before_mutation() {
         ("codex", "claude", Probe::UnexpectedArgument),
         ("codex", "claude", Probe::UnrecognizedList),
     ] {
-        let bin = tempfile::tempdir().unwrap();
-        let repo = tempfile::tempdir().unwrap();
+        let bin = fixture_dir();
+        let repo = fixture_dir();
         host(bin.path(), other, Fake::default());
         host(
             bin.path(),
@@ -548,8 +556,8 @@ fn query_failures_and_invalid_inventories_do_not_claim_an_unsupported_interface(
         (Probe::Malformed, "HOST_OUTPUT_MALFORMED", 0),
         (Probe::InvalidRow, "HOST_OUTPUT_MALFORMED", 0),
     ] {
-        let bin = tempfile::tempdir().unwrap();
-        let repo = tempfile::tempdir().unwrap();
+        let bin = fixture_dir();
+        let repo = fixture_dir();
         host(
             bin.path(),
             "codex",
@@ -571,8 +579,8 @@ fn query_failures_and_invalid_inventories_do_not_claim_an_unsupported_interface(
 
 #[test]
 fn missing_requested_host_never_starts_its_peer() {
-    let bin = tempfile::tempdir().unwrap();
-    let repo = tempfile::tempdir().unwrap();
+    let bin = fixture_dir();
+    let repo = fixture_dir();
     host(bin.path(), "claude", Fake::default());
     let report = install(repo.path(), bin.path(), "all", 1);
     assert_eq!(report["hosts"]["codex"]["status"], "missing");
@@ -585,8 +593,8 @@ fn missing_requested_host_never_starts_its_peer() {
 #[test]
 fn changes_during_interface_checks_block_both_hosts() {
     for probe in [Probe::ProfileChanged, Probe::WorkspaceChanged] {
-        let bin = tempfile::tempdir().unwrap();
-        let repo = tempfile::tempdir().unwrap();
+        let bin = fixture_dir();
+        let repo = fixture_dir();
         init_git(repo.path());
         host(bin.path(), "claude", Fake::default());
         host(

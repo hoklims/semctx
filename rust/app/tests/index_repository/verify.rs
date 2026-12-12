@@ -59,10 +59,13 @@ fn git_head(root: &Path) -> String {
 }
 
 fn change_report(binary: &Path, root: &Path) -> (Value, i32) {
+    // macOS may expose TMPDIR through /var. This fixture exercises an ordinary
+    // repository, not the CLI's separate refusal of linked root components.
+    let physical_root = semctx_index_publication::canonical_repository_path(root).unwrap();
     let output = Command::new(binary)
-        .current_dir(root)
+        .current_dir(&physical_root)
         .args(["change", "verify", "change.fixture", "--json", "--root"])
-        .arg(root)
+        .arg(&physical_root)
         .output()
         .unwrap();
     let report = serde_json::from_slice(&output.stdout)
