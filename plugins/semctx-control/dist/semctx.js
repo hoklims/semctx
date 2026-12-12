@@ -7,7 +7,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const TOOL = "semctx";
-const LOCKSTEP_VERSION = "0.5.2";
+const LOCKSTEP_VERSION = "0.5.3";
 const ext = process.platform === "win32" ? ".exe" : "";
 const exe = TOOL + ext;
 const cliExe = "semctx" + ext;
