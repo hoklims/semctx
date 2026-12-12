@@ -3,7 +3,7 @@
 mod general;
 mod patch;
 
-pub use general::{DiffVerification, NodeRangeSide, compute_diff};
+pub use general::{DiffVerification, NodeRangeSide, compute_diff, compute_range_base};
 
 use semctx_co_change::CoChange;
 pub use semctx_observed_diff::DiffHunk;
@@ -358,6 +358,7 @@ pub fn compute_provided_globs_v2_diff(
         &[],
         Source::Provided { partial: &partial },
         ConfigScope::GlobsV2,
+        None,
     )?
     .report)
 }
@@ -899,6 +900,7 @@ fn compute_legacy(
         co_changes,
         source,
         config_scope,
+        None,
     )
 }
 
@@ -910,6 +912,7 @@ fn compute_verification<'a>(
     co_changes: &[CoChange],
     source: Source<'_>,
     config_scope: ConfigScope<'_>,
+    head: Option<&general::HeadCoverage<'_>>,
 ) -> Result<LegacyVerification, VerifyDiffError> {
     let config = Config::deserialize(config).map_err(|_| VerifyDiffError::UnsupportedConfig)?;
     let valid_config = match config_scope {
@@ -977,14 +980,30 @@ fn compute_verification<'a>(
         .iter()
         .filter(|node| candidate(node, &files))
         .collect();
+    let mut guard_only = HashSet::new();
     let impacted_nodes = sorted_nodes(candidates.iter().copied().filter(|node| {
-        node.file_path
+        let touched = node
+            .file_path
             .is_some_and(|path| whole_files.contains(path))
             || node.range().is_none_or(|range| {
                 node.file_path
                     .and_then(|path| files.get(path))
                     .is_some_and(|hunks| hunks.iter().any(|hunk| touches(hunk, range, source)))
-            })
+            });
+        if touched {
+            return true;
+        }
+        // A metadata-only edit may drop one protection and preserve another.
+        if head.is_some_and(|coverage| {
+            config
+                .blocking_rules
+                .iter()
+                .any(|rule| coverage.lost(rule.when, node, &index))
+        }) {
+            guard_only.insert(node.id);
+            return true;
+        }
+        false
     }));
     let impacted_ids: HashSet<_> = impacted_nodes.iter().map(|node| node.id).collect();
     let mut impacted_claims: Vec<_> = facts
@@ -1021,7 +1040,10 @@ fn compute_verification<'a>(
     let untested: Vec<_> = impacted_nodes
         .iter()
         .copied()
-        .filter(|node| index.out(node.id, "tested_by").is_empty())
+        .filter(|node| match head {
+            Some(coverage) => !coverage.tested(node, &index),
+            None => index.out(node.id, "tested_by").is_empty(),
+        })
         .collect();
     let (mut findings, mut block_count, mut warn_count) = findings(
         &config.blocking_rules,
@@ -1029,8 +1051,16 @@ fn compute_verification<'a>(
         &impacted_nodes,
         &untested,
         conflicts.len(),
+        head,
+        &guard_only,
     );
-    let mut unknowns = unknowns(files.is_empty(), &invariant_claims, &untested, &index);
+    let mut unknowns = match head {
+        Some(coverage) => untested
+            .iter()
+            .filter_map(|node| coverage.removed_invariants(node, &index))
+            .collect(),
+        None => unknowns(files.is_empty(), &invariant_claims, &untested, &index),
+    };
     let head = if matches!(source, Source::Provided { .. }) {
         findings.push(json!({
             "rule": "index_binding_stale", "tier": "strict", "severity": "block",
@@ -1133,6 +1163,8 @@ fn findings<'a>(
     impacted: &[&Node<'a>],
     untested: &[&Node<'a>],
     conflict_count: usize,
+    head: Option<&general::HeadCoverage<'_>>,
+    guard_only: &HashSet<&str>,
 ) -> (Vec<Value>, usize, usize) {
     let mut tiers = HashMap::new();
     for rule in rules {
@@ -1157,6 +1189,13 @@ fn findings<'a>(
                     .iter()
                     .copied()
                     .filter(|node| matches_rule(rule.when, node, index))
+                    .filter(|node| {
+                        head.is_none_or(|coverage| {
+                            !coverage.reported(rule.when, node)
+                                && (!guard_only.contains(node.id)
+                                    || coverage.lost(rule.when, node, index))
+                        })
+                    })
                     .collect();
                 if nodes.is_empty() {
                     continue;

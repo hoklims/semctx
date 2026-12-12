@@ -89,6 +89,26 @@ pub(super) fn observe_detailed(
     root: &Path,
     ignore_stale_baseline: bool,
 ) -> Result<ObservedStatus, Failure> {
+    observe_inputs(root, ignore_stale_baseline, |_| {})
+}
+
+pub(crate) struct GraphInputs {
+    pub(crate) facts: Value,
+    pub(crate) model: Value,
+    pub(crate) attestation_set_hash: Option<String>,
+}
+
+pub(crate) fn observe_graph(root: &Path) -> Result<(Value, Option<GraphInputs>), Failure> {
+    let mut inputs = None;
+    let status = observe_inputs(root, false, |observed| inputs = Some(observed))?;
+    Ok((status.report, inputs))
+}
+
+fn observe_inputs(
+    root: &Path,
+    ignore_stale_baseline: bool,
+    capture: impl FnOnce(GraphInputs),
+) -> Result<ObservedStatus, Failure> {
     let root = semctx_index_publication::canonical_repository_path(root)?;
     let config = match load_config(&root) {
         Ok(config) => config,
@@ -110,8 +130,8 @@ pub(super) fn observe_detailed(
     };
     let git = semctx_index_publication::capture_index_git_state(&root)
         .map_err(|error| super::coded("GIT_ERROR", error))?;
-    let semantics = match IndexingSemantics::read(&root) {
-        Ok(semantics) if semantics.stale_baseline && !ignore_stale_baseline => {
+    let (semantics, model) = match IndexingSemantics::read_with_model(&root) {
+        Ok((semantics, _)) if semantics.stale_baseline && !ignore_stale_baseline => {
             return Ok(ObservedStatus {
                 report: crate::index_read::stale_baseline_status(),
                 semantic_input_hash: None,
@@ -211,6 +231,7 @@ pub(super) fn observe_detailed(
         store_schema_version: schema,
         tool_version: crate::index_read::tool_version().ok_or("missing tool version")?,
     };
+    let attestation_set_hash = indexed.attestation_set_hash.clone();
     let seal = assemble_seal(&SealInput { current, indexed })
         .map_err(|error| format!("invalid control seal: {error:?}"))?;
     let mut request_after = request;
@@ -259,8 +280,16 @@ pub(super) fn observe_detailed(
             semantic_input_hash,
         });
     }
+    let report = crate::index_read::status_report(seal)?;
+    // Keep graph projection bound to the exact inputs checked above, including the
+    // versioned model rather than the mutable active-change pointer.
+    capture(GraphInputs {
+        facts: rows,
+        model,
+        attestation_set_hash,
+    });
     Ok(ObservedStatus {
-        report: crate::index_read::status_report(seal)?,
+        report,
         semantic_input_hash,
     })
 }

@@ -73,9 +73,9 @@ Negative tests must detect drift in documentation, package engine requirements a
 Recovery documentation must preserve user configuration and authored semantic declarations.
 
 Semctx ships a CLI and two host plugins in lockstep, but they reach a user through different
-channels. `main` is the development branch. The tag workflow publishes npm, advances the
-automation-owned `stable` branch to that exact commit, then creates the GitHub Release
-(`docs/publishing.md`). Both installers register their marketplace against `stable`, never `main`.
+channels. `main` is the development branch. Under the [native release amendment](0013-contributor-autonomy-and-required-ci.md),
+the tag workflow stages the downloads as a prerelease, publishes npm, proves both hosts
+and promotes the exact commit through `stable` and the GitHub Release. Both installers register their marketplace against `stable`, never `main`.
 
 Nothing exposed the resulting gap. `semctx install` already treats the marketplace snapshot, the
 installed cache, and the version a running session loaded as three distinct states (#91), but the

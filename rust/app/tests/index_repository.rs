@@ -10,6 +10,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+#[path = "index_repository/control_graph.rs"]
+mod control_graph;
 #[path = "index_repository/record.rs"]
 mod record;
 #[path = "index_repository/semantic_check.rs"]

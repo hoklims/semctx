@@ -1,4 +1,4 @@
-semctx — repository change-impact analyzer (v0.4.5)
+semctx — repository change-impact analyzer (v0.5.0)
 
 Usage: semctx <command> [options]
 

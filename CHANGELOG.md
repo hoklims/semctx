@@ -9,14 +9,17 @@ GitHub Release advance together through the tag-driven lockstep workflow documen
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-12
+
 ### Changed
 
-- Bun is pinned to 1.4.3 in every CI workflow (CI, release, Pages, documentation links and
-  stable delivery proof), the GitHub Action, the devcontainer, the plugin artifact generator
-  and `@types/bun`. The CI and release pins equal the supported minimum by contract
-  (`bun run compatibility:check`), so the supported Bun minimum rises from 1.4.0 to 1.4.3.
-  The tracked plugin bundles and the GitHub Action report validator are regenerated with that
-  Bun; the bundler partitions code between `semctx-mcp.js` and `semctx-shared.js` differently.
+- The npm CLI and the Codex and Claude Code plugins launch the Rust executable. The
+  first launch downloads a verified platform archive and caches it for the same version.
+  The archive still contains the analysis companion. See the [release notes](docs/releases/v0.5.0.md)
+  for supported systems and commands that remain unavailable.
+- The GitHub Action uses the release tag matching the generated workflow. A missing
+  or damaged release bundle stops verification on that tag.
+- Development and CI use Bun 1.4.3. Users need Node 22.12.0 or newer for the launchers.
 - Tooling scripts record a process signal as a string when Bun 1.4.3 reports an unnamed signal
   by its number; named signals are recorded exactly as before.
 

@@ -10,7 +10,8 @@ contracts, declared invariants and relevant tests, and gate the PR on a **PASS /
 verdict. `WARN` never fails the check by default; `BLOCK` does. **No PR comments, no secrets, no
 write token, read-only.**
 
-This composite action uses Bun to build the native binaries and the TypeScript indexer.
+A release tag downloads the verified native archive for Linux x64 or arm64, macOS
+Apple Silicon or Windows x64. If it cannot be verified, the Action fails before analysis.
 The Rust CLI runs the analysis and writes the stable JSON report (ADR 0008).
 The Node adapter (`src/adapter.mjs`) reads that report to emit GitHub annotations, a job
 summary and action outputs, then applies the exit policy.
@@ -31,14 +32,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0            # merge-base with the base must be available locally
-      - uses: hoklims/semctx/packages/github-action@v0.4.5
+      - uses: hoklims/semctx/packages/github-action@v0.5.0
         with:
           base: ${{ github.event.pull_request.base.sha }}
           head: ${{ github.sha }}
           fail-on: block
 ```
 
-`hoklims/semctx` is the repository that hosts this action, pinned here at `v0.4.5`. Tagged releases download the SHA-256-verified prebuilt native bundle for the runner OS/arch; untagged branch references fall back to building from source.
+`hoklims/semctx` is the repository that hosts this action, pinned here at `v0.5.0`. Tagged releases download the SHA-256-verified prebuilt native bundle for the runner OS/arch; untagged branch references fall back to building from source.
 
 ## Inputs
 
@@ -100,8 +101,9 @@ outputs — the action stays read-only by default.
 
 ## How it works
 
-1. `oven-sh/setup-bun` installs a pinned Bun.
-2. `bun install` in the action's own checkout.
+1. A version tag selects the matching platform archive, verifies SHA-256, extracts
+   with the system tar and checks the CLI version.
+2. Only source references provision Bun and Rust and build in the Action checkout.
 3. A `node` step resolves `working-directory` to an absolute path; then, from the action checkout,
    `semctx init` + `semctx index --root <that path>` and `verify diff --root <that path> --base …
    --head … --format json --output <report> --fail-on none`. A valid report is written without

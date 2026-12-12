@@ -4,6 +4,7 @@ use super::{
 };
 use crate::index_repository;
 use crate::semantic_check::compare_semantic_text;
+use crate::semantic_check::general::RepositoryLinkIndex;
 use crate::semantic_slice::{ObservedModel, string, strings, values};
 use semctx_cli_args::ParsedArgs;
 use semctx_index_snapshot::{
@@ -367,20 +368,26 @@ fn collect_finding_nodes(
 
 fn collect_invariant_footprint(
     node: &Value,
-    graph_node_ids: &BTreeSet<String>,
-    adj_by_node: &BTreeMap<String, Vec<String>>,
+    links: &RepositoryLinkIndex<'_>,
+    constrained_symbols: &BTreeMap<&str, Vec<&str>>,
 ) -> BTreeSet<String> {
     let mut footprint = BTreeSet::new();
     for link in values(node, "repositoryLinks") {
         let Some(r) = link["ref"].as_str() else {
             continue;
         };
-        if !graph_node_ids.contains(r) {
+        let resolved = links.resolve(link);
+        if resolved["resolved"] != true {
+            continue;
+        }
+        // Line-bearing legacy anchors resolve to an unambiguous canonical ID.
+        let r = resolved["target"].as_str().unwrap_or(r);
+        if !links.contains_node(r) {
             continue;
         }
         footprint.insert(r.to_owned());
-        if let Some(neighbors) = adj_by_node.get(r) {
-            footprint.extend(neighbors.iter().cloned());
+        if let Some(symbols) = constrained_symbols.get(r) {
+            footprint.extend(symbols.iter().copied().map(str::to_owned));
         }
     }
     footprint
@@ -406,32 +413,29 @@ fn compose_change_verify(
         .map_err(|error| ("REPO_NOT_INDEXED".to_owned(), format!("{error:?}")))?;
     let facts = decode_repository_facts(snapshot)
         .map_err(|error| ("STORE_ERROR".to_owned(), error.to_string()))?;
-    let verify_report = index_repository::verify::verify_diff_for_command(
+    let (verify_report, policy) = index_repository::verify::verify_diff_for_command(
         root, base, head, staged, from_file, None,
     )
     .map_err(|error| ("VERIFY_ERROR".to_owned(), error.to_string()))?;
 
-    let mut graph_node_ids: BTreeSet<String> = BTreeSet::new();
-    let mut adj_by_node: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    if let Some(nodes) = facts["graph"]["nodes"].as_array() {
-        for node in nodes {
-            if let Some(nid) = node["id"].as_str() {
-                graph_node_ids.insert(nid.to_owned());
-            }
-        }
-    }
-    if let Some(edges) = facts["graph"]["edges"].as_array() {
-        for edge in edges {
-            if let (Some(from), Some(to)) = (edge["from"].as_str(), edge["to"].as_str()) {
-                adj_by_node
-                    .entry(from.to_owned())
-                    .or_default()
-                    .push(to.to_owned());
-                adj_by_node
-                    .entry(to.to_owned())
-                    .or_default()
-                    .push(from.to_owned());
-            }
+    // Use the policy from the same validated config as the underlying diff.
+    // An explicitly empty list disables tag-based escalation.
+    let critical_tags = policy["criticalInvariantTags"].as_array().map_or_else(
+        || BTreeSet::from(["critical", "security"]),
+        |tags| tags.iter().filter_map(Value::as_str).collect(),
+    );
+    let is_critical = |node: &Value| strings(node, "tags").any(|tag| critical_tags.contains(tag));
+    let require_proof = policy["requireProofForActiveChange"]
+        .as_bool()
+        .unwrap_or(true);
+    let links = RepositoryLinkIndex::new(&facts);
+    // Only incoming constrained_by edges extend a direct repository anchor.
+    let mut constrained_symbols: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for edge in values(&facts["graph"], "edges") {
+        if edge["kind"] == "constrained_by"
+            && let (Some(from), Some(to)) = (edge["from"].as_str(), edge["to"].as_str())
+        {
+            constrained_symbols.entry(to).or_default().push(from);
         }
     }
 
@@ -508,8 +512,8 @@ fn compose_change_verify(
             stale.push(f);
             continue;
         };
-        let critical = strings(node, "tags").any(|tag| tag == "critical");
-        let footprint = collect_invariant_footprint(node, &graph_node_ids, &adj_by_node);
+        let critical = is_critical(node);
+        let footprint = collect_invariant_footprint(node, &links, &constrained_symbols);
         let footprint_vec: Vec<String> = footprint.iter().cloned().collect();
         let status = string(node, "status");
         let state = if status == "contradicted" {
@@ -533,7 +537,7 @@ fn compose_change_verify(
                     "message": format!("critical invariant \"{inv_id}\" is touched by the change with no covering test"),
                     "refs": refs,
                 }));
-            } else if lifecycle == "active" {
+            } else if require_proof && lifecycle == "active" {
                 findings.push(json!({
                     "kind": "invariant_unproven",
                     "severity": "warn",
@@ -557,16 +561,8 @@ fn compose_change_verify(
     }
 
     // Superseded/contradicted/stale decisions justifying a preserved invariant
-    let config_json = fs::read_to_string(root.join(".semctx/config.json"))
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
-    let superseded_decision_severity = config_json
-        .as_ref()
-        .and_then(|cfg| {
-            cfg.get("semantic")?
-                .get("supersededDecisionSeverity")?
-                .as_str()
-        })
+    let superseded_decision_severity = policy["supersededDecisionSeverity"]
+        .as_str()
         .unwrap_or("warn");
     if superseded_decision_severity != "off" {
         let preserved_set: BTreeSet<&str> = preserved_ids.iter().copied().collect();
@@ -658,22 +654,13 @@ fn compose_change_verify(
     }
 
     // Open unknowns (honor semantic.openUnknownSeverity from .semctx/config.json)
-    let open_unknown_severity = fs::read_to_string(root.join(".semctx/config.json"))
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .and_then(|cfg| {
-            cfg.get("semantic")?
-                .get("openUnknownSeverity")?
-                .as_str()
-                .map(str::to_owned)
-        })
-        .unwrap_or_else(|| "warn".to_owned());
+    let open_unknown_severity = policy["openUnknownSeverity"].as_str().unwrap_or("warn");
     let mut unk_ids: Vec<&str> = strings(contract, "openUnknowns").collect();
     unk_ids.sort_by(|a, b| compare_semantic_text(a, b));
     let mut open_unknowns = Vec::new();
     for unk_id in &unk_ids {
         let node = observed.model.nodes.get(*unk_id);
-        let critical = node.is_some_and(|n| strings(n, "tags").any(|tag| tag == "critical"));
+        let critical = node.is_some_and(is_critical);
         open_unknowns.push(json!({
             "id": unk_id,
             "statement": node.map_or("(not declared)", |n| string(n, "statement")),
@@ -725,12 +712,14 @@ fn compose_change_verify(
             let Some(ref_str) = link["ref"].as_str() else {
                 continue;
             };
-            if !graph_node_ids.contains(ref_str) {
+            let resolution = links.resolve(link);
+            if resolution["resolved"] != true {
                 let kind = link["kind"].as_str().unwrap_or("symbol");
+                let reason = resolution["reason"].as_str().unwrap_or("unresolved");
                 let f = json!({
                     "kind": "stale_link",
                     "severity": "stale",
-                    "message": format!("link {kind} \"{ref_str}\" on \"{owner_id}\" no longer resolves (unresolved)"),
+                    "message": format!("link {kind} \"{ref_str}\" on \"{owner_id}\" no longer resolves ({reason})"),
                     "refs": [owner_id, ref_str],
                 });
                 findings.push(f.clone());

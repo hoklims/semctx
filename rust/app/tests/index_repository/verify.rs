@@ -58,6 +58,187 @@ fn git_head(root: &Path) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
 
+fn change_report(binary: &Path, root: &Path) -> (Value, i32) {
+    // macOS may expose TMPDIR through /var. This fixture exercises an ordinary
+    // repository, not the CLI's separate refusal of linked root components.
+    let physical_root = semctx_index_publication::canonical_repository_path(root).unwrap();
+    let output = Command::new(binary)
+        .current_dir(&physical_root)
+        .args(["change", "verify", "change.fixture", "--json", "--root"])
+        .arg(&physical_root)
+        .output()
+        .unwrap();
+    let report = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("{error}: {output:?}"));
+    (report, output.status.code().unwrap())
+}
+
+#[test]
+fn change_verify_binds_a_legacy_line_anchor_to_the_current_symbol() {
+    let (_temp, root, binary) = setup_git_ts_repo("export interface Service { id: number }\n");
+    fs::write(
+        root.join(".semctx/semantic/check.sem"),
+        "invariant invariant.service\n  statement: Keep service stable\n  tag: security\n  link: sym:interface:src/service.ts:Service:12\n\
+         change change.fixture\n  statement: Update service\n  status: active\n  preserves: invariant.service\n",
+    ).unwrap();
+    super::success(index(&binary, &root));
+    fs::write(
+        root.join("src/service.ts"),
+        "export interface Service { id: number; extra: string }\n",
+    )
+    .unwrap();
+    let (report, exit) = change_report(&binary, &root);
+    assert_eq!(report["underlying"]["verdict"], "WARN", "{report}");
+    assert_eq!(
+        report["preserved"][0]["footprint"],
+        json!(["sym:interface:src/service.ts:Service"]),
+        "{report}"
+    );
+    assert_eq!(report["preserved"][0]["state"], "unproven");
+    assert_eq!(report["verdict"], "BLOCKED");
+    assert_eq!(exit, 3);
+}
+
+#[test]
+fn change_verify_uses_semantic_critical_tags_for_invariants_and_unknowns() {
+    let (_temp, root, binary) = setup_git_ts_repo("export interface Service { id: number }\n");
+    let config_file = root.join(".semctx/config.json");
+    let mut config: Value = serde_json::from_slice(&fs::read(&config_file).unwrap()).unwrap();
+    assert!(config.get("semantic").is_none());
+    for (tags, tag, critical, warn_unproven) in [
+        (None, "security", true, false),
+        (None, "payments", false, true),
+        (Some(json!(["payments"])), "payments", true, false),
+        (Some(json!(["payments"])), "security", false, false),
+        (Some(json!([])), "critical", false, false),
+    ] {
+        if let Some(tags) = tags {
+            config["semantic"] = json!({
+                "enabled": true, "criticalInvariantTags": tags, "openUnknownSeverity": "warn",
+                "supersededDecisionSeverity": "warn", "requireProofForActiveChange": false,
+            });
+            fs::write(&config_file, config.to_string()).unwrap();
+        }
+        fs::write(
+            root.join(".semctx/semantic/check.sem"),
+            format!(
+                "invariant invariant.service\n  statement: Keep service stable\n  tag: {tag}\n  link: sym:interface:src/service.ts:Service\n\
+                 unknown unknown.service\n  statement: Confirm service behavior\n  tag: {tag}\n\
+                 change change.fixture\n  statement: Update service\n  status: active\n  preserves: invariant.service\n  unknown: unknown.service\n"
+            ),
+        )
+        .unwrap();
+        super::success(index(&binary, &root));
+        fs::write(
+            root.join("src/service.ts"),
+            "export interface Service { id: number; extra: string }\n",
+        )
+        .unwrap();
+        let (report, exit) = change_report(&binary, &root);
+        assert_eq!(report["underlying"]["verdict"], "WARN", "{report}");
+        assert_eq!(report["preserved"][0]["state"], "unproven", "{report}");
+        assert_eq!(report["preserved"][0]["critical"], critical, "{report}");
+        assert_eq!(report["openUnknowns"][0]["critical"], critical, "{report}");
+        let findings = report["findings"].as_array().unwrap();
+        for kind in ["critical_invariant_unproven", "critical_open_unknown"] {
+            assert_eq!(
+                findings
+                    .iter()
+                    .any(|f| f["kind"] == kind && f["severity"] == "block"),
+                critical,
+                "{report}"
+            );
+        }
+        assert_eq!(
+            findings.iter().any(|f| f["kind"] == "invariant_unproven"),
+            warn_unproven
+        );
+        assert_eq!(
+            report["verdict"],
+            if critical { "BLOCKED" } else { "PARTIAL" }
+        );
+        assert_eq!(exit, if critical { 3 } else { 0 });
+        fs::write(
+            root.join("src/service.ts"),
+            "export interface Service { id: number }\n",
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn change_verify_resolves_typed_links_only_in_the_contract_scope() {
+    let (_temp, root, binary) = setup_git_ts_repo("export interface Service { id: number }\n");
+    let snapshot = super::read_checkpointed_index_health_snapshot(&root).unwrap();
+    let facts = super::decode_index_facts(snapshot).unwrap();
+    let claim = facts["claims"][0]["id"].as_str().unwrap();
+    let evidence = facts["evidence"][0]["id"].as_str().unwrap();
+    for (path, stale) in [
+        ("src/payment.ts", false),
+        ("src/missing.ts", true),
+        ("sym:interface:src/payment.ts:Payment", true),
+    ] {
+        fs::write(
+            root.join(".semctx/semantic/check.sem"),
+            format!(
+                "goal goal.unrelated\n  statement: Unrelated\n  file: unrelated.ts\n\
+                 goal goal.service\n  statement: Keep service stable\n  file: {path}\n\
+                 change change.fixture\n  statement: Update service\n  serves: goal.service\n  link: file:src/service.ts\n  link: sym:interface:src/payment.ts:Payment:12\n  link: {claim}\n  link: {evidence}\n"
+            ),
+        )
+        .unwrap();
+        super::success(index(&binary, &root));
+        let (report, exit) = change_report(&binary, &root);
+        assert_eq!(report["underlying"]["verdict"], "PASS", "{report}");
+        assert_eq!(
+            report["verdict"],
+            if stale { "STALE" } else { "VERIFIED" },
+            "{report}"
+        );
+        assert_eq!(exit, if stale { 3 } else { 0 });
+        assert_eq!(
+            report["stale"].as_array().unwrap().len(),
+            usize::from(stale)
+        );
+        if stale {
+            assert_eq!(report["stale"][0]["refs"], json!(["goal.service", path]));
+            assert!(
+                report["stale"][0]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("no indexed file matches this path")
+            );
+        }
+    }
+}
+
+#[test]
+fn change_verify_expands_linked_invariants_only_along_incoming_constraints() {
+    let (_temp, root, binary) = setup_git_ts_repo(concat!(
+        "/**\n * @capability services\n * @invariant valid-id: Keep ids positive\n */\n",
+        "export function service(): number { return 1; }\n",
+    ));
+    fs::write(
+        root.join(".semctx/semantic/check.sem"),
+        concat!(
+            "invariant invariant.capability\n  statement: Keep services\n  link: cap:services\n",
+            "invariant invariant.id\n  statement: Keep valid ids\n  link: inv:valid-id\n",
+            "invariant invariant.symbol\n  statement: Keep service\n  link: sym:function:src/service.ts:service\n",
+            "change change.fixture\n  statement: Update service\n  preserves: invariant.capability\n  preserves: invariant.id\n  preserves: invariant.symbol\n",
+        ),
+    )
+    .unwrap();
+    super::success(index(&binary, &root));
+    let (report, exit) = change_report(&binary, &root);
+    assert_eq!(report["verdict"], "VERIFIED", "{report}");
+    assert_eq!(exit, 0);
+    let symbol = "sym:function:src/service.ts:service";
+    let preserved = &report["preserved"];
+    assert_eq!(preserved[0]["footprint"], json!(["cap:services"]));
+    assert_eq!(preserved[1]["footprint"], json!(["inv:valid-id", symbol]));
+    assert_eq!(preserved[2]["footprint"], json!([symbol]));
+}
+
 #[test]
 fn verify_diff_working_tree_and_staged_use_general_index_on_all_formats() {
     let base_src = "// original comment\nexport interface ServiceContract {\n  value: number;\n}\n";
@@ -638,4 +819,195 @@ fn verify_diff_qualified_static_v1_produces_strict_analysis_admission() {
     );
     assert_eq!(rejected["verdict"], "BLOCK");
     assert_eq!(rejected["analysisAdmission"]["status"], "rejected");
+}
+
+#[test]
+fn verify_diff_range_uses_current_test_coverage_per_guarded_symbol() {
+    let source = "/** @tag security */\nexport function amount() { return 1; }\n";
+    let (_temp, root, binary) = setup_git_ts_repo(source);
+    fs::write(root.join("src/other.ts"), source.replace("amount", "other")).unwrap();
+    git(&root, &["add", "src"]);
+    git(&root, &["commit", "-qm", "two security markers"]);
+    let base = git_head(&root);
+    for name in ["service", "other"] {
+        let function = if name == "service" { "amount" } else { "other" };
+        fs::write(
+            root.join(format!("src/{name}.ts")),
+            format!("export function {function}() {{ return 2; }}\n"),
+        )
+        .unwrap();
+    }
+    fs::create_dir(root.join("test")).unwrap();
+    for (name, symbol, expected) in [("service", "amount", 3), ("other", "other", 0)] {
+        let test = format!(
+            "import {{ {symbol} }} from '../src/{name}';\nif ({symbol}() !== 2) throw Error();\n"
+        );
+        fs::write(root.join(format!("test/{name}.test.ts")), test).unwrap();
+        git(&root, &["add", "src", "test"]);
+        git(&root, &["commit", "-qm", "cover one more symbol"]);
+        assert!(index(&binary, &root).status.success());
+        let report = verify_json(
+            &binary,
+            &root,
+            &["--base", &base, "--head", "HEAD"],
+            expected,
+        );
+        if expected == 3 {
+            let findings = report["findings"].as_array().unwrap();
+            assert_eq!(findings.len(), 1, "{report}");
+            let finding = &findings[0];
+            assert_eq!(finding["rule"], "security_surface_without_verification");
+            assert_eq!(
+                finding["nodeIds"],
+                json!(["sym:function:src/other.ts:other"]),
+                "{report}"
+            );
+            assert_eq!(finding["locations"].as_array().unwrap().len(), 1);
+            assert_eq!(finding["locations"][0]["file"], "src/other.ts");
+            assert!(!finding["message"].as_str().unwrap().contains("amount"));
+        } else {
+            assert_eq!(report["verdict"], "PASS", "{report}");
+            assert_eq!(report["findings"], json!([]));
+        }
+    }
+}
+
+#[test]
+fn verify_diff_range_does_not_duplicate_a_retained_guard_after_git_mv() {
+    let source = "/** @tag security */\nexport function amount(n: number) {\n  const floor = 0;\n  return Math.max(n, floor);\n}\n";
+    let (_temp, root, binary) = setup_git_ts_repo(source);
+    git(&root, &["mv", "src/service.ts", "src/moved.ts"]);
+    fs::write(
+        root.join("src/moved.ts"),
+        source.replace("floor = 0", "floor = 1"),
+    )
+    .unwrap();
+    git(&root, &["commit", "-qam", "move and edit"]);
+    assert!(index(&binary, &root).status.success());
+    let report = verify_json(&binary, &root, &["--base", "HEAD^", "--head", "HEAD"], 3);
+    assert_eq!(report["findings"].as_array().unwrap().len(), 1, "{report}");
+    assert_eq!(
+        report["findings"][0]["nodeIds"],
+        json!(["sym:function:src/moved.ts:amount"])
+    );
+    assert_eq!(report["changedSymbols"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn verify_diff_range_recovers_a_removed_marker_without_body_changes() {
+    let source = "/** @invariant limit: keep amounts positive */\nexport function amount(n: number) { return Math.max(n, 0); }\n";
+    let (_temp, root, binary) = setup_git_ts_repo(source);
+    let base = git_head(&root);
+    for (marker, exit) in [
+        ("/** @invariant limit: use a floor */\n", 0),
+        ("/** @invariant replacement: use a floor */\n", 3),
+        ("", 3),
+    ] {
+        let body = source.split_once('\n').unwrap().1;
+        fs::write(root.join("src/service.ts"), format!("{marker}{body}")).unwrap();
+        git(&root, &["commit", "-qam", "change only the marker"]);
+        assert!(index(&binary, &root).status.success());
+        let report = verify_json(&binary, &root, &["--base", &base, "--head", "HEAD"], exit);
+        if exit == 0 {
+            assert_eq!(report["verdict"], "PASS", "{report}");
+        } else {
+            assert_eq!(report["verdict"], "BLOCK", "{report}");
+            assert_eq!(
+                report["findings"][0]["rule"],
+                "invariant_touched_without_test"
+            );
+            assert_eq!(report["changedSymbols"][0]["name"], "amount");
+            let unknowns = report["unknowns"].to_string();
+            assert!(unknowns.contains("[limit]"), "{report}");
+            assert!(!unknowns.contains("[replacement]"), "{report}");
+        }
+    }
+}
+
+#[test]
+fn verify_diff_range_recovers_contracts_on_a_pure_rename() {
+    let (_temp, root, binary) = setup_git_ts_repo("export interface Order { amount: number }\n");
+    git(&root, &["mv", "src/service.ts", "src/moved.ts"]);
+    git(&root, &["commit", "-qm", "rename the public module"]);
+    assert!(index(&binary, &root).status.success());
+    let report = verify_json(&binary, &root, &["--base", "HEAD^", "--head", "HEAD"], 0);
+    assert_eq!(report["verdict"], "WARN", "{report}");
+    assert_eq!(
+        report["findings"][0]["nodeIds"],
+        json!(["sym:interface:src/service.ts:Order"])
+    );
+}
+
+#[test]
+fn verify_diff_range_uses_only_base_file_locations_for_deleted_guards() {
+    let source = "/** @invariant limit: keep amounts positive */\nexport function amount(n: number) { return Math.max(n, 0); }\n";
+    let (_temp, root, binary) = setup_git_ts_repo(source);
+    git(&root, &["rm", "-q", "src/service.ts"]);
+    git(&root, &["commit", "-qm", "remove guarded file"]);
+    assert!(index(&binary, &root).status.success());
+    let report = verify_json(&binary, &root, &["--base", "HEAD^", "--head", "HEAD"], 3);
+    let lost = &report["findings"][0];
+    assert_eq!(
+        lost["locations"],
+        json!([{"file":"src/service.ts"}]),
+        "{report}"
+    );
+    assert!(lost["message"].as_str().unwrap().contains("base"));
+    assert_eq!(report["changedSymbols"], json!([]));
+    assert!(
+        report["unknowns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| message.as_str().unwrap().contains("[limit]")),
+        "{report}"
+    );
+}
+
+#[test]
+fn verify_diff_range_separates_a_moved_contract_from_a_retained_invariant() {
+    let source = "/** @invariant limit: keep amounts positive */\nexport interface Order { amount: number }\n";
+    let (_temp, root, binary) = setup_git_ts_repo(source);
+    git(&root, &["mv", "src/service.ts", "src/moved.ts"]);
+    git(&root, &["commit", "-qm", "move and keep the invariant"]);
+    assert!(index(&binary, &root).status.success());
+    let report = verify_json(
+        &binary,
+        &root,
+        &["--base", "HEAD^", "--head", "HEAD", "--fail-on", "none"],
+        0,
+    );
+    assert_eq!(report["verdict"], "WARN", "{report}");
+    assert_eq!(report["findings"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        report["findings"][0]["rule"],
+        "contract_changed_without_test"
+    );
+}
+
+#[test]
+fn verify_diff_range_detects_a_detached_invariant_after_documentation_insertion() {
+    let source = "/** @invariant limit: keep amounts positive */\nexport function amount(n: number) { return Math.max(n, 0); }\n";
+    let (_temp, root, binary) = setup_git_ts_repo(source);
+    fs::write(
+        root.join("src/service.ts"),
+        source.replace(
+            "export function",
+            "/** new documentation */\nexport function",
+        ),
+    )
+    .unwrap();
+    git(&root, &["commit", "-qam", "insert documentation"]);
+    assert!(index(&binary, &root).status.success());
+    let report = verify_json(
+        &binary,
+        &root,
+        &["--base", "HEAD^", "--head", "HEAD", "--fail-on", "none"],
+        0,
+    );
+    assert_eq!(report["verdict"], "BLOCK", "{report}");
+    assert_eq!(
+        report["findings"][0]["rule"],
+        "invariant_touched_without_test"
+    );
 }

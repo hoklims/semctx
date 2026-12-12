@@ -1,39 +1,14 @@
-# Publishing semctx to npm — state & decisions
+# Publishing Semctx
 
-Prep for the "publish" move (competitive-scan 2026-07: publishing is the strongest non-technical
-lever against commoditisation — visibility).
+Semctx ships one universal npm launcher and two plugins at the same version. Each launcher
+uses Node 22.12.0 or newer. The first launch needs network access to the matching GitHub
+Release unless the runtime is already available. Linux x64, Linux arm64, macOS Apple Silicon
+and Windows x64 receive the Rust CLI and its analysis companion in one archive.
 
-**Decided 2026-07-05** (owner ratified): the CLI publishes as **`semctx`** (unscoped — the name is
-free on npm), **bun-only**, as a **single self-contained bundle**. `0.1.0` and `0.1.1` were the
-first published versions. From `0.1.11`, the npm CLI and both plugins are one lockstep release and
-tag-driven npm + GitHub Release publication is automated by `.github/workflows/release.yml`.
-
-## Decisions (ratified)
-
-1. **Distribution runtime → bun-only.** The code is bun-first to the bone (`bun:sqlite` in the
-   store, `Bun.spawnSync` in the CLI's git path). A `--target=node` bundle would compile then
-   crash at runtime; true node support needs a real port (`bun:sqlite` → `better-sqlite3` — a
-   native dependency whose `npx` install can fail per-platform — plus a spawn shim). Rejected as
-   dishonest and adoption-negative for a first release. The `RepositoryStore` port keeps the node
-   door open for later (one file to swap) at zero cost now.
-2. **Name → `semctx`** (unscoped, verified free on npm). Install = `bunx semctx`. Product name =
-   install name. The internal libs stay `@semantic-context/*` and are **not** published — they are
-   inlined into the bundle.
-3. **Packaging → one autonomous portable bundle.** `bun run cli:build` inlines the workspace libs
-   into `apps/cli/dist/index.js`, rewrites the TypeScript compiler's build-machine paths, and ships
-   its `typescript-lib/*.d.ts` files beside the bundle. This **removes the topological publish-order
-   blocker**: one package to publish, not seven; no npm org to create.
-
-## What was done here
-
-- `apps/cli/package.json`: renamed `@semantic-context/cli` → `semctx`; `bin` → `./dist/index.js`;
-  `files: ["dist", "README.md", "LICENSE"]`; `build` / `prepack` run the bundle; the
-  `@semantic-context/*` deps moved to `devDependencies` (dev only; inlined at build; never
-  installed by a consumer).
-- `apps/cli/README.md` + `apps/cli/LICENSE` added (npm ships them from the package directory).
-- Verified end-to-end: `npm pack` runs `prepack`, the tarball is installed into a clean consumer
-  project, and its generated npm `semctx` bin runs `--version` plus a real `setup` outside the
-  checkout.
+The npm package embeds `release-manifest.json` with a SHA-256 per archive. The plugin
+launchers and tagged Action obtain the matching `checksums.sha256` from the release.
+They check the bytes before extracting the archive. Keep the four archives, checksums
+and manifest together. Replacing an archive would break existing npm installations.
 
 ## Release path
 
@@ -42,36 +17,45 @@ environment name `npm` as the package's GitHub Actions trusted publisher. Protec
 `npm` environment for `v*` tags and protect matching tags from update/deletion. The workflow uses
 short-lived OIDC credentials; no long-lived `NPM_TOKEN` is stored. Its permissions are split:
 
-1. `verify` has `contents: read`, accepts only an annotated version-matching tag already on
-   `origin/main`, runs the canonical gate, builds the portable CLI, embeds the immutable release
-   commit as `gitHead`, and uploads the tarball plus its SHA-256;
-2. `publish` has only `id-token: write`, performs no checkout or repository script, verifies the
-   downloaded checksum and manifest, and publishes that exact tarball with npm trusted publishing;
-3. `registry-ready` has no write permissions and waits up to 30 minutes for the exact published
-   version to expose the tag's `gitHead`; temporary E404 means pending, while wrong/missing identity,
-   access errors and deadline expiry block promotion;
-4. `deliver` has `contents: read`, installs the immutable release tag through fresh Codex and Claude
-   homes, and requires both CLI/MCP smokes and bundle witnesses to pass;
-5. `promote` has only `contents: write`, depends on `deliver`, and advances `stable` non-forced
-   before creating the GitHub Release.
+1. `verify` checks the annotated tag, package version, ancestry on `origin/main`,
+   reviewed release notes and the complete local gate. The source must have passed
+   the required PR checks before tagging.
+2. `build-native` builds four archives. `pack-npm` collects their checksums, requires
+   exactly one per supported platform, and embeds the resulting manifest in the
+   npm tarball. The package records the source commit as `gitHead`.
+3. `stage-assets` uses `contents: write` to create a public prerelease without moving
+   `latest` or `stable`. It downloads all six files anonymously and compares their
+   bytes with the candidate. A retry preserves existing downloads. Investigate any
+   mismatch before proceeding. The publisher and promotion job each repeat this
+   comparison on every attempt. Never overwrite an archive referenced by npm.
+4. `smoke-native` installs the locked tarball offline on each target, indexes
+   a fixture and requires both the Action and CLI to report PASS and identify the
+   modified function.
+5. `publish` has only `id-token: write`. It verifies the transferred npm tarball
+   without a checkout and publishes it through npm trusted publishing.
+6. `registry-ready` waits up to 30 minutes for the public package to report the
+   tagged commit and the tarball's SHA-512. A retry also checks both before accepting
+   an existing package. `deliver` proves installation through fresh Codex and Claude Code
+   homes from the same tag.
+7. Only then can `promote` fast-forward `stable` and mark the prerelease as the
+   latest release. Promotions run one at a time and verify the resulting tag and
+   stable commit. The job's only write permission is `contents: write`.
 
 The jobs use Node 24 and pinned npm. The verification gate covers TypeScript, ESLint, Ruff,
 workflow analysis, Python 3.10 compilation and portability smoke, tests, and plugin artifacts.
 
-After that one-time registry setting, push the annotated release tag:
+After release authorization, push the annotated tag for the verified commit.
 
 ```bash
 git tag -a v<package-version> -m "semctx v<package-version>"
 git push origin v<package-version>
 ```
 
-The tag workflow publishes npm first, proves both hosts can install the immutable tag, then advances
-the automation-owned `stable` branch to that exact release commit and creates the GitHub Release.
-This ordering keeps `npx semctx@latest` and both
-plugin marketplaces on the same public version. Do not push `stable` manually. All steps are
-rerunnable only for the same commit: an existing npm version must expose a `gitHead` exactly equal
-to the tag commit before `stable` can move. An unchanged `stable` ref or GitHub Release is treated
-as already complete. npm trusted publishing also emits provenance automatically.
+If staging or a platform test fails, npm and the two stable channels remain unchanged.
+If host delivery fails after npm publication, the public package remains usable with
+the staged downloads. Keep users on the last known working release until the problem
+is resolved. Rerun only failed jobs with the original artifacts. If bytes have changed,
+prepare a new version. Never move a published tag or force the stable branch.
 
 npm can accept a package while its availability scan is still pending. A successful `publish`
 job is therefore followed by a separate read-only `registry-ready` job. If that wait times out,
@@ -103,7 +87,7 @@ unknown values explicitly. Semctx does not read private host configuration as a 
 The `deliver` job runs after npm availability and before `promote`. It installs from the immutable
 annotated release tag (`v<version>`) through each host's supported marketplace interface, then
 archives a versioned `stable_delivery_proof` artifact for 90 days. `promote` depends on that complete
-two-host witness before advancing `stable` or creating the GitHub Release. A failing candidate is
+two-host witness before advancing `stable` or promoting the prerelease. A failing candidate is
 therefore never exposed through the stable plugin channel.
 
 **What it proves, and in what order.** That a machine with nothing installed can obtain this exact
@@ -274,13 +258,8 @@ archives the exact `main` commit that supplied the verifier separately from the 
 refuses a dirty tracked verifier checkout immediately before execution. It
 holds no publish, tag, `stable` or Release permission; it only reads and uploads an artifact.
 
-Local/manual fallback remains:
-
-```bash
-npm login
-cd apps/cli
-npm publish --access public --provenance
-```
+Do not publish directly from `apps/cli`. Its developer build carries local binaries.
+Only the tag workflow creates the universal package from all four archives.
 
 The lockstep policy resolves the release-cadence decision in
 [#38](https://github.com/hoklims/semctx/issues/38): plugin-facing changes do not advance the plugin
@@ -288,19 +267,10 @@ version without advancing and publishing the npm CLI at the same version.
 
 ## Plugin runtime
 
-The Claude Code and Codex plugins ship one byte-identical committed Bun runtime across four
-root-level artifacts:
-
-| artifact | source | role |
-| --- | --- | --- |
-| `dist/semctx-mcp.js` | `packages/mcp-server/src/index.ts` | MCP server (agent tools) |
-| `dist/semctx.js` | `apps/cli/src/index.ts` | CLI for setup / verify / shell fallbacks |
-| `dist/semctx-shared.js` | shared imports from both entrypoints | fixed-name shared runtime chunk |
-| `dist/semctx-index-worker.js` | `packages/ts-analyzer/src/index-worker.ts` | standalone TypeScript index worker |
-
-Each `dist/` also carries the TypeScript standard-library declarations used by the analyzer, and
-the generated runtimes resolve them relative to the installed plugin directory rather than the
-build checkout:
+The Claude Code and Codex plugins ship byte-identical Node launchers generated by
+`scripts/build-plugin-runtime.ts`. Both `dist/semctx.js` and `dist/semctx-mcp.js` can
+use the same cached CLI executable. The latter starts it in MCP mode. The official
+archives contain a single copy of that executable.
 
 ```bash
 bun run plugin:build   # refresh tracked dist/* + host-generated control skills on both plugins
@@ -309,9 +279,7 @@ bun run plugin:check   # fail if any tracked artifact is missing or stale
 
 Artifact generation requires the repository-pinned Bun `1.4.3`; the build fails with an explicit
 version diagnostic otherwise. `plugin:check` compares the complete expected plugin artifact set
-and bytes: runtime JavaScript as one exact set and TypeScript declarations as another. A missing,
-stale, or extra generated file therefore fails CI. The fixed root name keeps the shared chunk
-portable and deterministic across Windows and Ubuntu.
+and bytes. Missing, stale or extra generated files fail CI.
 
 `plugin:build` also renders `plugins/*/skills/semctx-control/SKILL.md` from
 `plugins/shared/skills/semctx-control/SKILL.md`: Claude gets the `${CLAUDE_PLUGIN_ROOT}` CLI rung;
@@ -349,9 +317,8 @@ These surfaces must share the same `x.y.z` on every plugin/CLI release:
 | OMP extension package | `plugins/claude-code/package.json` |
 
 `plugins/plugin-parity.test.ts` fails CI when plugins, marketplace, MCP, app-services, the npm CLI
-package, or the OMP catalog/manifests diverge. The plugin MCP/CLI entries and shared runtime chunk
-are rebuilt together via `plugin:build` (same entrypoint sources). The npm CLI uses a separate
-`apps/cli` prepack bundle for CI/global installs — same version number, two packagers by design.
+package, or the OMP catalog/manifests diverge. The plugin launchers are rebuilt together via `plugin:build`.
+The npm launcher is built with `scripts/build-cli-package.ts --release-manifest`.
 
 Plugin, marketplace, MCP package and runtime versions move together. CI runs the freshness check,
 rejects build-machine paths, and performs a real stdio handshake (MCP) plus a packaged CLI smoke

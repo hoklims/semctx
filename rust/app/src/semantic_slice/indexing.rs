@@ -54,6 +54,10 @@ pub(crate) struct IndexingSemantics {
 
 impl IndexingSemantics {
     pub(crate) fn read(root: &Path) -> Result<Self, Failure> {
+        Self::read_with_model(root).map(|(semantics, _)| semantics)
+    }
+
+    pub(crate) fn read_with_model(root: &Path) -> Result<(Self, Value), Failure> {
         let inputs = source_tree::capture(root).map_err(|error| {
             if error == source_tree::CaptureError::InvalidActiveEntry {
                 return lifecycle_error("ACTIVE_CHANGE_POINTER_INVALID");
@@ -72,7 +76,7 @@ impl IndexingSemantics {
                 .map_err(|error| classified("SEMANTIC_MODEL_INVALID", error))?;
         }
         let [nodes, changes, relations] = collections;
-        let model = json!({
+        let mut model = json!({
             "nodes": nodes.into_values().collect::<Vec<_>>(),
             "changes": changes.into_values().collect::<Vec<_>>(),
             "refinementRelations": relations.into_values().collect::<Vec<_>>(),
@@ -82,13 +86,14 @@ impl IndexingSemantics {
         let lifecycle =
             inspect_lifecycle(root, &model, inputs.active.as_deref(), baseline.as_deref())
                 .map_err(|error| classified("SEMANTIC_LIFECYCLE_INVALID", error))?;
-        Ok(Self {
-            model_hash: model_hash(model)?,
+        let semantics = Self {
+            model_hash: model_hash(&mut model)?,
             stale_baseline: lifecycle["staleBaseline"] == true,
             inputs,
             baseline,
             lifecycle,
-        })
+        };
+        Ok((semantics, model))
     }
 
     pub(crate) fn require_current(&self, root: &Path) -> Result<(), Failure> {
@@ -215,7 +220,7 @@ pub(crate) fn normalize_item(item: &mut Value) -> Result<(), Failure> {
     Ok(())
 }
 
-fn model_hash(mut model: Value) -> Result<String, Failure> {
+fn model_hash(model: &mut Value) -> Result<String, Failure> {
     for field in ["nodes", "changes"] {
         for item in model[field]
             .as_array_mut()
@@ -223,7 +228,7 @@ fn model_hash(mut model: Value) -> Result<String, Failure> {
         {
             normalize_item(item)?;
         }
-        sort_fields(&mut model, field, &["id"])?;
+        sort_fields(model, field, &["id"])?;
     }
     for relation in model["refinementRelations"]
         .as_array_mut()
@@ -250,10 +255,10 @@ fn model_hash(mut model: Value) -> Result<String, Failure> {
                 })
         });
     }
-    sort_fields(&mut model, "refinementRelations", &["id"])?;
+    sort_fields(model, "refinementRelations", &["id"])?;
     let mut digest = Sha256::new();
     digest.update(b"semctx:semantic-model:v1\0");
-    digest.update(canonical_json(&model)?);
+    digest.update(canonical_json(model)?);
     Ok(format!("sha256:{:x}", digest.finalize()))
 }
 

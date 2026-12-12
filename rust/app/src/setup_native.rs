@@ -417,7 +417,7 @@ fn unsupported() -> io::Error {
     io::Error::other("outside native setup planning scope")
 }
 
-fn read_regular(path: &Path, limit: u64) -> io::Result<String> {
+pub(crate) fn read_regular(path: &Path, limit: u64) -> io::Result<String> {
     #[cfg(unix)]
     let file = {
         use rustix::fs::{Mode, OFlags, open};

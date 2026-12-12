@@ -348,6 +348,28 @@ describe("CI governance", () => {
 });
 
 describe("release governance", () => {
+  test("release provisions the same pinned navigation tools as CI before verification", () => {
+    const verify = job(releaseWorkflow, "verify");
+    const steps = verify.steps;
+    const nav = steps.findIndex((step) => step.name === "Provision pinned Rust navigation tests");
+    expect(nav).toBeGreaterThan(0);
+    expect(nav).toBeLessThan(steps.findIndex((step) => step.run === "bun run verify:pr -- --skip-diff"));
+    expect(unconditionalReleaseStep(steps[nav]!)).toBe(true);
+    const reference = job(ciWorkflow, "gates").steps.find((step) => step.name === "Provision pinned Rust navigation tests");
+    expect(reference?.run).toBeDefined();
+    expect(steps[nav]?.run).toBe(reference?.run);
+  });
+
+  test("the release Action must use the same downloaded binary as the npm launcher", () => {
+    const steps = job(releaseWorkflow, "smoke-native").steps;
+    const index = steps.findIndex((step) => step.uses === "$/packages/github-action");
+    const witness = steps[index + 1]!;
+    expect(index).toBeGreaterThan(0);
+    expect(unconditionalReleaseStep(witness)).toBe(true);
+    expect(witness.run).toContain('test -s "$RUNNER_TEMP/semctx-action-download/$asset"');
+    expect(witness.run).toContain('cmp "$installed" "$acquired"');
+  });
+
   test("replays published delivery proof without publication authority", () => {
     expect(Object.keys(stableDeliveryProofWorkflow.on)).toEqual(["workflow_dispatch"]);
     expect(stableDeliveryProofWorkflow.permissions).toEqual({});
@@ -479,7 +501,25 @@ describe("release governance", () => {
     expect(deliver.needs).toBe("registry-ready");
     expect(promote.permissions).toEqual({ contents: "write" });
     expect(publish.environment).toBe("npm");
-    expect(publish.needs).toBe("pack-npm");
+    const assets = job(releaseWorkflow, "stage-assets");
+    const smoke = job(releaseWorkflow, "smoke-native");
+    expect(assets.permissions).toEqual({ contents: "write" });
+    expect(assets.needs).toBe("pack-npm");
+    expect(smoke.permissions).toEqual({ contents: "read" });
+    expect(smoke.needs).toBe("stage-assets");
+    expect(publish.needs).toBe("smoke-native");
+    for (const candidate of [assets, smoke]) {
+      expect(candidate.if).toBeUndefined();
+      expect(candidate["continue-on-error"]).toBeUndefined();
+      expect(candidate.steps.every((step) => step.if === undefined && step["continue-on-error"] === undefined)).toBe(true);
+      expect(candidate.steps[0]?.uses).toBe(CHECKOUT.replace(/ # .*/, ""));
+      expect(candidate.steps[0]?.with).toEqual({
+        ref: "${{ github.sha }}",
+        "fetch-depth": 1,
+        "persist-credentials": false,
+      });
+    }
+    expect(smoke.steps.some((step) => step.uses === "$/packages/github-action")).toBe(true);
     expect(promote.needs).toBe("deliver");
     expect(verify["timeout-minutes"]).toBe(60);
     expect(publish["timeout-minutes"]).toBe(10);
@@ -501,7 +541,8 @@ describe("release governance", () => {
     expect(release).toContain("package-manager-cache: false");
     expect(release).toContain("no-cache: true");
     expect(release).toContain('"verifierSha": "$GITHUB_SHA"');
-    expect(unpinnedActions(releaseWorkflow)).toEqual([]);
+    // GitHub resolves the self-repository reference at the running workflow commit.
+    expect(unpinnedActions(releaseWorkflow)).toEqual(["$/packages/github-action"]);
     expect(bunSteps).toHaveLength(4);
     expect(bunSteps.map((step) => step.with?.["bun-version"])).toEqual([
       "1.4.3",
@@ -643,7 +684,9 @@ describe("release governance", () => {
       "fetch-depth": 1,
       "persist-credentials": false,
     });
-    const releaseStep = promote.steps.find((step) => step.name === "Create the GitHub Release after candidate delivery is proven");
+    const releaseStep = job(releaseWorkflow, "stage-assets").steps.find(
+      (step) => step.name === "Stage native downloads as a prerelease before npm",
+    );
     expect(releaseStep?.run).toContain('notes_file="docs/releases/v$version.md"');
     expect(releaseStep?.run).toContain('test -s "$notes_file"');
     expect(releaseStep?.run).toContain('--verify-tag --notes-file "$notes_file"');

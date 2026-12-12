@@ -47,7 +47,7 @@ fn symbol(id: &str) -> Option<Symbol<'_>> {
 }
 
 #[derive(Default)]
-struct Index<'a> {
+pub(crate) struct Index<'a> {
     nodes: BTreeSet<&'a str>,
     files: BTreeMap<&'a str, Vec<&'a str>>,
     claims: BTreeSet<&'a str>,
@@ -72,7 +72,7 @@ fn name_key(path: &str, kind: &str, name: &str) -> String {
 }
 
 impl<'a> Index<'a> {
-    fn new(facts: &'a Value) -> Self {
+    pub(crate) fn new(facts: &'a Value) -> Self {
         let mut index = Self::default();
         for node in values(&facts["graph"], "nodes") {
             let id = string(node, "id");
@@ -109,7 +109,11 @@ impl<'a> Index<'a> {
             .collect()
     }
 
-    fn resolve(&self, link: &Value) -> Value {
+    pub(crate) fn contains_node(&self, id: &str) -> bool {
+        self.nodes.contains(id)
+    }
+
+    pub(crate) fn resolve(&self, link: &Value) -> Value {
         let reference = string(link, "ref");
         let (resolved, code, reason) = match string(link, "kind") {
             "symbol" => return self.resolve_symbol(reference),
@@ -147,8 +151,11 @@ impl<'a> Index<'a> {
             .get(&name_key(path, kind, name))
             .map(Vec::as_slice)
             .unwrap_or_default();
-        if self.nodes.contains(reference) || by_name.len() == 1 {
-            return json!({"resolved":true,"legacy":true});
+        if self.nodes.contains(reference) {
+            return json!({"resolved":true,"legacy":true,"target":reference});
+        }
+        if let [id] = by_name {
+            return json!({"resolved":true,"legacy":true,"target":id});
         }
         if by_name.len() > 1 {
             return unresolved(
@@ -232,6 +239,35 @@ impl<'a> Index<'a> {
             "symbol node id not found in the graph",
             elsewhere,
         )
+    }
+}
+
+// A resolved fact need not have a coordinate. Only files can fan out to
+// multiple repository nodes. Legacy anchors must use the resolver's exact match.
+pub(crate) fn coordinate_resolver(
+    facts: &Value,
+) -> impl Fn(&Value) -> Result<Vec<String>, Value> + '_ {
+    let index = Index::new(facts);
+    move |link| {
+        let resolution = index.resolve(link);
+        if resolution["resolved"] != true {
+            return Err(resolution);
+        }
+        let reference = string(link, "ref");
+        Ok(match string(link, "kind") {
+            "claim" | "evidence" => Vec::new(),
+            "file" => index.files[reference]
+                .iter()
+                .copied()
+                .map(str::to_owned)
+                .collect(),
+            _ => vec![
+                resolution["target"]
+                    .as_str()
+                    .unwrap_or(reference)
+                    .to_owned(),
+            ],
+        })
     }
 }
 

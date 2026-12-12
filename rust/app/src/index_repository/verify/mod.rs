@@ -36,6 +36,7 @@ const ADMISSIBLE_STATUS_REASONS: &[&str] = &[
 
 struct VerificationOutcome {
     report: Value,
+    semantic_policy: Value,
     impacted_nodes: usize,
     source_label: String,
     head_sha: String,
@@ -114,6 +115,13 @@ pub(crate) fn run(raw_args: &[OsString]) -> Option<i32> {
             return Some(emit_error(&coded(code, error)));
         }
     };
+    // Reject invalid destinations before range analysis can start a companion.
+    // The destination is checked again at publication in case the path changed.
+    if let Some(requested) = output_path
+        && let Err(error) = validate_output_path(&canonical_root, requested)
+    {
+        return Some(emit_error(&error));
+    }
     let record_ctx = if record_flag {
         match record::capture_before(&canonical_root) {
             Ok(ctx) => Some(ctx),
@@ -193,7 +201,7 @@ pub(crate) fn verify_diff_for_command(
     staged: bool,
     from_file: Option<&str>,
     provided_diff: Option<&str>,
-) -> Result<Value, Failure> {
+) -> Result<(Value, Value), Failure> {
     let spec = if let Some(diff) = provided_diff {
         source::SourceSpec::Provided {
             diff: diff.to_owned(),
@@ -219,7 +227,7 @@ pub(crate) fn verify_diff_for_command(
         source::SourceSpec::WorkingTree
     };
     let outcome = execute_verify(root, spec, true)?;
-    Ok(outcome.report)
+    Ok((outcome.report, outcome.semantic_policy))
 }
 
 pub(crate) fn mcp_report(root: &Path, request: &Value) -> Value {
@@ -309,7 +317,7 @@ fn execute_verify_inner(
     report["range"] = json!(resolved.range);
 
     if let Some(merge_base) = resolved.merge_base.as_deref() {
-        guards::apply_lost_guards(&root, &config, merge_base, &resolved.diff, &parsed, report)?;
+        guards::apply_lost_guards(&root, &config, merge_base, &rows, &parsed, report)?;
     }
 
     let observed_status = status::observe_detailed(&root, recovery_mode)?;
@@ -352,6 +360,7 @@ fn execute_verify_inner(
     };
     let outcome = VerificationOutcome {
         report: computed.report,
+        semantic_policy: config["semantic"].clone(),
         impacted_nodes: computed.impacted_nodes,
         source_label: resolved.label,
         head_sha: resolved_head,
