@@ -298,12 +298,8 @@ const PLUGIN_LIST: &[&str] = &["plugin", "list", "--json"];
 const CODEX_PLUGIN: &str = "semctx-control@semctx-stable";
 const CLAUDE_PLUGIN: &str = "semctx@semctx-stable";
 
-fn run_host_cmd(
-    program: &Path,
-    args: &[&str],
-    cwd: &Path,
-) -> std::io::Result<std::process::Output> {
-    let mut command = if cfg!(windows)
+fn host_command(program: &Path) -> Command {
+    if cfg!(windows)
         && program
             .extension()
             .and_then(|e| e.to_str())
@@ -314,10 +310,17 @@ fn run_host_cmd(
         cmd
     } else {
         Command::new(program)
-    };
+    }
+}
+
+fn run_host_cmd(
+    program: &Path,
+    args: &[&str],
+    cwd: &Path,
+) -> std::io::Result<std::process::Output> {
     let seconds = if args == PLUGIN_LIST { 5 } else { 120 };
     semctx_git_observation::command_output(
-        command.args(args).current_dir(cwd),
+        host_command(program).args(args).current_dir(cwd),
         std::time::Duration::from_secs(seconds),
         2 * 1024 * 1024,
     )
@@ -353,6 +356,7 @@ fn installed_version_matches(host: &str, bytes: &[u8]) -> bool {
         && plugin["version"] == env!("SEMCTX_CLI_VERSION")
 }
 
+mod interface;
 mod inventory;
 
 // The MCP preflight describes a default, empty project. An upgrade can
@@ -439,6 +443,8 @@ struct HostPlan {
     program: Option<PathBuf>,
     status: &'static str,
     expected: Option<inventory::Inventory>,
+    probes: Vec<Value>,
+    reason: Option<&'static str>,
 }
 
 impl HostPlan {
@@ -459,6 +465,8 @@ impl HostPlan {
             program,
             status,
             expected: None,
+            probes: Vec::new(),
+            reason: matches!(status, "missing" | "not-detected").then_some("HOST_NOT_DETECTED"),
         }
     }
 
@@ -482,6 +490,17 @@ impl HostPlan {
 
     fn blocked(&self) -> bool {
         matches!(self.status, "failed" | "conflict" | "missing")
+    }
+
+    fn check_interface(&mut self) {
+        if let Some(program) = &self.program
+            && self.status == "planned"
+        {
+            self.reason = interface::check(self.name, program, &mut self.probes);
+            if self.reason.is_some() {
+                self.status = "failed";
+            }
+        }
     }
 
     fn apply(&mut self, root: &Path, steps: &mut Vec<Value>) {
@@ -577,11 +596,17 @@ impl HostPlan {
 
     fn report(&self, steps: &[Value]) -> Value {
         let mut host = json!({"status":self.status,"version":null,
+            "inventoryProbes":self.probes,"reason":self.reason,
+            "interfaceUnsupported":self.reason==Some(interface::UNSUPPORTED),
             "restartRequired":matches!(self.status,"installed"|"updated"),
             "steps":steps.iter().filter(|step|step["host"]==self.name).collect::<Vec<_>>(),
         });
         if self.blocked() {
             host["error"] = json!(match self.status {
+                _ if self.reason == Some(interface::UNSUPPORTED) =>
+                    "host CLI does not support the plugin commands",
+                _ if !self.probes.is_empty() && self.reason.is_some() =>
+                    "host inventory query failed",
                 "missing" => "requested host executable is not on PATH",
                 "conflict" =>
                     "resolve the conflicting marketplace, plugin registration or override before retrying",
@@ -644,6 +669,19 @@ pub(super) fn run_install(args: &ParsedArgs<'_>) -> Option<i32> {
             }
         }
     }
+    // Applying starts here. The declarative preflight and all preview/refusal
+    // paths above must remain free of host commands.
+    let mut workspace_changed = false;
+    if !failed {
+        for plan in &mut plans {
+            plan.check_interface();
+        }
+        workspace_changed = workspace(&root) != planned;
+        for plan in &mut plans {
+            plan.inspect(cwd);
+        }
+        failed = workspace_changed || plans.iter().any(HostPlan::blocked);
+    }
     if !failed {
         for plan in &mut plans {
             plan.apply(cwd, &mut steps);
@@ -654,6 +692,7 @@ pub(super) fn run_install(args: &ParsedArgs<'_>) -> Option<i32> {
         }
     }
     let setup_status = match &planned {
+        _ if workspace_changed => "failed",
         Err(()) => "failed",
         _ if failed => "skipped",
         Ok(None) => "not-a-repository",
@@ -667,12 +706,21 @@ pub(super) fn run_install(args: &ParsedArgs<'_>) -> Option<i32> {
         Ok(Some(_)) => "failed",
     };
     failed |= setup_status == "failed";
-    let next = match setup_status {
+    let mut next = match setup_status {
         "not-a-repository" => vec!["open a Git repository and run 'semctx setup'"],
         "failed" => vec!["check Git and run 'semctx setup --dry-run' at the repository root"],
         "skipped" => vec!["check the requested hosts and their plugin settings before retrying"],
         _ => vec!["restart the host to load the installed plugin"],
     };
+    for plan in &plans {
+        if plan.reason == Some(interface::UNSUPPORTED) {
+            next.insert(0, if plan.name=="codex" {
+                "Codex does not support the plugin commands. Update the Codex CLI before retrying"
+            } else {
+                "Claude Code does not support the plugin commands. Update Claude Code before retrying"
+            });
+        }
+    }
     let workspace = json!({"status":setup_status,"root":planned.ok().flatten()});
     let report = json!({
         "schemaVersion":1,"host":host_arg,"selection":host_arg,"dryRun":false,
