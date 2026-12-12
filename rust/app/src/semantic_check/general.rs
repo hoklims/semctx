@@ -17,6 +17,8 @@ mod lifecycle;
 mod links;
 mod render;
 
+pub(crate) use links::Index as RepositoryLinkIndex;
+
 const REASONS: &[&str] = &[
     "SEMANTIC_DSL_INVALID",
     "DUPLICATE_SEMANTIC_ID",
