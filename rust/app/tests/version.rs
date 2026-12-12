@@ -32,6 +32,12 @@ fn generated_action_uses_the_cli_release_tag() -> io::Result<()> {
             workflow.lines().any(|line| line.trim() == expected),
             "{workflow}"
         );
+        assert!(
+            workflow
+                .lines()
+                .any(|line| line.trim() == "head: ${{ github.sha }}"),
+            "{workflow}"
+        );
         std::fs::remove_file(path)?;
     }
     Ok(())
