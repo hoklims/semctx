@@ -497,6 +497,12 @@ describe("release governance", () => {
     });
     expect(rehearsal.steps.every(unconditionalReleaseStep)).toBe(true);
     expect(rehearsal.steps[call + 1]?.run).toContain("sym:function:src/value.ts:value");
+    const download = rehearsal.steps[call + 2];
+    expect(download?.uses).toBe(DOWNLOAD_ARTIFACT.replace(/ # .*/, ""));
+    expect(download?.with).toEqual({ name: "semctx-report", path: "${{ runner.temp }}/rehearsal-report" });
+    expect(rehearsal.steps[call + 3]?.run?.trim()).toBe(
+      'cmp consumer-fixture/verify.json "$RUNNER_TEMP/rehearsal-report/verify.json"',
+    );
   });
 
   test("replays published delivery proof without publication authority", () => {

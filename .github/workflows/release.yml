@@ -186,6 +186,14 @@ jobs:
                 !report.changedSymbols?.some(s => s.id === "sym:function:src/value.ts:value")) {
               throw new Error("unexpected release branch verification result");
             }'
+      - name: Download the report uploaded by the Action
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: semctx-report
+          path: ${{ runner.temp }}/rehearsal-report
+      - name: Check that the uploaded report matches the verified report
+        shell: bash
+        run: cmp consumer-fixture/verify.json "$RUNNER_TEMP/rehearsal-report/verify.json"
 
   build-native:
     name: build native platform bundle (${{ matrix.target }})
