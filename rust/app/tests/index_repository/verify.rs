@@ -980,6 +980,11 @@ fn verify_diff_large_archive_refuses_json_module_reads_outside_selection() {
             "",
             r#"{"compilerOptions":{"paths":{"@runtime":["./runtime.json"]}}}"#,
         ),
+        (
+            "import data from '@data/time.json'; export const amount = data.amount;\n",
+            "",
+            r#"{"compilerOptions":{"paths":{"@data/*":["./run*"]}}}"#,
+        ),
     ] {
         fs::write(root.join("src/service.ts"), source).unwrap();
         fs::write(root.join("src/dependency.js"), dependency).unwrap();

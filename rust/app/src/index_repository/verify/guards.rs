@@ -231,6 +231,60 @@ fn materialize_commit_tree(
     Ok(names_only)
 }
 
+// A wildcard may supply a suffix, a full filename or a nested path. A
+// literal suffix after the final star must still match the resulting name.
+fn check_mapping(names: &HashSet<String>, target: &str) -> Result<(), Failure> {
+    let target = target.to_lowercase().replace('\\', "/");
+    let basename = target.rsplit('/').next().unwrap_or(&target);
+    let matched = if let Some((_, suffix)) = basename.rsplit_once('*') {
+        names
+            .iter()
+            .filter(|name| name.ends_with(".json") && name.ends_with(suffix))
+            .min()
+    } else {
+        names.get(basename)
+    };
+    if let Some(name) = matched {
+        return Err(coded(
+            "GIT_ERROR",
+            format!("base mapping could require omitted input: {name}"),
+        ));
+    }
+    Ok(())
+}
+
+fn forwards_filename(pattern: &str) -> bool {
+    pattern == "*" || pattern.strip_suffix("/*").is_some_and(|p| !p.contains('*'))
+}
+
+fn check_mapping_values(
+    names: &HashSet<String>,
+    value: &Value,
+    incoming_filename: bool,
+) -> Result<(), Failure> {
+    match value {
+        // A mapping like "./locales/*" => "./src/locales/*" carries the
+        // imported basename unchanged. The retained module scan checks it.
+        Value::String(target) if incoming_filename && forwards_filename(target) => Ok(()),
+        Value::String(target) => check_mapping(names, target),
+        Value::Array(values) => values
+            .iter()
+            .try_for_each(|v| check_mapping_values(names, v, incoming_filename)),
+        Value::Object(map) => map.iter().try_for_each(|(key, v)| {
+            check_mapping_values(
+                names,
+                v,
+                if key.contains('*') {
+                    forwards_filename(key)
+                } else {
+                    incoming_filename
+                },
+            )
+        }),
+        _ => Ok(()),
+    }
+}
+
 // The compiler follows references and JSON modules even from dependencies
 // outside the discovery ledger. Scan all retained blobs, including unselected
 // dependencies. A basename match is deliberately conservative across directories.
@@ -294,6 +348,29 @@ fn check_indirect_references(
             && bytes
                 .windows(b"compilerOptions".len())
                 .any(|s| s == b"compilerOptions"));
+    // Only the values of resolver fields are targets. Package files lists,
+    // script arguments and path alias keys can contain unrelated globs.
+    if settings && let Ok(json) = serde_json::from_slice::<Value>(bytes) {
+        check_mapping_values(names, &json["compilerOptions"]["paths"], false)?;
+        check_mapping_values(names, &json["extends"], false)?;
+        if filename == "package.json" {
+            for key in [
+                "exports",
+                "imports",
+                "main",
+                "types",
+                "typings",
+                "typesVersions",
+                "module",
+                "browser",
+            ] {
+                check_mapping_values(names, &json[key], false)?;
+            }
+        }
+        return Ok(());
+    }
+    // JSON with comments can still be valid compiler configuration. Retain
+    // the conservative string check when strict JSON decoding is unavailable.
     let literals = if settings { &SETTINGS } else { &MODULES };
     for fields in literals.captures_iter(bytes) {
         let (_, [raw]) = fields.extract();
@@ -311,17 +388,11 @@ fn check_indirect_references(
                     .to_owned()
             }
         });
-        if settings
-            && decoded.contains('*')
-            && decoded.ends_with(".json")
-            && names.iter().any(|name| name.ends_with(".json"))
-        {
-            return Err(coded(
-                "GIT_ERROR",
-                format!("base JSON mapping could require omitted input: {decoded}"),
-            ));
+        if settings {
+            check_mapping(names, &decoded)?;
+        } else {
+            check(&decoded)?;
         }
-        check(&decoded)?;
     }
     Ok(())
 }
@@ -594,6 +665,21 @@ fn symbol_key(rule: &str, node: &Value) -> (String, String, String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn computed_json_aliases_check_targets_instead_of_packaging_globs() {
+        let names = HashSet::from(["prefix-runtime.json".to_owned()]);
+        let mapping = br#"{"compilerOptions":{"paths":{"@data/*":["./data/prefix-*"]}}}"#;
+        assert!(check_indirect_references(&names, "tsconfig.json", mapping).is_err());
+        let package = br#"{"files":["dist/*.json"],"exports":{"./*":"./lib/*.js"}}"#;
+        check_indirect_references(&names, "package.json", package).unwrap();
+        let package = br#"{"exports":{"./*":{"default":"./data/prefix-*"}}}"#;
+        assert!(check_indirect_references(&names, "package.json", package).is_err());
+        let package = br#"{"exports":{"./locales/*":{"default":"./src/locales/*"}}}"#;
+        check_indirect_references(&names, "package.json", package).unwrap();
+        let package = br#"{"exports":{"./locales/pre*":{"default":"./src/locales/*"}}}"#;
+        assert!(check_indirect_references(&names, "package.json", package).is_err());
+    }
 
     #[test]
     fn omitted_json_must_not_feed_the_module_resolver() {
