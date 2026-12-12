@@ -47,7 +47,7 @@ fn symbol(id: &str) -> Option<Symbol<'_>> {
 }
 
 #[derive(Default)]
-struct Index<'a> {
+pub(crate) struct Index<'a> {
     nodes: BTreeSet<&'a str>,
     files: BTreeMap<&'a str, Vec<&'a str>>,
     claims: BTreeSet<&'a str>,
@@ -72,7 +72,7 @@ fn name_key(path: &str, kind: &str, name: &str) -> String {
 }
 
 impl<'a> Index<'a> {
-    fn new(facts: &'a Value) -> Self {
+    pub(crate) fn new(facts: &'a Value) -> Self {
         let mut index = Self::default();
         for node in values(&facts["graph"], "nodes") {
             let id = string(node, "id");
@@ -109,7 +109,11 @@ impl<'a> Index<'a> {
             .collect()
     }
 
-    fn resolve(&self, link: &Value) -> Value {
+    pub(crate) fn contains_node(&self, id: &str) -> bool {
+        self.nodes.contains(id)
+    }
+
+    pub(crate) fn resolve(&self, link: &Value) -> Value {
         let reference = string(link, "ref");
         let (resolved, code, reason) = match string(link, "kind") {
             "symbol" => return self.resolve_symbol(reference),

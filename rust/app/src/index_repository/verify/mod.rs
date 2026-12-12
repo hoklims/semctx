@@ -36,6 +36,7 @@ const ADMISSIBLE_STATUS_REASONS: &[&str] = &[
 
 struct VerificationOutcome {
     report: Value,
+    semantic_policy: Value,
     impacted_nodes: usize,
     source_label: String,
     head_sha: String,
@@ -193,7 +194,7 @@ pub(crate) fn verify_diff_for_command(
     staged: bool,
     from_file: Option<&str>,
     provided_diff: Option<&str>,
-) -> Result<Value, Failure> {
+) -> Result<(Value, Value), Failure> {
     let spec = if let Some(diff) = provided_diff {
         source::SourceSpec::Provided {
             diff: diff.to_owned(),
@@ -219,7 +220,7 @@ pub(crate) fn verify_diff_for_command(
         source::SourceSpec::WorkingTree
     };
     let outcome = execute_verify(root, spec, true)?;
-    Ok(outcome.report)
+    Ok((outcome.report, outcome.semantic_policy))
 }
 
 pub(crate) fn mcp_report(root: &Path, request: &Value) -> Value {
@@ -352,6 +353,7 @@ fn execute_verify_inner(
     };
     let outcome = VerificationOutcome {
         report: computed.report,
+        semantic_policy: config["semantic"].clone(),
         impacted_nodes: computed.impacted_nodes,
         source_label: resolved.label,
         head_sha: resolved_head,
