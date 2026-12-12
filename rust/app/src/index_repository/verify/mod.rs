@@ -310,7 +310,7 @@ fn execute_verify_inner(
     report["range"] = json!(resolved.range);
 
     if let Some(merge_base) = resolved.merge_base.as_deref() {
-        guards::apply_lost_guards(&root, &config, merge_base, &resolved.diff, &parsed, report)?;
+        guards::apply_lost_guards(&root, &config, merge_base, &rows, &parsed, report)?;
     }
 
     let observed_status = status::observe_detailed(&root, recovery_mode)?;

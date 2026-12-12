@@ -3,7 +3,7 @@
 mod general;
 mod patch;
 
-pub use general::{DiffVerification, NodeRangeSide, compute_diff};
+pub use general::{DiffVerification, NodeRangeSide, compute_diff, compute_range_base};
 
 use semctx_co_change::CoChange;
 pub use semctx_observed_diff::DiffHunk;
@@ -358,6 +358,7 @@ pub fn compute_provided_globs_v2_diff(
         &[],
         Source::Provided { partial: &partial },
         ConfigScope::GlobsV2,
+        None,
     )?
     .report)
 }
@@ -899,6 +900,7 @@ fn compute_legacy(
         co_changes,
         source,
         config_scope,
+        None,
     )
 }
 
@@ -910,6 +912,7 @@ fn compute_verification<'a>(
     co_changes: &[CoChange],
     source: Source<'_>,
     config_scope: ConfigScope<'_>,
+    head: Option<&general::HeadCoverage<'_>>,
 ) -> Result<LegacyVerification, VerifyDiffError> {
     let config = Config::deserialize(config).map_err(|_| VerifyDiffError::UnsupportedConfig)?;
     let valid_config = match config_scope {
@@ -1021,7 +1024,10 @@ fn compute_verification<'a>(
     let untested: Vec<_> = impacted_nodes
         .iter()
         .copied()
-        .filter(|node| index.out(node.id, "tested_by").is_empty())
+        .filter(|node| match head {
+            Some(coverage) => !coverage.tested(node, &index),
+            None => index.out(node.id, "tested_by").is_empty(),
+        })
         .collect();
     let (mut findings, mut block_count, mut warn_count) = findings(
         &config.blocking_rules,
@@ -1029,6 +1035,7 @@ fn compute_verification<'a>(
         &impacted_nodes,
         &untested,
         conflicts.len(),
+        head,
     );
     let mut unknowns = unknowns(files.is_empty(), &invariant_claims, &untested, &index);
     let head = if matches!(source, Source::Provided { .. }) {
@@ -1133,6 +1140,7 @@ fn findings<'a>(
     impacted: &[&Node<'a>],
     untested: &[&Node<'a>],
     conflict_count: usize,
+    head: Option<&general::HeadCoverage<'_>>,
 ) -> (Vec<Value>, usize, usize) {
     let mut tiers = HashMap::new();
     for rule in rules {
@@ -1157,6 +1165,7 @@ fn findings<'a>(
                     .iter()
                     .copied()
                     .filter(|node| matches_rule(rule.when, node, index))
+                    .filter(|node| !head.is_some_and(|coverage| coverage.reported(rule.when, node)))
                     .collect();
                 if nodes.is_empty() {
                     continue;

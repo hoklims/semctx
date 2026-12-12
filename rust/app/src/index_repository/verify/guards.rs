@@ -3,7 +3,7 @@ use semctx_git_observation::{git_object_output, git_object_output_with_stdin};
 use semctx_index_publication::canonical_repository_path;
 use semctx_observed_diff::{DiffStatus, ParsedDiffChanges};
 use semctx_typescript_index::{capture_native_analysis_inputs, extract_native_analysis};
-use semctx_verify_diff::{NodeRangeSide, compute_diff};
+use semctx_verify_diff::compute_range_base;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
@@ -17,7 +17,7 @@ pub(super) fn apply_lost_guards(
     root: &Path,
     config: &Value,
     merge_base: &str,
-    patch: &[u8],
+    head_rows: &Value,
     changes: &ParsedDiffChanges,
     report: &mut Value,
 ) -> Result<(), Failure> {
@@ -63,9 +63,9 @@ pub(super) fn apply_lost_guards(
     let extracted =
         extract_native_analysis(&mut extractor()?, &captured.request, EXTRACTOR_TIMEOUT)
             .map_err(|error| coded("ANALYSIS_FAILED", error))?;
-    let base_diff = compute_diff(patch, &extracted.rows, config, NodeRangeSide::Old, &[])
+    let base_diff = compute_range_base(changes, &extracted.rows, head_rows, report, config)
         .map_err(|error| coded("INVALID_TASK_INPUT", error))?;
-    merge_lost_findings(report, &base_diff.report, &extracted.rows);
+    merge_lost_findings(report, &base_diff, &extracted.rows);
     Ok(())
 }
 

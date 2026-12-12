@@ -1,5 +1,5 @@
-use semctx_observed_diff::{DiffStatus, UnscopedReason};
-use semctx_verify_diff::{NodeRangeSide, VerifyDiffError, compute_diff};
+use semctx_observed_diff::{DiffStatus, UnscopedReason, parse_unified_diff_changes};
+use semctx_verify_diff::{NodeRangeSide, VerifyDiffError, compute_diff, compute_range_base};
 use serde_json::{Value, json};
 
 fn facts(path: &str, start: u32, end: u32) -> Value {
@@ -154,5 +154,69 @@ fn orders_unicode_paths_by_utf16_and_preserves_a_valid_empty_diff() {
     assert_eq!(
         result.report["unknowns"],
         json!(["No changes detected in the diff."])
+    );
+}
+
+fn add_test(rows: &mut Value, symbol: &str) {
+    rows["graph"]["nodes"].as_array_mut().unwrap().push(json!({
+        "id":"test:guard","kind":"test","name":"guard.test.ts",
+        "filePath":"test/guard.test.ts","tags":[],"evidence":[]
+    }));
+    rows["graph"]["edges"] = json!([{"kind":"tested_by", "from":symbol, "to":"test:guard"}]);
+}
+
+#[test]
+fn deleted_guard_keeps_only_a_surviving_test() {
+    let patch = b"--- a/guard.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n";
+    let changes = parse_unified_diff_changes(patch).unwrap();
+    let mut base = facts("guard.ts", 1, 1);
+    add_test(&mut base, "fn:guard");
+    let mut head = json!({"graph":{"nodes":[],"edges":[]}, "claims":[]});
+    let verify = |rows: &Value| {
+        compute_range_base(&changes, &base, rows, &json!({"findings":[]}), &config()).unwrap()
+    };
+    assert_eq!(verify(&head)["verdict"], "BLOCK");
+    head["graph"]["nodes"] = json!([base["graph"]["nodes"][1]]);
+    assert_eq!(verify(&head)["verdict"], "PASS");
+    head["graph"]["nodes"][0]["kind"] = json!("module");
+    assert_eq!(verify(&head)["verdict"], "BLOCK");
+}
+
+#[test]
+fn renamed_symbol_needs_a_unique_tested_counterpart_at_the_new_path() {
+    let changes =
+        parse_unified_diff_changes(b"--- a/old.ts\n+++ b/new.ts\n@@ -1 +1 @@\n-old\n+new\n")
+            .unwrap();
+    let base = facts("old.ts", 1, 1);
+    let mut head = facts("new.ts", 1, 1);
+    head["graph"]["nodes"][0]["id"] = json!("fn:new");
+    let verify = |rows: &Value| {
+        compute_range_base(&changes, &base, rows, &json!({"findings":[]}), &config()).unwrap()
+    };
+    assert_eq!(verify(&head)["verdict"], "BLOCK");
+    add_test(&mut head, "fn:new");
+    assert_eq!(verify(&head)["verdict"], "PASS");
+    let mut other = head["graph"]["nodes"][0].clone();
+    other["id"] = json!("fn:other");
+    head["graph"]["nodes"].as_array_mut().unwrap().push(other);
+    assert_eq!(verify(&head)["verdict"], "BLOCK");
+}
+
+#[test]
+fn base_recovery_drops_only_the_symbols_already_reported_for_the_same_rule() {
+    let changes =
+        parse_unified_diff_changes(b"--- a/guard.ts\n+++ b/guard.ts\n@@ -1 +1 @@\n-old\n+new\n")
+            .unwrap();
+    let mut base = facts("guard.ts", 1, 1);
+    let mut second = base["graph"]["nodes"][0].clone();
+    second["id"] = json!("fn:other");
+    second["name"] = json!("other");
+    base["graph"]["nodes"].as_array_mut().unwrap().push(second);
+    let report = json!({"findings":[{"rule":"security_surface_without_verification","nodeIds":["fn:guard"]},{"rule":"invariant_touched_without_test","nodeIds":["fn:other"]}]});
+    let recovered = compute_range_base(&changes, &base, &base, &report, &config()).unwrap();
+    assert_eq!(recovered["findings"][0]["nodeIds"], json!(["fn:other"]));
+    assert_eq!(
+        recovered["findings"][0]["message"],
+        "security surface changed without verification: other"
     );
 }
