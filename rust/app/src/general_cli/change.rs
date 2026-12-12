@@ -376,6 +376,12 @@ fn collect_invariant_footprint(
         let Some(r) = link["ref"].as_str() else {
             continue;
         };
+        let resolved = links.resolve(link);
+        if resolved["resolved"] != true {
+            continue;
+        }
+        // Line-bearing legacy anchors resolve to an unambiguous canonical ID.
+        let r = resolved["target"].as_str().unwrap_or(r);
         if !links.contains_node(r) {
             continue;
         }
