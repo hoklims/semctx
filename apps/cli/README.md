@@ -1,7 +1,7 @@
 # semctx
 
 <!-- semctx:compatibility:start -->
-Semctx **0.5.1** requires **Node >=22.12.0**.
+Semctx **0.5.2** requires **Node >=22.12.0**.
 The supported, tested host baseline is **Codex 0.147.0** and
 **Claude Code 2.1.229**. Other host versions are **unknown** until tested;
 these pins do not claim the earliest historically compatible versions.
