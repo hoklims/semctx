@@ -115,10 +115,17 @@ jobs:
             sudo apt-get install --no-install-recommends -y ripgrep
           fi
           rg --version
+      - name: Build the native transport fixture
+        if: matrix.group == 'rust-tools'
+        shell: bash
+        run: |
+          cargo build --manifest-path tools/gates/Cargo.toml --locked --release --bin semctx-gates-fixture
+          test -x "$GITHUB_WORKSPACE/tools/gates/target/release/semctx-gates-fixture"
       - name: Run the assigned source checks
         shell: bash
         env:
           SEMCTX_PROCESS_HELPER: ${{ github.workspace }}/tools/gates/target/release/semctx-gates
+          SEMCTX_TRANSPORT_FIXTURE: ${{ github.workspace }}/tools/gates/target/release/semctx-gates-fixture
           GROUP_NAME: ${{ matrix.group }}
           GROUP_INDEX: ${{ strategy.job-index }}
           GROUP_TOTAL: ${{ strategy.job-total }}

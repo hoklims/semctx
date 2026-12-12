@@ -388,6 +388,23 @@ describe("release governance", () => {
     expect(releaseVerificationProblems(missing)).toContain("missing process supervisor for Rust tests");
   });
 
+  test("release builds the transport fixture beside the supervisor on a clean Rust worker", () => {
+    const steps = job(releaseWorkflow, "verify").steps;
+    const fixture = steps.findIndex(step => step.name === "Build the native transport fixture");
+    const check = steps.findIndex(step => step.run === releaseVerifier);
+    const toolchain = steps.findIndex(step => step.name === "Provision the pinned Rust verification toolchain");
+    expect(toolchain).toBeGreaterThan(0);
+    expect(fixture).toBeGreaterThan(toolchain);
+    expect(fixture).toBeLessThan(check);
+    expect(steps[fixture]!.if).toBe("matrix.group == 'rust-tools'");
+    expect(steps[fixture]!["continue-on-error"]).toBeUndefined();
+    expect(steps[fixture]!.shell).toBe("bash");
+    expect(steps[fixture]!.run?.trim()).toBe(
+      'cargo build --manifest-path tools/gates/Cargo.toml --locked --release --bin semctx-gates-fixture\ntest -x "$GITHUB_WORKSPACE/tools/gates/target/release/semctx-gates-fixture"',
+    );
+    expect(steps[check]!.env?.SEMCTX_TRANSPORT_FIXTURE).toBe("${{ github.workspace }}/tools/gates/target/release/semctx-gates-fixture");
+  });
+
   test("a release branch can run all checks but only a verified tag can start builds", () => {
     expect(releaseWorkflow.on).toEqual({ push: { branches: ["codex/semctx-release-*"], tags: ["v*"] } });
     const verify = job(releaseWorkflow, "verify");
