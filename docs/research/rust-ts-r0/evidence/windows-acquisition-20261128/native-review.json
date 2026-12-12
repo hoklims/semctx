@@ -1,0 +1,24 @@
+{
+  "authority": "owner-root",
+  "decision": "AUTHORIZE_WINDOWS_RAW_ACQUISITION",
+  "hosts": {
+    "linux": {
+      "evidence_sha256": "0260b5b7f545cfedee84e3d64914b1f410151599c87c320e860e136cc7494516",
+      "protocol_sha256": "338057907c8c2ffd3e83795eb3deada7b11cc000039b7ec97fb3b41103f08ccd",
+      "reviewed": true,
+      "source_head": "2906c05f2bf23dd21321a2b49c57d25e676ebba2"
+    },
+    "macos": {
+      "evidence_sha256": "d54f5838f47adfd73dca6b548fa852dd7819f4d069ad58202582c2fb33a49a39",
+      "protocol_sha256": "338057907c8c2ffd3e83795eb3deada7b11cc000039b7ec97fb3b41103f08ccd",
+      "reviewed": true,
+      "source_head": "2906c05f2bf23dd21321a2b49c57d25e676ebba2"
+    }
+  },
+  "kind": "OWNER_REVIEWED_NATIVE_PREREQUISITES",
+  "protocol_sha256": "338057907c8c2ffd3e83795eb3deada7b11cc000039b7ec97fb3b41103f08ccd",
+  "qualification_credit": 0,
+  "qualified": false,
+  "schema_version": 1,
+  "source_head": "2906c05f2bf23dd21321a2b49c57d25e676ebba2"
+}
