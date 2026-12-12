@@ -1,6 +1,6 @@
 # Semctx roadmap
 
-> Revised 2026-12-12. Source baseline: **v0.5.0** (candidate). Publication and host delivery are gated separately.
+> Revised 2026-12-12. Source baseline: **v0.5.1** (candidate). Publication and host delivery are gated separately.
 > Future versions are outcome targets, not available features or promised dates.
 
 ## Understand the risk of a change before running the checks
@@ -34,7 +34,7 @@ complete the whole 0.3 roadmap.
 
 The npm `latest` channel returned **0.4.5** at commit
 `6072cb4a85999a3a58b2118d7422c208868e5bad` on 2026-12-12.
-The [0.5.0 candidate](docs/releases/v0.5.0.md) runs the CLI and MCP server in Rust.
+The [0.5.1 candidate](docs/releases/v0.5.1.md) runs the CLI and MCP server in Rust.
 The platform download still includes the analysis companion. Replacing it requires
 cross-platform parity, including refusal behavior. Retire the previous engine only after
 the native release, analysis and advanced commands are validated in production.

@@ -9,13 +9,21 @@ GitHub Release advance together through the tag-driven lockstep workflow documen
 
 ## [Unreleased]
 
-## [0.5.0] - 2026-12-12
+## [0.5.1] - 2026-12-12
+
+### Fixed
+
+- The release workers install ripgrep for the source fallback tests. Four Bun
+  groups and two Rust groups now verify the tagged source in parallel. Every
+  platform build checks all six results before compiling.
+- The [0.5.0 tag](docs/releases/v0.5.0.md) stopped before publication. Upgrade
+  from 0.4.5 using the [0.5.1 release notes](docs/releases/v0.5.1.md).
 
 ### Changed
 
 - The npm CLI and the Codex and Claude Code plugins launch the Rust executable. The
   first launch downloads a verified platform archive and caches it for the same version.
-  The archive still contains the analysis companion. See the [release notes](docs/releases/v0.5.0.md)
+  The archive still contains the analysis companion. See the [release notes](docs/releases/v0.5.1.md)
   for supported systems and commands that remain unavailable.
 - The GitHub Action uses the release tag matching the generated workflow. A missing
   or damaged release bundle stops verification on that tag.
