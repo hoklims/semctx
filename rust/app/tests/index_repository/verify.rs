@@ -71,6 +71,32 @@ fn change_report(binary: &Path, root: &Path) -> (Value, i32) {
 }
 
 #[test]
+fn change_verify_binds_a_legacy_line_anchor_to_the_current_symbol() {
+    let (_temp, root, binary) = setup_git_ts_repo("export interface Service { id: number }\n");
+    fs::write(
+        root.join(".semctx/semantic/check.sem"),
+        "invariant invariant.service\n  statement: Keep service stable\n  tag: security\n  link: sym:interface:src/service.ts:Service:12\n\
+         change change.fixture\n  statement: Update service\n  status: active\n  preserves: invariant.service\n",
+    ).unwrap();
+    super::success(index(&binary, &root));
+    fs::write(
+        root.join("src/service.ts"),
+        "export interface Service { id: number; extra: string }\n",
+    )
+    .unwrap();
+    let (report, exit) = change_report(&binary, &root);
+    assert_eq!(report["underlying"]["verdict"], "WARN", "{report}");
+    assert_eq!(
+        report["preserved"][0]["footprint"],
+        json!(["sym:interface:src/service.ts:Service"]),
+        "{report}"
+    );
+    assert_eq!(report["preserved"][0]["state"], "unproven");
+    assert_eq!(report["verdict"], "BLOCKED");
+    assert_eq!(exit, 3);
+}
+
+#[test]
 fn change_verify_uses_semantic_critical_tags_for_invariants_and_unknowns() {
     let (_temp, root, binary) = setup_git_ts_repo("export interface Service { id: number }\n");
     let config_file = root.join(".semctx/config.json");

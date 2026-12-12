@@ -151,8 +151,11 @@ impl<'a> Index<'a> {
             .get(&name_key(path, kind, name))
             .map(Vec::as_slice)
             .unwrap_or_default();
-        if self.nodes.contains(reference) || by_name.len() == 1 {
-            return json!({"resolved":true,"legacy":true});
+        if self.nodes.contains(reference) {
+            return json!({"resolved":true,"legacy":true,"target":reference});
+        }
+        if let [id] = by_name {
+            return json!({"resolved":true,"legacy":true,"target":id});
         }
         if by_name.len() > 1 {
             return unresolved(
