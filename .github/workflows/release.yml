@@ -223,6 +223,13 @@ jobs:
                 lockfileVersion: 3, packages: { "": project, "node_modules/semctx": pkg }
               }));' "$tarball" "$version"
           )
+      - name: Verify the embedded release manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          tar -xzOf - package/dist/release-manifest.json < "$RUNNER_TEMP/npm-package/semctx-$version.tgz" \
+            | cmp - "$RUNNER_TEMP/native-bundles/release-manifest.json"
       - id: upload
         name: Upload the verified npm package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -463,6 +470,9 @@ jobs:
             published_version=""
           elif [[ "$lookup_status" -ne 0 ]]; then
             exit "$lookup_status"
+          elif [[ -z "$published_version" ]]; then
+            echo "::error::NPM_VERSION_MISSING: registry returned an empty version"
+            exit 1
           fi
 
           if [[ -n "$published_version" ]]; then
@@ -540,6 +550,9 @@ jobs:
 
   promote:
     name: promote delivered release
+    concurrency:
+      group: semctx-stable-promotion
+      cancel-in-progress: false
     needs: deliver
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -608,6 +621,7 @@ jobs:
           fi
           test "$(gh api "$release_api" --jq .prerelease)" = false
           test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$GITHUB_REF_NAME"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/stable" --jq .object.sha)" = "$GITHUB_SHA"
 
   deliver:
     name: prove immutable candidate marketplace delivery

@@ -14,6 +14,7 @@ const workflowPath = join(root, ".github", "workflows", "release.yml");
 const workflow = Bun.YAML.parse(readFileSync(workflowPath, "utf8")) as {
   jobs: Record<string, {
     needs?: string;
+    concurrency?: { group: string; "cancel-in-progress": boolean };
     strategy?: { matrix: { include: Array<{ target: string }> } };
     permissions?: Record<string, string>;
     "timeout-minutes"?: number;
@@ -128,6 +129,22 @@ curl() {
     if (mode === "corrupt") expect(result.stdout).toContain("differ");
   });
 
+  test.each(["same", "other", "absent"])("requires an identical embedded manifest: %s", (mode) => {
+    const script = releaseScript("pack-npm", "Verify the embedded release manifest");
+    const result = runShell(script, `
+mkdir -p native-bundles npm-package package/dist
+echo "manifest" > native-bundles/release-manifest.json
+if [[ "$MODE" == same ]]; then echo "manifest" > package/dist/release-manifest.json; fi
+if [[ "$MODE" == other ]]; then echo "changed" > package/dist/release-manifest.json; fi
+tar -czf npm-package/semctx-1.2.3.tgz package
+`, { MODE: mode });
+    if (mode === "same") expect(result.exitCode).toBe(0);
+    else {
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stderr + result.stdout).toContain("release-manifest.json");
+    }
+  });
+
   test("a release tag refuses an incorrect checksum before starting the binary", () => {
     const action = Bun.YAML.parse(readFileSync(join(root, "packages/github-action/action.yml"), "utf8")) as {
       runs: { steps: { run?: string; if?: string; uses?: string }[] };
@@ -150,18 +167,26 @@ curl() {
     expect(result.stdout).toContain("incorrect SHA-256");
   });
 
-  test("a missing archive on a release tag cannot trigger a source build", () => {
+  test.each(["checksums", "archive"])("a missing %s on a release tag cannot trigger a source build", (missing) => {
     const action = Bun.YAML.parse(readFileSync(join(root, "packages/github-action/action.yml"), "utf8")) as {
       runs: { steps: { run?: string }[] };
     };
     const download = action.runs.steps.find((step) => step.run?.includes("checksums.sha256"))?.run;
     expect(download).toBeDefined();
     const result = runShell(download!, `
-curl() { printf 'UNAVAILABLE\\n' >> "$TEST_LOG"; return 22; }
+curl() {
+  if [[ "$MISSING" == archive && "$2" == */checksums.sha256 ]]; then
+    echo CHECKSUMS >> "$TEST_LOG"
+    printf '%064d  semctx-v1.2.3-linux-x64.tar.gz\\n' 0 > "$4"
+    return 0
+  fi
+  echo UNAVAILABLE >> "$TEST_LOG"
+  return 22
+}
 rustup() { printf 'BUILD\\n' >> "$TEST_LOG"; return 99; }
 bun() { printf 'BUILD\\n' >> "$TEST_LOG"; return 99; }
-`, { RUNNER_OS: "Linux", RUNNER_ARCH: "X64", SEMCTX_ACTION_REF: "v1.2.3", SEMCTX_ACTION_REPO: "hoklims/semctx" });
-    expect(result.log).toBe("UNAVAILABLE\n");
+`, { RUNNER_OS: "Linux", RUNNER_ARCH: "X64", SEMCTX_ACTION_REF: "v1.2.3", SEMCTX_ACTION_REPO: "hoklims/semctx", MISSING: missing });
+    expect(result.log).toBe(missing === "archive" ? "CHECKSUMS\nUNAVAILABLE\n" : "UNAVAILABLE\n");
     expect(result.exitCode).toBe(22);
   });
 });
@@ -283,7 +308,7 @@ function runShell(script: string, prelude: string, environment: Record<string, s
   };
 }
 
-function runPublish(mode: "absent" | "same" | "other" | "drift" | "lookup-error"): ShellResult {
+function runPublish(mode: "absent" | "empty" | "same" | "other" | "drift" | "lookup-error"): ShellResult {
   const cwd = mkdtempSync(join(tmpdir(), "semctx-release-package-"));
   temporaryDirectories.push(cwd);
   writeFileSync(join(cwd, "semctx-1.2.3.tgz"), "archive");
@@ -306,6 +331,7 @@ npm() {
   fi
   field="$3"
   case "$NPM_SCENARIO:$field" in
+    empty:version) return 0 ;;
     absent:version) printf '%s\\n' E404 >&2; return 1 ;;
     absent:gitHead)
       if [[ -f "$RUNNER_TEMP/published" ]]; then printf '%s\\n' "$GITHUB_SHA"; return 0; fi
@@ -449,6 +475,13 @@ describe("npm publication fallback", () => {
     expect(result.log).toBe("");
   });
 
+  test("refuses a successful but empty version lookup without publishing", () => {
+    const result = runPublish("empty");
+    expect(result.log).toBe("");
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain("NPM_VERSION_MISSING");
+  });
+
   test("preserves a non-404 lookup failure and does not publish", () => {
     const result = runPublish("lookup-error");
     expect(result.exitCode).toBe(23);
@@ -471,11 +504,18 @@ gh() {
     "api repos/$GITHUB_REPOSITORY/releases/latest --jq .tag_name")
       if [[ "$MODE" == wrong-latest ]]; then echo v0.0.1; else echo "$GITHUB_REF_NAME"; fi ;;
     "api repos/$GITHUB_REPOSITORY/git/ref/heads/stable --jq .object.sha")
-      if [[ "$MODE" == wrong-stable ]]; then echo wrong; else echo "$GITHUB_SHA"; fi ;;
+      if [[ "$MODE" == wrong-stable || "$MODE" == wrong-final ]]; then echo wrong; else echo "$GITHUB_SHA"; fi ;;
     *) return 99 ;;
   esac
 }
 `;
+
+  test("serializes promotions across release tags", () => {
+    expect(workflow.jobs.promote?.concurrency).toEqual({
+      group: "semctx-stable-promotion",
+      "cancel-in-progress": false,
+    });
+  });
 
   test("checks precede the stable write and promotion follows it", () => {
     const steps = workflow.jobs.promote!.steps.map((step) => step.run);
@@ -483,11 +523,11 @@ gh() {
     expect(steps.indexOf(promote)).toBeGreaterThan(steps.indexOf(stableScript));
   });
 
-  for (const mode of ["staged", "complete", "wrong-stable", "wrong-latest"]) {
+  for (const mode of ["staged", "complete", "wrong-stable", "wrong-latest", "wrong-final"]) {
     test(`promotes once and validates the final tag: ${mode}`, () => {
       const result = runShell(recheck + "\n" + promote, gh, { MODE: mode });
       expect(result.exitCode).toBe(mode.startsWith("wrong") ? 1 : 0);
-      expect(result.log).toBe(mode === "staged" || mode === "wrong-latest" ? "EDIT\n" : "");
+      expect(result.log).toBe(mode === "staged" || mode === "wrong-latest" || mode === "wrong-final" ? "EDIT\n" : "");
     });
   }
 });
