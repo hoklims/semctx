@@ -342,12 +342,12 @@ fn check_indirect_references(
     // inherited from JSON configuration with an arbitrary filename.
     let filename = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
     let settings = filename == "package.json"
-        || filename.starts_with("tsconfig")
-        || filename.starts_with("jsconfig")
         || ((filename.ends_with(".json") || filename.ends_with(".jsonc"))
-            && bytes
-                .windows(b"compilerOptions".len())
-                .any(|s| s == b"compilerOptions"));
+            && (filename.starts_with("tsconfig")
+                || filename.starts_with("jsconfig")
+                || bytes
+                    .windows(b"compilerOptions".len())
+                    .any(|s| s == b"compilerOptions")));
     // Only the values of resolver fields are targets. Package files lists,
     // script arguments and path alias keys can contain unrelated globs.
     if settings && let Ok(json) = serde_json::from_slice::<Value>(bytes) {
@@ -669,6 +669,21 @@ mod tests {
     #[test]
     fn computed_json_aliases_check_targets_instead_of_packaging_globs() {
         let names = HashSet::from(["prefix-runtime.json".to_owned()]);
+        // A TypeScript test named after a config is still executable source.
+        check_indirect_references(
+            &names,
+            "test/tsconfig-paths.test.ts",
+            br#"const paths = {"@r/*":["./src/*"]};"#,
+        )
+        .unwrap();
+        assert!(
+            check_indirect_references(
+                &names,
+                "test/tsconfig-paths.test.ts",
+                br#"import value from './prefix-runtime.json';"#
+            )
+            .is_err()
+        );
         let mapping = br#"{"compilerOptions":{"paths":{"@data/*":["./data/prefix-*"]}}}"#;
         assert!(check_indirect_references(&names, "tsconfig.json", mapping).is_err());
         let package = br#"{"files":["dist/*.json"],"exports":{"./*":"./lib/*.js"}}"#;
