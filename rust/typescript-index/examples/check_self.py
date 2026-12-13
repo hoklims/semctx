@@ -2,6 +2,7 @@
 
 import argparse
 import ast
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
@@ -16,7 +17,9 @@ from check_ordinary import require
 
 def read_store(path):
     records = {}
-    with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True) as db:
+    # A connection's own context manager ends the transaction but leaves
+    # the handle open. Windows requires the handle closed before the move.
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         require(db.execute("pragma integrity_check").fetchall() == [("ok",)], "SQLite integrity")
         for table in ("nodes", "edges", "evidence", "claims"):
             rows = {}
