@@ -427,6 +427,16 @@ pub(crate) fn build_bound_sidecar(
             reasons.push(json!("DECLARATION_STRUCTURE_ONLY"));
         } else if !failed && capture.multi_language() && language == "javascript" {
             reasons.push(json!("JAVASCRIPT_PARTIAL_STATIC_ONLY"));
+            if capture.mixed() {
+                let limits = batch.ok_or("missing mixed compiler report")?["javascriptLimits"]
+                    [&relative]
+                    .as_array()
+                    .ok_or("missing JavaScript limitation inventory")?;
+                if !limits.iter().all(Value::is_string) {
+                    return Err("invalid JavaScript limitations".into());
+                }
+                reasons.extend(limits.iter().cloned());
+            }
         }
         parts.ledger.push(json!({"candidateIdentity": format!("{language}:{relative}"), "scope": source_scope,
             "selectionDecision": "selected", "analysisOutcome": if failed {"failed"}else{"analyzed"}, "selectionReasons": [], "analysisReasons": reasons,

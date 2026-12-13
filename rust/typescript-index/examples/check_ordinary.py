@@ -393,6 +393,7 @@ def check_mixed_navigation(cli, root, env):
 def check_ordinary_mixed(cli, root, env):
     """Rebuild the navigation fixture in ordinary mode and challenge the new seal."""
     write(root / "crate/src/conditional.rs", "pub struct Outside;\n")
+    write(root / "extra.mjs", "import {value} from './src/value';\nexport const valid = value();\n")
     write(root / "crate/tests/ui/broken.rs", "pub fn broken( {\n")
     write(root / "crate/src/child.rs",
           "// café 😀\npub struct Child;\n#[cfg(feature=\"off\")]\npub struct Conditional;\n")
@@ -427,6 +428,10 @@ def check_ordinary_mixed(cli, root, env):
                 "missing inherited configuration became a success")
         require("NODE_NEXT_STRUCTURAL_EDGES_MATCHED" in ledger["typescript:server/entry.ts"]["analysisReasons"],
                 "configured NodeNext import comparison missing")
+        module = json.loads(conn.execute("select metadata from nodes where file_path='extra.mjs' and kind='module'").fetchone()[0])
+        require([item["name"] for item in json.loads(module["staticExports"])] == ["valid"]
+                and json.loads(module["staticModuleLinks"]) == [{"specifier": "./src/value", "resolution": "resolved"}],
+                "ordinary JavaScript exports or links missing")
         nodes = {k: json.loads(m) for k, m in conn.execute("select id, metadata from nodes")}
         require("sym:type:crate/src/child.rs:Conditional" not in nodes
                 and "mod:crate/orphan.rs" not in nodes and "mod:crate/tests/ui/broken.rs" not in nodes,

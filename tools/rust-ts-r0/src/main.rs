@@ -635,6 +635,84 @@ fn node_next_matches(
     )
 }
 
+// Both ordinary compiler paths must retain the JS module surface in the
+// graph. Resolve links from the same captured frontend as the subject.
+fn static_javascript_links(
+    fs: &CaptureFs,
+    path: &str,
+    repository: &str,
+    file: core::Node,
+    module_frontend: &NativeFrontend,
+    javascript: &mut serde_json::Value,
+    reasons: &mut BTreeSet<String>,
+) -> Result<String, String> {
+    #[derive(Serialize)]
+    struct ResolvedStaticLink<'a> {
+        specifier: &'a str,
+        resolution: &'static str,
+    }
+    let parsed = module_frontend
+        .program
+        .get_source_file(path)
+        .ok_or("missing frontend source")?;
+    let mut nodes = vec![];
+    all_nodes(file, &mut nodes);
+    let mut links = vec![];
+    for link in javascript["staticModuleLinks"]
+        .as_array()
+        .ok_or("missing javascript links")?
+    {
+        let specifier = link["specifier"]
+            .as_str()
+            .ok_or("invalid javascript specifier")?;
+        let literal = nodes.iter().find(|node| {
+            !node.is_nil()
+                && node.kind() == SyntaxKind::StringLiteral
+                && node.text() == specifier
+                && !node.parent().is_nil()
+                && matches!(
+                    node.parent().kind(),
+                    SyntaxKind::ImportDeclaration
+                        | SyntaxKind::ExportDeclaration
+                        | SyntaxKind::CallExpression
+                )
+        });
+        let resolved = literal
+            .and_then(|literal| {
+                module_frontend
+                    .program
+                    .get_resolved_module_from_module_specifier(parsed.as_ref(), *literal)
+            })
+            .filter(|resolved| !resolved.resolved_file_name.is_empty())
+            .map(|resolved| resolved.resolved_file_name.clone());
+        let external = ordinary_builtin(specifier)?
+            || resolved
+                .as_ref()
+                .is_some_and(|path| path.replace('\\', "/").contains("/node_modules/"))
+            || (resolved.is_none()
+                && !specifier.starts_with('.')
+                && declared_external(fs, path, repository, specifier));
+        let resolution = if external {
+            "external"
+        } else if resolved.is_some() {
+            "resolved"
+        } else {
+            "unresolved"
+        };
+        if resolution == "unresolved" {
+            reasons.insert(format!("JAVASCRIPT_IMPORT_UNRESOLVED:{specifier}"));
+        }
+        links.push(ResolvedStaticLink {
+            specifier,
+            resolution,
+        });
+    }
+    let links_json = serde_json::to_string(&links).map_err(|error| error.to_string())?;
+    javascript["staticModuleLinks"] = serde_json::json!(links);
+
+    Ok(links_json)
+}
+
 fn all_nodes(node: core::Node, found: &mut Vec<core::Node>) {
     found.push(node);
     node.for_each_child(|child| {
@@ -1181,69 +1259,15 @@ fn inspect_with_context(
         serde_json::to_string(&javascript.static_exports).map_err(|error| error.to_string())?;
     let mut javascript = serde_json::to_value(javascript).map_err(|error| error.to_string())?;
     let graph_metadata = if is_js {
-        #[derive(Serialize)]
-        struct ResolvedStaticLink<'a> {
-            specifier: &'a str,
-            resolution: &'static str,
-        }
-        let parsed = module_frontend
-            .program
-            .get_source_file(path)
-            .ok_or("missing frontend source")?;
-        let mut nodes = vec![];
-        all_nodes(file, &mut nodes);
-        let mut links = vec![];
-        for link in javascript["staticModuleLinks"]
-            .as_array()
-            .ok_or("missing javascript links")?
-        {
-            let specifier = link["specifier"]
-                .as_str()
-                .ok_or("invalid javascript specifier")?;
-            let literal = nodes.iter().find(|node| {
-                !node.is_nil()
-                    && node.kind() == SyntaxKind::StringLiteral
-                    && node.text() == specifier
-                    && !node.parent().is_nil()
-                    && matches!(
-                        node.parent().kind(),
-                        SyntaxKind::ImportDeclaration
-                            | SyntaxKind::ExportDeclaration
-                            | SyntaxKind::CallExpression
-                    )
-            });
-            let resolved = literal
-                .and_then(|literal| {
-                    module_frontend
-                        .program
-                        .get_resolved_module_from_module_specifier(parsed.as_ref(), *literal)
-                })
-                .filter(|resolved| !resolved.resolved_file_name.is_empty())
-                .map(|resolved| resolved.resolved_file_name.clone());
-            let external = ordinary_builtin(specifier)?
-                || resolved
-                    .as_ref()
-                    .is_some_and(|path| path.replace('\\', "/").contains("/node_modules/"))
-                || (resolved.is_none()
-                    && !specifier.starts_with('.')
-                    && declared_external(&fs, path, &repository, specifier));
-            let resolution = if external {
-                "external"
-            } else if resolved.is_some() {
-                "resolved"
-            } else {
-                "unresolved"
-            };
-            if resolution == "unresolved" {
-                reasons.insert(format!("JAVASCRIPT_IMPORT_UNRESOLVED:{specifier}"));
-            }
-            links.push(ResolvedStaticLink {
-                specifier,
-                resolution,
-            });
-        }
-        let links_json = serde_json::to_string(&links).map_err(|error| error.to_string())?;
-        javascript["staticModuleLinks"] = serde_json::json!(links);
+        let links_json = static_javascript_links(
+            &fs,
+            path,
+            &repository,
+            file,
+            module_frontend,
+            &mut javascript,
+            &mut reasons,
+        )?;
         serde_json::json!({"staticExports":exports_json,"staticModuleLinks":links_json})
     } else {
         serde_json::Value::Null
@@ -1414,6 +1438,7 @@ fn analyze_for_output(
     let inventory =
         mixed || batch_output && retained && !qualified && request.id == "native-partial-preview";
     let mut configuration_limits = BTreeMap::new();
+    let mut js_limits = BTreeMap::new();
     let mut roles = BTreeMap::new();
     for path in &roots {
         if !inventory
@@ -1741,6 +1766,28 @@ fn analyze_for_output(
                     subject["outcome"] = serde_json::json!("failed");
                     subject["reasons"] = serde_json::json!(issues);
                 }
+            }
+            if mixed && subject["outcome"] == "analyzed" && ast::is_in_js_file(file) {
+                let js_path = relative.clone();
+                let scan = program::with_type_checker_for_file(file, move |checker| {
+                    javascript::inspect(file, checker, &js_path, retained)
+                });
+                let exports = serde_json::to_string(&scan.static_exports)
+                    .map_err(|error| error.to_string())?;
+                let mut details = serde_json::to_value(&scan).map_err(|error| error.to_string())?;
+                let mut limitations = scan.reasons.into_iter().collect::<BTreeSet<_>>();
+                let links = static_javascript_links(
+                    &fs,
+                    path,
+                    &repository_root,
+                    file,
+                    &frontend,
+                    &mut details,
+                    &mut limitations,
+                )?;
+                subject["graphMetadata"] =
+                    serde_json::json!({"staticExports":exports,"staticModuleLinks":links});
+                js_limits.insert(relative.clone(), limitations);
             }
             partial_subjects.push(subject);
         } else {
@@ -2078,7 +2125,7 @@ fn analyze_for_output(
     if inventory {
         return Ok(
             serde_json::json!({"request":request.id,"request_id":request_identity,
-            "producer_artifact_id":artifact_identity,"assembly":assembly,"subjects":subjects,"declarations":declarations,"configurationLimits":configuration_limits,
+            "producer_artifact_id":artifact_identity,"assembly":assembly,"subjects":subjects,"declarations":declarations,"configurationLimits":configuration_limits,"javascriptLimits":js_limits,
             "complete":true,"global_admission_inferred":false,"capture_probes":*fs.log.borrow()}),
         );
     }
@@ -2325,6 +2372,7 @@ fn main() {
             }
             if mixed_mode {
                 batch["configurationLimits"] = observed["configurationLimits"].clone();
+                batch["javascriptLimits"] = observed["javascriptLimits"].clone();
             }
             if partial_mode || mixed_mode {
                 batch["declarations"] = observed["declarations"].clone();
