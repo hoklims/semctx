@@ -22,7 +22,7 @@ fn utf16_sort<T>(values: &mut [T], key: impl Fn(&T) -> &str) {
     values.sort_by(|left, right| key(left).encode_utf16().cmp(key(right).encode_utf16()));
 }
 
-fn manifest_digest(domain: &str, content: &str) -> String {
+pub(crate) fn manifest_digest(domain: &str, content: &str) -> String {
     let mut digest = Sha256::new();
     digest.update(format!("semctx:{domain}:v1\0"));
     digest.update(content.as_bytes());
@@ -49,7 +49,10 @@ fn scope(
     Ok(scope)
 }
 
-fn occurrence_facts(batch: &Value) -> Result<(Value, BTreeMap<String, Vec<Value>>)> {
+fn occurrence_facts(
+    batch: &Value,
+    bound_sources: bool,
+) -> Result<(Value, BTreeMap<String, Vec<Value>>)> {
     if batch["schema_version"] != 1
         || batch["profile"] != "ordinary"
         || batch["terminal"] != "complete"
@@ -79,8 +82,17 @@ fn occurrence_facts(batch: &Value) -> Result<(Value, BTreeMap<String, Vec<Value>
                 "node",
                 "module" | "test" | "function" | "class" | "interface" | "type" | "enum",
                 Some(path),
+            )
+            | (
+                "node",
+                "capability" | "invariant" | "contract" | "risk" | "bounded_context",
+                Some(path),
             ) => {
-                if payload["tags"] != json!([]) || payload.get("boundedContext").is_some() {
+                if !bound_sources
+                    && (payload["tags"] != json!([])
+                        || payload.get("boundedContext").is_some()
+                        || payload.get("filePath").is_none())
+                {
                     return Err("unsupported TypeScript sidecar marker".into());
                 }
                 if evidence.is_empty()
@@ -97,10 +109,25 @@ fn occurrence_facts(batch: &Value) -> Result<(Value, BTreeMap<String, Vec<Value>
             }
             (
                 "edge",
-                semantic_kind @ ("belongs_to" | "declares" | "imports" | "calls" | "covers"
-                | "tested_by"),
+                semantic_kind @ ("belongs_to"
+                | "declares"
+                | "imports"
+                | "calls"
+                | "covers"
+                | "tested_by"
+                | "implements_capability"
+                | "constrained_by"
+                | "related_to"),
                 Some(path),
             ) => {
+                if !bound_sources
+                    && matches!(
+                        semantic_kind,
+                        "implements_capability" | "constrained_by" | "related_to"
+                    )
+                {
+                    return Err("unsupported TypeScript sidecar marker".into());
+                }
                 fact.remove("id");
                 if evidence.is_empty()
                     || evidence
@@ -203,7 +230,7 @@ fn append_batch(
         };
         parts.profiles.push(json!({"profileId": id, "factKind": kind, "scope": scope, "producer": coordinates.producer,
             "producerConfigurationDigest": coordinates.config, "factSchemaDigest": coordinates.schema,
-            "evidenceContract": "source-lines-v1", "resolutionSemantics": if repository { "structural-source-v1" } else { "typescript-static-r0-v1" },
+            "evidenceContract": "source-lines-v1", "resolutionSemantics": if repository { "structural-source-v1" } else if scope["language"] == "javascript" { "javascript-static-r0-v1" } else { "typescript-static-r0-v1" },
             "soundnessClaim": "best-effort-static", "completenessClaim": "producer-declared", "negativeEvidenceEligible": false, "label": "structural"}));
         profiles.push(id);
     }
@@ -228,6 +255,16 @@ pub(crate) fn build_sidecar(
     dialect: &str,
     artifact: &str,
 ) -> Result<(Value, String)> {
+    build_bound_sidecar(capture, batch, dialect, artifact, None)
+}
+
+pub(crate) fn build_bound_sidecar(
+    capture: &CapturedSources,
+    batch: &Value,
+    dialect: &str,
+    artifact: &str,
+    discovered: Option<&Value>,
+) -> Result<(Value, String)> {
     if batch["producer_artifact_id"] != artifact {
         return Err("TypeScript producer artifact identity changed".into());
     }
@@ -238,7 +275,7 @@ pub(crate) fn build_sidecar(
             &json!({"schemaVersion": 1, "facts": ["node", "edge"], "evidence": "source-lines-v1"}),
         )?,
     };
-    let (repository_fact, mut selected) = occurrence_facts(batch)?;
+    let (repository_fact, mut selected) = occurrence_facts(batch, discovered.is_some())?;
     let repository = text(&repository_fact, "id")?.to_owned();
     if repository_fact["metadata"]["root"].as_str().map(Path::new) != Some(capture.root()) {
         return Err("TypeScript repository node root differs from captured sources".into());
@@ -263,14 +300,12 @@ pub(crate) fn build_sidecar(
             .ok_or("invalid source path")?
             .replace('\\', "/");
         let role = capture.roles.get(&relative).copied().unwrap_or("source");
-        let source = json!({"relPath": relative, "role": role, "language": null, "content": content.replace("\r\n", "\n")});
-        let mut source_scope = scope(
-            &repository,
-            &[&relative],
-            &source,
-            "typescript",
-            Some(dialect),
-        )?;
+        let language = match path.rsplit('.').next() {
+            Some("js" | "jsx" | "cjs" | "mjs") => "javascript",
+            _ => "typescript",
+        };
+        let source = json!({"relPath": relative, "role": role, "language": (capture.config["version"] == 2).then_some(language), "content": content.replace("\r\n", "\n")});
+        let mut source_scope = scope(&repository, &[&relative], &source, language, Some(dialect))?;
         if capture.package.is_some() {
             source_scope["workspaceUnitId"] = json!("workspace:.");
         }
@@ -281,7 +316,7 @@ pub(crate) fn build_sidecar(
             source_scope.clone(),
             canonical_facts(facts)?,
         )?;
-        parts.ledger.push(json!({"candidateIdentity": format!("typescript:{relative}"), "scope": source_scope,
+        parts.ledger.push(json!({"candidateIdentity": format!("{language}:{relative}"), "scope": source_scope,
             "selectionDecision": "selected", "analysisOutcome": "analyzed", "selectionReasons": [], "analysisReasons": [],
             "selectedProducer": coordinates.producer}));
         input.insert(relative, source);
@@ -289,9 +324,14 @@ pub(crate) fn build_sidecar(
     if !selected.is_empty() {
         return Err("facts outside captured sources".into());
     }
-    for (relative, &language) in &capture.excluded {
-        let reason = "LEGACY_UNSUPPORTED_EXTENSION";
-        let candidate = json!({"relPath": relative, "language": language, "selectionDecision": "excluded", "analysisOutcome": "not_applicable", "reason": reason});
+    let excluded: Vec<Value> = match discovered {
+        Some(discovery) => array(discovery,"candidates")?.iter().filter(|row|row["selectionDecision"]=="excluded").cloned().collect(),
+        None => capture.excluded.iter().map(|(relative, language)| json!({"relPath": relative, "language": language, "selectionDecision": "excluded", "analysisOutcome": "not_applicable", "reason": "LEGACY_UNSUPPORTED_EXTENSION"})).collect(),
+    };
+    for candidate in excluded {
+        let relative = text(&candidate, "relPath")?;
+        let language = text(&candidate, "language")?;
+        let reason = text(&candidate, "reason")?;
         let version = match language {
             "javascript" => Some(dialect),
             "python" => Some("<=3.12"),
@@ -361,7 +401,7 @@ mod tests {
                 .expect("evidence list");
             evidence.push(evidence[0].clone());
         }
-        let (_, mut per_path) = occurrence_facts(&batch).expect("ordinary occurrences");
+        let (_, mut per_path) = occurrence_facts(&batch, false).expect("ordinary occurrences");
         let facts = canonical_facts(per_path.remove("src/main.ts").expect("main facts"))
             .expect("ordered facts");
         let calls: Vec<_> = facts.iter().filter(|row| row["kind"] == "calls").collect();
@@ -387,7 +427,7 @@ mod tests {
         let mut batch = captured_batch();
         raw_edge(&mut batch, "calls")["metadata"] = json!({"origin": "unmodeled"});
         assert_eq!(
-            occurrence_facts(&batch).expect_err("unmodeled occurrence metadata"),
+            occurrence_facts(&batch, false).expect_err("unmodeled occurrence metadata"),
             "unsupported metadata on occurrence edge"
         );
         let mut batch = captured_batch();
@@ -396,7 +436,7 @@ mod tests {
             .expect("evidence list");
         evidence.push(evidence[0].clone());
         assert_eq!(
-            occurrence_facts(&batch).expect_err("unmodeled declaration multiplicity"),
+            occurrence_facts(&batch, false).expect_err("unmodeled declaration multiplicity"),
             "unsupported structural edge multiplicity"
         );
     }
@@ -412,7 +452,7 @@ mod tests {
             .expect("function node");
         symbol["payload"]["tags"] = json!(["critical"]);
         assert_eq!(
-            occurrence_facts(&batch).expect_err("author tag is outside scope"),
+            occurrence_facts(&batch, false).expect_err("author tag is outside scope"),
             "unsupported TypeScript sidecar marker"
         );
     }

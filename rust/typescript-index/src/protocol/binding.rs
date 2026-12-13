@@ -1,0 +1,394 @@
+//! Independent checks for the ordinary, text-only private compiler request.
+//! This path cannot issue a qualification receipt.
+use super::{Result, bytes_id};
+use crate::{CapturedSources, text};
+use semctx_canonical::{canonical_json, digest_canonical};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+const KINDS: &[&str] = &[
+    "node:repository",
+    "node:module",
+    "node:test",
+    "node:function",
+    "node:class",
+    "node:interface",
+    "node:type",
+    "node:enum",
+    "node:capability",
+    "node:invariant",
+    "node:contract",
+    "node:risk",
+    "node:bounded_context",
+    "edge:belongs_to",
+    "edge:declares",
+    "edge:imports",
+    "edge:calls",
+    "edge:tested_by",
+    "edge:covers",
+    "edge:implements_capability",
+    "edge:constrained_by",
+    "edge:related_to",
+];
+
+fn relative(path: &str, root: &Path) -> Result<String> {
+    Ok(Path::new(path)
+        .strip_prefix(root)
+        .map_err(|e| e.to_string())?
+        .to_str()
+        .ok_or("invalid compiler path")?
+        .replace('\\', "/"))
+}
+
+fn logical_files<'a>(
+    files: impl Iterator<Item = (&'a String, &'a str)>,
+    root: &Path,
+    domain: &str,
+    sensitive: bool,
+) -> Result<Vec<Value>> {
+    let mut entries = BTreeMap::new();
+    for (path, content) in files {
+        let path = relative(path, root)?;
+        let key = if sensitive { path } else { path.to_lowercase() };
+        let loc = json!({"domain":domain,"path":key});
+        let order = canonical_json(&loc)?;
+        let record = if domain == "sdk" {
+            json!({"location":loc,"text":content})
+        } else {
+            json!({"location":loc,"representation":"text","text":content})
+        };
+        if entries.insert(order, record).is_some() {
+            return Err("duplicate compiler input".into());
+        }
+    }
+    Ok(entries.into_values().collect())
+}
+
+fn check_inputs(
+    batch: &Value,
+    capture: &CapturedSources,
+    sdk: &Value,
+    subjects: &Value,
+) -> Result<()> {
+    let sensitive = capture.case_sensitive;
+    let project = logical_files(
+        capture.files.iter().map(|(k, v)| (k, v.as_str())),
+        capture.root(),
+        "repository",
+        sensitive,
+    )?;
+    let libraries = sdk["files"].as_object().ok_or("missing SDK files")?;
+    let texts = libraries
+        .iter()
+        .map(|(k, v)| v.as_str().map(|s| (k, s)).ok_or("invalid SDK source"))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let libs = logical_files(texts.into_iter(), Path::new("/sdk/lib"), "sdk", sensitive)?;
+    let input = digest_canonical(&json!({"domain":"T00-logical-input-v2","project":project,
+        "sdk":{"domain":"T00-logical-sdk-v2","version":sdk["version"],"archive_sha256":sdk["archive_sha256"],"files":libs}}))?;
+    let id = digest_canonical(
+        &json!({"domain":"T00-logical-capture-v2","repository_root":"T00_REPOSITORY_ROOT","case_sensitive":sensitive,"project":project}),
+    )?;
+    let snapshot = digest_canonical(
+        &json!({"domain":"T00-captured-snapshot-v2","input_manifest_id":input,"capture_id":id}),
+    )?;
+    let scope = digest_canonical(
+        &json!({"profile":"ordinary","repository_root":capture.root(),"sdk_directory":"/sdk/lib","retained":true,"effective_options":capture.options,"subjects":subjects}),
+    )?;
+    if batch["input_manifest_id"] != input
+        || batch["capture_id"] != id
+        || batch["snapshot_id"] != snapshot
+        || batch["scope_id"] != scope
+    {
+        return Err("unbound native request, snapshot or scope".into());
+    }
+    let mut unread = capture
+        .roots
+        .iter()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    for read in batch["input_observations"]
+        .as_array()
+        .ok_or("missing compiler reads")?
+    {
+        if read["context"] != "captured-filesystem" || !read["found"].is_boolean() {
+            return Err("unknown input observation".into());
+        }
+        let path = text(read, "path")?;
+        match text(read, "operation")? {
+            "read_file" if read["found"] == true => {
+                let content = match capture.files.get(path) {
+                    Some(value) => {
+                        unread.remove(path);
+                        value.as_str()
+                    }
+                    None => libraries
+                        .get(path)
+                        .and_then(Value::as_str)
+                        .ok_or("read outside native capture")?,
+                };
+                if read["content_id"] != bytes_id(content) {
+                    return Err("compiler read different input bytes".into());
+                }
+            }
+            "read_file" | "file_exists" | "configuration_discovery_file_exists"
+                if read["content_id"].is_null()
+                    && read["found"]
+                        == (capture.files.contains_key(path) || libraries.contains_key(path)) => {}
+            "directory_exists" | "directory_entries" | "realpath" | "stat"
+                if read["content_id"].is_null() => {}
+            "case_sensitive" if read["found"] == sensitive && path.is_empty() => {}
+            "captured_cwd" if read["found"] == true && Path::new(path) == capture.root() => {}
+            _ => return Err("inconsistent compiler observation".into()),
+        }
+    }
+    if !unread.is_empty() {
+        return Err("compiler did not read every selected input".into());
+    }
+    Ok(())
+}
+
+fn check_facts(batch: &Value, subjects: &Value) -> Result<()> {
+    let facts = batch["facts"].as_array().ok_or("missing native facts")?;
+    let mut nodes = Vec::new();
+    let mut edges = Vec::new();
+    let mut modules = BTreeSet::new();
+    for fact in facts {
+        let owner = text(fact, "subject_id")?;
+        let source = subjects.get(owner).ok_or("foreign native fact owner")?;
+        let payload = &fact["payload"];
+        let kind = text(payload, "kind")?;
+        let record = text(fact, "record")?;
+        let key = format!("{record}:{kind}");
+        if fact["fact_kind"] != key || !KINDS.contains(&key.as_str()) {
+            return Err("unrecognized native fact".into());
+        }
+        if kind != "repository"
+            && (fact["path"] != owner
+                || payload["evidence"].as_array().is_none_or(|entries| {
+                    entries.is_empty() || entries.iter().any(|entry| entry["filePath"] != owner)
+                }))
+        {
+            return Err("native evidence outside selected subject".into());
+        }
+        match record {
+            "node" if fact["id"] == payload["id"] => {
+                if matches!(kind, "module" | "test") {
+                    let expected = if source["role"] == "test" {
+                        "test"
+                    } else {
+                        "module"
+                    };
+                    if kind != expected || payload["filePath"] != owner || !modules.insert(owner) {
+                        return Err("misattributed native module".into());
+                    }
+                }
+                nodes.push(payload);
+            }
+            "edge" if fact["from"] == payload["from"] && fact["to"] == payload["to"] => {
+                edges.push(payload)
+            }
+            _ => return Err("inconsistent native fact record".into()),
+        }
+    }
+    if modules.len() != subjects.as_object().ok_or("invalid subject set")?.len()
+        || batch["facts_id"] != digest_canonical(&batch["facts"])?
+        || batch["graph_id"] != digest_canonical(&json!({"nodes":nodes,"edges":edges}))?
+    {
+        return Err("missing native module or inconsistent facts".into());
+    }
+    Ok(())
+}
+
+pub(super) fn validate(
+    batch: &Value,
+    capture: &CapturedSources,
+    artifact: &str,
+    sdk: &Value,
+) -> Result<()> {
+    if batch["schema_version"] != 1
+        || batch["case_id"] != "native-ordinary-preview"
+        || batch["request_id"] != batch["case_id"]
+        || batch["producer_artifact_id"] != artifact
+        || batch["profile"] != "ordinary"
+        || batch["complete"] != true
+        || batch["terminal"] != "complete"
+        || batch["diagnostics"] != json!([])
+        || !batch["producer_claimed_ownership"].is_null()
+    {
+        return Err(format!(
+            "incomplete or unsupported native batch: {}",
+            batch["diagnostics"]
+        ));
+    }
+    let mut expected = json!({});
+    for path in &capture.roots {
+        let name = relative(path, capture.root())?;
+        let role = capture.roles.get(&name).copied().unwrap_or("source");
+        expected[name] = json!({"selection":"selected","role":role});
+    }
+    let mut seen = BTreeSet::new();
+    for subject in batch["subjects"]
+        .as_array()
+        .ok_or("missing compiler subjects")?
+    {
+        let id = text(subject, "subject_id")?;
+        let coverage = subject["coverage"]
+            .as_array()
+            .ok_or("missing subject coverage")?;
+        let kinds = coverage
+            .iter()
+            .map(|c| text(c, "fact_kind"))
+            .collect::<Result<BTreeSet<_>>>()?;
+        if expected.get(id).is_none()
+            || !seen.insert(id)
+            || subject["selection"] != "selected"
+            || subject["outcome"] != "analyzed"
+            || coverage.len() != KINDS.len()
+            || !KINDS.iter().all(|k| kinds.contains(k))
+            || coverage
+                .iter()
+                .any(|c| c["complete"] != true || c["negative_evidence_eligible"] != false)
+        {
+            return Err("inconsistent compiler subject coverage".into());
+        }
+    }
+    if seen.len() != capture.roots.len() {
+        return Err("missing native subject".into());
+    }
+    check_facts(batch, &expected)?;
+    check_inputs(batch, capture, sdk, &expected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::acquire::{normal_root, retain_discovery};
+    use std::fs;
+
+    fn sample() -> (CapturedSources, Value, Value) {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = normal_root(tmp.path().canonicalize().unwrap()).unwrap();
+        fs::write(root.join("a.ts"), "export const a=1;").unwrap();
+        let discovery = json!({"candidates":[{"relPath":"a.ts","language":"typescript","selectionDecision":"selected","reason":"SELECTED"}],
+            "files":[{"relPath":"a.ts","role":"source","content":"export const a=1;"}]});
+        let capture =
+            retain_discovery(&root, &json!({"repositoryRoot":root}), &discovery, true).unwrap();
+        let sdk = json!({"version":"5.9.3","archive_sha256":"test","files":{"/sdk/lib/lib.d.ts":"declare const x: number;"}});
+        let project = json!([{"location":{"domain":"repository","path":"a.ts"},"representation":"text","text":"export const a=1;"}]);
+        let input=digest_canonical(&json!({"domain":"T00-logical-input-v2","project":project,"sdk":{"domain":"T00-logical-sdk-v2",
+            "version":"5.9.3","archive_sha256":"test","files":[{"location":{"domain":"sdk","path":"lib.d.ts"},"text":"declare const x: number;"}]}})).unwrap();
+        let id=digest_canonical(&json!({"domain":"T00-logical-capture-v2","repository_root":"T00_REPOSITORY_ROOT","case_sensitive":true,"project":project})).unwrap();
+        let snapshot = digest_canonical(
+            &json!({"domain":"T00-captured-snapshot-v2","input_manifest_id":input,"capture_id":id}),
+        )
+        .unwrap();
+        let scope=digest_canonical(&json!({"profile":"ordinary","repository_root":root,"sdk_directory":"/sdk/lib","retained":true,
+            "effective_options":capture.options,"subjects":{"a.ts":{"role":"source","selection":"selected"}}})).unwrap();
+        let module = json!({"id":"mod:a.ts","filePath":"a.ts","kind":"module","evidence":[{"filePath":"a.ts"}]});
+        let facts = json!([{"record":"node","subject_id":"a.ts","path":"a.ts","id":"mod:a.ts","fact_kind":"node:module","payload":module}]);
+        let coverage = KINDS
+            .iter()
+            .map(
+                |kind| json!({"fact_kind":kind,"complete":true,"negative_evidence_eligible":false}),
+            )
+            .collect::<Vec<_>>();
+        let batch = json!({"schema_version":1,"case_id":"native-ordinary-preview","request_id":"native-ordinary-preview",
+            "complete":true,"profile":"ordinary","terminal":"complete","producer_artifact_id":"compiler","diagnostics":[],
+            "subjects":[{"subject_id":"a.ts","selection":"selected","outcome":"analyzed","coverage":coverage}],
+            "input_manifest_id":input,"capture_id":id,"snapshot_id":snapshot,"scope_id":scope,"facts":facts,
+            "facts_id":digest_canonical(&facts).unwrap(),"graph_id":digest_canonical(&json!({"nodes":[module],"edges":[]})).unwrap(),
+            "input_observations":[{"context":"captured-filesystem","operation":"read_file","path":capture.roots[0],"found":true,"content_id":bytes_id("export const a=1;")},
+            {"context":"captured-filesystem","operation":"read_file","path":"/sdk/lib/lib.d.ts","found":true,"content_id":bytes_id("declare const x: number;")}]});
+        (capture, sdk, batch)
+    }
+
+    #[test]
+    fn rejects_drift_across_every_compiler_binding() {
+        let (capture, sdk, batch) = sample();
+        validate(&batch, &capture, "compiler", &sdk).unwrap();
+        for pointer in [
+            "/facts_id",
+            "/graph_id",
+            "/input_manifest_id",
+            "/scope_id",
+            "/snapshot_id",
+            "/capture_id",
+            "/case_id",
+            "/request_id",
+            "/producer_artifact_id",
+            "/terminal",
+            "/subjects/0/selection",
+            "/subjects/0/outcome",
+            "/subjects/0/subject_id",
+            "/subjects/0/coverage/0/fact_kind",
+            "/input_observations/0/content_id",
+            "/input_observations/1/content_id",
+            "/input_observations/1/path",
+        ] {
+            let mut changed = batch.clone();
+            *changed.pointer_mut(pointer).unwrap() = json!("different");
+            assert!(
+                validate(&changed, &capture, "compiler", &sdk).is_err(),
+                "{pointer}"
+            );
+        }
+        let mut stale = sdk.clone();
+        stale["files"]["/sdk/lib/lib.d.ts"] = json!("changed");
+        assert!(validate(&batch, &capture, "compiler", &stale).is_err());
+    }
+
+    #[test]
+    fn refuses_false_existence_observations() {
+        let (capture, sdk, batch) = sample();
+        for (operation, path, found) in [
+            ("file_exists", "/missing.ts", true),
+            (
+                "configuration_discovery_file_exists",
+                "/other/tsconfig.json",
+                true,
+            ),
+            ("read_file", capture.roots[0].as_str(), false),
+            ("read_file", "/sdk/lib/lib.d.ts", false),
+        ] {
+            let mut changed = batch.clone();
+            changed["input_observations"].as_array_mut().unwrap().push(json!({
+                "context":"captured-filesystem","operation":operation,"path":path,"found":found,"content_id":null
+            }));
+            assert!(
+                validate(&changed, &capture, "compiler", &sdk).is_err(),
+                "{operation}: {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_false_success_missing_coverage_and_partial_results() {
+        let (capture, sdk, batch) = sample();
+        for (path, value) in [
+            (
+                "/subjects/0/coverage/0/negative_evidence_eligible",
+                json!(true),
+            ),
+            ("/subjects/0/coverage/0/complete", json!(false)),
+            ("/subjects/0/coverage", json!([])),
+            ("/subjects", json!([])),
+            ("/diagnostics", json!([{"code":"unsupported"}])),
+            ("/input_observations", json!([])),
+            ("/complete", json!(false)),
+            ("/terminal", json!("refused")),
+        ] {
+            let mut changed = batch.clone();
+            *changed.pointer_mut(path).unwrap() = value;
+            assert!(
+                validate(&changed, &capture, "compiler", &sdk).is_err(),
+                "{path}"
+            );
+        }
+        let mut no_modules = batch;
+        no_modules["facts"] = json!([]);
+        no_modules["facts_id"] = json!(digest_canonical(&json!([])).unwrap());
+        no_modules["graph_id"] = json!(digest_canonical(&json!({"nodes":[],"edges":[]})).unwrap());
+        assert!(validate(&no_modules, &capture, "compiler", &sdk).is_err());
+    }
+}

@@ -7,6 +7,9 @@ use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::Command;
 
+mod retained;
+pub(crate) use retained::retain_discovery;
+
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_CAPTURE_BYTES: usize = 8 * MAX_FILE_BYTES as usize;
 const MAX_ENTRIES: usize = 2048;
@@ -27,10 +30,10 @@ pub struct CapturedSources {
     id: &'static str,
     cwd: String,
     sdk_directory: &'static str,
-    case_sensitive: bool,
+    pub(crate) case_sensitive: bool,
     pub(crate) roots: Vec<String>,
     pub(crate) files: BTreeMap<String, String>,
-    options: Value,
+    pub(crate) options: Value,
     pub(crate) roles: BTreeMap<String, &'static str>,
     retained: bool,
     qualified: bool,
@@ -77,7 +80,7 @@ fn path_text(path: &Path) -> Result<&str, String> {
     path.to_str().ok_or_else(|| "path is not UTF-8".into())
 }
 
-fn normal_root(path: PathBuf) -> Result<PathBuf, String> {
+pub(crate) fn normal_root(path: PathBuf) -> Result<PathBuf, String> {
     match path.components().next() {
         Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_)) => {
             let normal = path_text(&path)?
@@ -448,21 +451,41 @@ pub fn capture_typescript_sources(
     if first != second || raw_config != regular_file(&root, &config_path)? {
         return Err("repository changed during source capture".into());
     }
+    finish_capture(root, selection.config, case_sensitive, first, false)
+}
+
+fn finish_capture(
+    root: PathBuf,
+    config: Value,
+    case_sensitive: bool,
+    mut first: CapturedTree,
+    retained: bool,
+) -> Result<CapturedSources, String> {
     let mut roots = first.files.keys().cloned().collect::<Vec<_>>();
     roots.sort_by(|left, right| left.encode_utf16().cmp(right.encode_utf16()));
     first.files.append(&mut first.compiler_inputs);
     Ok(CapturedSources {
-        id: "legacy-typescript-source-observation",
-        cwd: path_text(&root)?.into(),
+        id: if retained {
+            "native-ordinary-preview"
+        } else {
+            "legacy-typescript-source-observation"
+        },
+        // The repository node stores the caller's root spelling verbatim,
+        // including the separator convention used in Windows CLI requests.
+        cwd: if retained {
+            crate::text(&config, "repositoryRoot")?.to_owned()
+        } else {
+            path_text(&root)?.into()
+        },
         sdk_directory: "/sdk/lib",
         case_sensitive,
         roots,
         files: first.files,
         options: json!({"target":"ES2022","module":"ESNext","moduleResolution":"Bundler","allowJs":true,"jsx":"Preserve","skipLibCheck":true,"noEmit":true,"strict":false}),
         roles: first.roles,
-        retained: false,
+        retained,
         qualified: false,
-        config: selection.config,
+        config,
         excluded: first.excluded,
         package: first.package,
     })

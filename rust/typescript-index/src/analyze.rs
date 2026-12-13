@@ -54,21 +54,38 @@ pub(crate) fn observe_typescript(
     sdk: &Path,
 ) -> Result<(CapturedSources, Value), String> {
     let captured = capture_typescript_sources(root, case_sensitive)?;
+    let batch = run_compiler(compiler, captured.root(), "--batch", &captured, Some(sdk))?;
+    if captured != capture_typescript_sources(root, case_sensitive)? {
+        return Err("repository changed during native analysis".into());
+    }
+    Ok((captured, batch))
+}
+
+pub(crate) fn run_compiler(
+    compiler: &Path,
+    root: &Path,
+    mode: &str,
+    descriptor: &impl serde::Serialize,
+    sdk: Option<&Path>,
+) -> Result<Value, String> {
     let compiler = compiler
         .canonicalize()
         .map_err(|error| format!("native compiler unavailable: {error}"))?;
     let sdk = sdk
-        .canonicalize()
+        .map(Path::canonicalize)
+        .transpose()
         .map_err(|error| format!("compiler SDK unavailable: {error}"))?;
     let temporary = tempfile::tempdir().map_err(|error| error.to_string())?;
     let request = temporary.path().join("sources.json");
-    let descriptor = File::create(&request).map_err(|error| error.to_string())?;
-    serde_json::to_writer(descriptor, &captured).map_err(|error| error.to_string())?;
+    let file = File::create(&request).map_err(|error| error.to_string())?;
+    serde_json::to_writer(file, descriptor).map_err(|error| error.to_string())?;
     let mut output = tempfile::tempfile().map_err(|error| error.to_string())?;
     let mut diagnostic = tempfile::tempfile().map_err(|error| error.to_string())?;
     let mut process = Command::new(compiler)
-        .args([Path::new("--batch"), &request, &sdk])
-        .current_dir(captured.root())
+        .arg(mode)
+        .arg(&request)
+        .args(sdk)
+        .current_dir(root)
         .env("GOPORT_LIB_PARSE_SNAPSHOT", "0")
         .env("GOPORT_LIB_SNAPSHOT", "0")
         .stdin(Stdio::null())
@@ -102,11 +119,6 @@ pub(crate) fn observe_typescript(
     if output.metadata().map_err(|error| error.to_string())?.len() > OUTPUT_LIMIT {
         return Err("native compiler exceeded the output limit".into());
     }
-    if captured != capture_typescript_sources(root, case_sensitive)? {
-        return Err("repository changed during native analysis".into());
-    }
     output.rewind().map_err(|error| error.to_string())?;
-    let batch =
-        serde_json::from_reader(output.take(OUTPUT_LIMIT)).map_err(|error| error.to_string())?;
-    Ok((captured, batch))
+    serde_json::from_reader(output.take(OUTPUT_LIMIT)).map_err(|error| error.to_string())
 }

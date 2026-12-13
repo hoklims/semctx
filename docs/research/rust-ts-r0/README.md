@@ -47,6 +47,21 @@ threeOS354, reserved23/26 and R0 remain pending. No global admission, public
 assembly or qualification freeze follows. The [current CI/publication rules](resumption/owner-ci-rules-20261019.json)
 continue to govern milestone pushes; this tranche supplies no full `verify:pr` result.
 
+## Public development scope, 2026-12-13
+
+Exercise the pinned native compiler through the Rust CLI analysis protocol on
+public TypeScript and JavaScript examples. Compare discovery, graph rows,
+diagnostics and change reports with 0.5.3, retaining every observed refusal.
+The initial estimate is one local Windows release build, nine small comparison
+cases and the affected Rust suites, followed by the selected PR checks.
+This private build does not change installed products, qualification inputs,
+reserved campaigns or the admission status of either compiler.
+
+The [private comparison](../../../rust/typescript-index/examples/README.md)
+uses the same Rust CLI executable for both arms. Only the analysis components
+in the temporary candidate directory differ. The native producer keeps its
+own identity, so a matching graph cannot grant a capability or waive a refusal.
+
 ## Preregistration
 
 [experiment.json](experiment.json) records the baseline, approved envelope,

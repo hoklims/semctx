@@ -3,6 +3,7 @@ mod analyze;
 mod claims;
 mod native_analysis;
 mod preview;
+mod protocol;
 mod sidecar;
 
 pub use acquire::{CapturedSources, capture_typescript_sources};
@@ -16,6 +17,7 @@ pub use preview::{
     analyze_typescript_preview, analyze_typescript_preview_snapshot,
     observe_typescript_preview_snapshot,
 };
+pub use protocol::preview_protocol;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -85,15 +87,15 @@ fn ordered_rows<'a>(rows: impl IntoIterator<Item = (&'a str, Value)>) -> Vec<Val
 
 pub fn project_ordinary_facts(input: impl Read) -> Result<Value, String> {
     let batch: CapturedBatch = serde_json::from_reader(input).map_err(|error| error.to_string())?;
-    project_batch(batch)
+    project_batch(batch, false)
 }
 
 pub(crate) fn project_ordinary_value(input: &Value) -> Result<Value, String> {
     let batch = CapturedBatch::deserialize(input).map_err(|error| error.to_string())?;
-    project_batch(batch)
+    project_batch(batch, false)
 }
 
-fn project_batch(batch: CapturedBatch) -> Result<Value, String> {
+fn project_batch(batch: CapturedBatch, bound_sources: bool) -> Result<Value, String> {
     if batch.schema_version != 1
         || batch.profile != "ordinary"
         || batch.terminal != "complete"
@@ -139,10 +141,15 @@ fn project_batch(batch: CapturedBatch) -> Result<Value, String> {
     for node in nodes.values() {
         let kind = text(node, "kind")?;
         text(node, "name")?;
-        if !matches!(
+        let marker = matches!(
+            kind,
+            "capability" | "invariant" | "contract" | "risk" | "bounded_context"
+        );
+        let ordinary = matches!(
             kind,
             "repository" | "module" | "function" | "class" | "interface" | "type" | "enum" | "test"
-        ) {
+        );
+        if !(ordinary || bound_sources && marker) {
             return Err(format!("unsupported node kind {kind}"));
         }
     }

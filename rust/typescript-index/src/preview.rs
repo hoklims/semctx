@@ -29,10 +29,10 @@ struct SdkIdentity {
     descriptor_sha256: String,
 }
 
-struct PreviewAssets {
-    compiler: PathBuf,
-    sdk: tempfile::TempPath,
-    dialect: String,
+pub(crate) struct PreviewAssets {
+    pub(crate) compiler: PathBuf,
+    pub(crate) sdk: tempfile::TempPath,
+    pub(crate) dialect: String,
 }
 
 pub fn analyze_typescript_preview(
@@ -73,7 +73,7 @@ pub fn observe_typescript_preview_snapshot(
     ))
 }
 
-fn workspace_projection(
+pub(crate) fn workspace_projection(
     repository: &str,
     package: Option<&str>,
     rows: &Value,
@@ -101,7 +101,7 @@ fn workspace_projection(
     Ok(workspace)
 }
 
-fn compiler_digest(path: &Path) -> Result<String, String> {
+pub(crate) fn compiler_digest(path: &Path) -> Result<String, String> {
     let mut digest = Sha256::new();
     let file = File::open(path).map_err(|error| error.to_string())?;
     if std::io::copy(&mut file.take(COMPILER_LIMIT + 1), &mut digest)
@@ -113,7 +113,7 @@ fn compiler_digest(path: &Path) -> Result<String, String> {
     Ok(format!("sha256:{:x}", digest.finalize()))
 }
 
-fn preview_assets(bundle: &Path) -> Result<PreviewAssets, String> {
+pub(crate) fn preview_assets(bundle: &Path) -> Result<PreviewAssets, String> {
     let compiler = bundle.join(format!("semctx-r0-probe{}", std::env::consts::EXE_SUFFIX));
     let metadata = symlink_metadata(&compiler)
         .map_err(|error| format!("preview compiler unavailable: {error}"))?;
