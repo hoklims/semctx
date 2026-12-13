@@ -45,10 +45,12 @@ pub fn capture_manifest(request: &Request) -> Result<Value, String> {
 pub fn scope_manifest(request: &Request) -> Result<Value, String> {
     let mut subjects = BTreeMap::new();
     for path in &request.roots {
-        if request.id != "native-partial-preview"
-            && [".d.ts", ".d.mts", ".d.cts"]
-                .iter()
-                .any(|suffix| path.ends_with(suffix))
+        if !matches!(
+            request.id.as_str(),
+            "native-partial-preview" | "native-mixed-preview"
+        ) && [".d.ts", ".d.mts", ".d.cts"]
+            .iter()
+            .any(|suffix| path.ends_with(suffix))
         {
             continue;
         }
@@ -154,24 +156,31 @@ pub fn build(request: &Request, sdk: &Sdk, observed: &Value) -> Result<wire::Bat
             )
         };
         let analyzed = outcome == Some(wire::AnalysisOutcome::Analyzed);
-        let coverage = if analyzed && report["declarationOnly"] == true {
-            vec![wire::Coverage {
-                fact_kind: "declaration:top-level".into(),
-                complete: false,
-                negative_evidence_eligible: false,
-            }]
-        } else if analyzed {
-            kinds
-                .iter()
-                .map(|kind| wire::Coverage {
-                    fact_kind: (*kind).into(),
-                    complete: true,
-                    negative_evidence_eligible: request.qualified && request.retained,
-                })
-                .collect()
-        } else {
-            vec![]
-        };
+        let coverage =
+            if analyzed && report["syntaxOnly"] == true && request.id == "native-mixed-preview" {
+                vec![wire::Coverage {
+                    fact_kind: "source:syntax-only".into(),
+                    complete: false,
+                    negative_evidence_eligible: false,
+                }]
+            } else if analyzed && report["declarationOnly"] == true {
+                vec![wire::Coverage {
+                    fact_kind: "declaration:top-level".into(),
+                    complete: false,
+                    negative_evidence_eligible: false,
+                }]
+            } else if analyzed {
+                kinds
+                    .iter()
+                    .map(|kind| wire::Coverage {
+                        fact_kind: (*kind).into(),
+                        complete: true,
+                        negative_evidence_eligible: request.qualified && request.retained,
+                    })
+                    .collect()
+            } else {
+                vec![]
+            };
         let unresolved = report
             .get("unresolvedImportReasonsUtf16")
             .map(|value| {

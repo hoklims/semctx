@@ -9,6 +9,7 @@ use std::path::Path;
 pub(super) struct Membership {
     pub test: bool,
     pub ambiguous: bool,
+    pub edition: String,
     pub links: Vec<Value>,
 }
 
@@ -39,7 +40,7 @@ pub(super) fn conditional(symbol: &Value) -> bool {
         })
 }
 
-fn targets(capture: &CapturedSources, paths: &BTreeSet<&str>) -> Vec<(String, bool)> {
+fn targets(capture: &CapturedSources, paths: &BTreeSet<&str>) -> Vec<(String, bool, String)> {
     let mut result = Vec::new();
     for (name, content) in &capture.files {
         let path = Path::new(name);
@@ -64,21 +65,22 @@ fn targets(capture: &CapturedSources, paths: &BTreeSet<&str>) -> Vec<(String, bo
         let Some(pkg) = manifest.get("package").and_then(toml::Value::as_table) else {
             continue;
         };
+        let Some(edition @ ("2018" | "2021" | "2024")) =
+            pkg.get("edition").and_then(toml::Value::as_str)
+        else {
+            continue;
+        };
         if pkg
             .get("name")
             .and_then(toml::Value::as_str)
             .is_none_or(str::is_empty)
-            || !matches!(
-                pkg.get("edition").and_then(toml::Value::as_str),
-                Some("2018" | "2021" | "2024")
-            )
         {
             continue;
         }
         let mut target = |rel: &str, test: bool| {
             let path = format!("{prefix}{rel}");
             if paths.contains(path.as_str()) {
-                result.push((path, test));
+                result.push((path, test, edition.to_owned()));
             }
         };
         let enabled = |key: &str| pkg.get(key).is_none_or(|v| v.as_bool() == Some(true));
@@ -198,7 +200,7 @@ pub(super) fn resolve(
     let mut owners = BTreeMap::<String, Membership>::new();
     let mut links = Vec::new();
     let mut pending = targets(capture, &paths);
-    while let Some((path, test)) = pending.pop() {
+    while let Some((path, test, edition)) = pending.pop() {
         if let Some(prior) = owners.get_mut(&path) {
             prior.ambiguous = true;
             continue;
@@ -207,12 +209,13 @@ pub(super) fn resolve(
             path.clone(),
             Membership {
                 test,
+                edition: edition.clone(),
                 ..Default::default()
             },
         );
         for (child, evidence) in children(sources[path.as_str()], &observations[&path], &paths)? {
             links.push((path.clone(), child.clone(), evidence));
-            pending.push((child, test));
+            pending.push((child, test, edition.clone()));
         }
     }
     // A module reached through several targets cannot establish the crate

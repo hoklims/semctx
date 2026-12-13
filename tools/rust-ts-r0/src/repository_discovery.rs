@@ -278,11 +278,18 @@ pub(super) fn qualified_metadata_paths(root: &Path) -> Result<Vec<PathBuf>, Stri
     )
     .map(|(files, _)| files)
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RustSelection {
+    None,
+    Ordinary,
+    Navigation,
+}
+
 fn observe_paths(
     value: serde_json::Value,
     retained_paths: Option<&[PathBuf]>,
     qualified_physical: bool,
-    partial_rust: bool,
+    rust: RustSelection,
 ) -> Result<serde_json::Value, String> {
     let descriptor: Descriptor =
         serde_json::from_value(value).map_err(|e| format!("DISCOVERY_REQUEST_INVALID:{e}"))?;
@@ -293,7 +300,7 @@ fn observe_paths(
     if ![1, 2].contains(&config.version) {
         return Err("DISCOVERY_CONFIG_VERSION_UNSUPPORTED".into());
     }
-    if partial_rust
+    if rust != RustSelection::None
         && (config.version != 2
             || qualified_physical
             || retained_paths.is_some()
@@ -303,7 +310,7 @@ fn observe_paths(
     }
     if config.languages.keys().any(|name| {
         !(["typescript", "javascript", "python", "markdown", "sql"].contains(&name.as_str())
-            || partial_rust && name == "rust")
+            || rust != RustSelection::None && name == "rust")
     }) {
         return Err("DISCOVERY_LANGUAGE_UNKNOWN".into());
     }
@@ -353,7 +360,7 @@ fn observe_paths(
             path.strip_prefix(&root)
                 .map_err(|_| "DISCOVERY_SOURCE_OUTSIDE_REPOSITORY")?,
         )?;
-        let lang = if partial_rust && relative.ends_with(".rs") {
+        let lang = if rust != RustSelection::None && relative.ends_with(".rs") {
             "rust"
         } else {
             language(&relative)
@@ -416,7 +423,7 @@ fn observe_paths(
             .checked_add(bytes.len())
             .ok_or("DISCOVERY_CAPTURE_SIZE_OVERFLOW")?;
         if total
-            > if partial_rust {
+            > if rust == RustSelection::Navigation {
                 40 * 1024 * 1024
             } else {
                 33_554_432
@@ -469,21 +476,25 @@ fn observe_paths(
     )
 }
 pub(super) fn run(descriptor: serde_json::Value) -> serde_json::Value {
-    observe_paths(descriptor, None, false, false).unwrap_or_else(|error|serde_json::json!({"executed":false,"unsupported":[error],"global_admission_inferred":false}))
+    observe_paths(descriptor, None, false, RustSelection::None).unwrap_or_else(|error|serde_json::json!({"executed":false,"unsupported":[error],"global_admission_inferred":false}))
+}
+
+pub(super) fn ordinary_rust(descriptor: serde_json::Value) -> serde_json::Value {
+    observe_paths(descriptor, None, false, RustSelection::Ordinary).unwrap_or_else(|error|serde_json::json!({"executed":false,"unsupported":[error],"global_admission_inferred":false}))
 }
 
 pub(super) fn partial_rust(descriptor: serde_json::Value) -> serde_json::Value {
-    observe_paths(descriptor, None, false, true).unwrap_or_else(|error|serde_json::json!({"executed":false,"unsupported":[error],"global_admission_inferred":false}))
+    observe_paths(descriptor, None, false, RustSelection::Navigation).unwrap_or_else(|error|serde_json::json!({"executed":false,"unsupported":[error],"global_admission_inferred":false}))
 }
 
 pub(super) fn qualified(descriptor: serde_json::Value, paths: &[PathBuf]) -> serde_json::Value {
-    observe_paths(descriptor, Some(paths), false, false).unwrap_or_else(|error|serde_json::json!({"executed":false,"unsupported":[error],"global_admission_inferred":false}))
+    observe_paths(descriptor, Some(paths), false, RustSelection::None).unwrap_or_else(|error|serde_json::json!({"executed":false,"unsupported":[error],"global_admission_inferred":false}))
 }
 
 /// Explicit qualified physical enumeration; eligibility is a separate bound component.
 /// Output directories remain observable candidates, never implied admissions.
 pub(super) fn qualified_physical(descriptor: serde_json::Value) -> serde_json::Value {
-    observe_paths(descriptor, None, true, false).unwrap_or_else(|error|serde_json::json!({"executed":false,"unsupported":[error],"global_admission_inferred":false}))
+    observe_paths(descriptor, None, true, RustSelection::None).unwrap_or_else(|error|serde_json::json!({"executed":false,"unsupported":[error],"global_admission_inferred":false}))
 }
 
 #[cfg(test)]

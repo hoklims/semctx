@@ -322,7 +322,7 @@ pub(crate) fn build_bound_sidecar(
     };
     let (repository_fact, mut selected) = match batch {
         Some(batch) => occurrence_facts(batch, discovered.is_some())?,
-        None if capture.partial() && capture.roots.is_empty() && discovered.is_some() => {
+        None if capture.multi_language() && capture.roots.is_empty() && discovered.is_some() => {
             let mut repository = structural_repository(capture)?;
             repository["factType"] = json!("node");
             repository["ordinal"] = json!(0);
@@ -364,7 +364,7 @@ pub(crate) fn build_bound_sidecar(
             source_scope["workspaceUnitId"] = json!("workspace:.");
         }
         let facts = selected.remove(&relative).ok_or("missing source facts")?;
-        let declaration = capture.partial()
+        let declaration = capture.multi_language()
             && [".d.ts", ".d.mts", ".d.cts"]
                 .iter()
                 .any(|s| path.ends_with(s));
@@ -396,18 +396,36 @@ pub(crate) fn build_bound_sidecar(
                 reasons.push(issue["code"].clone());
             }
         }
-        let failed = !reasons.is_empty();
-        if declaration || failed || capture.partial() && language == "javascript" {
+        let mut node_next = false;
+        if capture.mixed()
+            && let Some(limits) =
+                batch.ok_or("missing compiler report")?["configurationLimits"].get(&relative)
+        {
+            node_next = limits["nodeNextEdgesMatched"] == true;
+            reasons.push(if node_next {
+                json!("NODE_NEXT_STRUCTURAL_EDGES_MATCHED")
+            } else {
+                json!("PRODUCER_FAILED")
+            });
+            reasons.extend(array(limits, "reasons")?.iter().cloned());
+        }
+        let failed = !node_next && !reasons.is_empty();
+        if declaration
+            || !reasons.is_empty()
+            || capture.multi_language() && language == "javascript"
+        {
             for profile in &mut parts.profiles[offset..] {
                 profile["completenessClaim"] = json!("partial");
                 if declaration {
                     profile["resolutionSemantics"] = json!("typescript-declaration-outline-v1");
+                } else if node_next {
+                    profile["resolutionSemantics"] = json!("node-next-structural-replay-v1");
                 }
             }
         }
         if !failed && declaration {
             reasons.push(json!("DECLARATION_STRUCTURE_ONLY"));
-        } else if !failed && capture.partial() && language == "javascript" {
+        } else if !failed && capture.multi_language() && language == "javascript" {
             reasons.push(json!("JAVASCRIPT_PARTIAL_STATIC_ONLY"));
         }
         parts.ledger.push(json!({"candidateIdentity": format!("{language}:{relative}"), "scope": source_scope,
@@ -419,7 +437,7 @@ pub(crate) fn build_bound_sidecar(
         return Err("facts outside captured sources".into());
     }
     if let Some(discovery) = discovered {
-        if capture.partial() {
+        if capture.multi_language() {
             #[cfg(feature = "partial-index")]
             partial::append(
                 &mut parts,

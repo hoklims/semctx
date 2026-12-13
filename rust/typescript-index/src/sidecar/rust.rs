@@ -55,6 +55,7 @@ fn facts(
     repository: &str,
     member: Option<&layout::Membership>,
     symbols: &[Value],
+    ordinary_source: Option<&str>,
 ) -> Result<Vec<Value>> {
     let verified = member.is_some_and(|entry| !entry.ambiguous);
     let test = member.is_some_and(|entry| entry.test && !entry.ambiguous);
@@ -65,7 +66,11 @@ fn facts(
     };
     let module = format!("{prefix}:{path}");
     let leaf = path.rsplit('/').next().ok_or("empty Rust file name")?;
-    let at = json!([{"filePath":path,"startLine":1,"sourceKind":source_kind}]);
+    let at = if ordinary_source.is_some() {
+        json!([{"filePath":path,"sourceKind":source_kind}])
+    } else {
+        json!([{"filePath":path,"startLine":1,"sourceKind":source_kind}])
+    };
     let mut result = vec![
         json!({"factType":"node","id":module,"kind":kind,"name":leaf,"filePath":path,
             "evidence":at,"tags":[],"metadata":{"language":"rust","cargoTarget":verified}}),
@@ -90,14 +95,20 @@ fn facts(
             tests.push((start, end));
         }
     }
+    let enabled = |symbol: &&Value| ordinary_source.is_none() || !in_context(symbol, &conditions);
     let test_id = format!("test:{path}");
-    if !test && !tests.is_empty() {
+    if !test
+        && symbols
+            .iter()
+            .filter(enabled)
+            .any(|s| in_context(s, &tests))
+    {
         result.push(json!({"factType":"node","id":test_id,"kind":"test","name":format!("{leaf} inline tests"),"filePath":path,
             "evidence":[{"filePath":path,"startLine":1,"sourceKind":"test"}],"tags":[],"metadata":{"language":"rust","testKind":"inline"}}));
         result.push(json!({"factType":"edge","from":test_id,"to":module,"kind":"belongs_to","evidence":at,"metadata":{}}));
     }
     let mut groups = BTreeMap::<String, Vec<_>>::new();
-    for symbol in symbols {
+    for symbol in symbols.iter().filter(enabled) {
         let scope = array(symbol, "scope")?
             .iter()
             .map(|part| part.as_str().ok_or("invalid Rust scope"))
@@ -163,7 +174,62 @@ fn facts(
             result.push(json!({"factType":"edge","kind":"declares","from":if test_context{&test_id}else{&module},"to":id,"metadata":{},"evidence":evidence}));
         }
     }
+    if let Some(source) = ordinary_source {
+        bind_ranges(source, symbols, &mut result)?;
+    }
     Ok(result)
+}
+
+// Rust grammar offsets are in UTF-16. Resolve all of a file's coordinates
+// once, including supplementary characters and repeated impl blocks.
+fn bind_ranges(source: &str, symbols: &[Value], facts: &mut [Value]) -> Result<()> {
+    let mut bytes = Vec::with_capacity(source.len() + 1);
+    for (pos, ch) in source.char_indices() {
+        bytes.push(pos);
+        if ch.len_utf16() == 2 {
+            bytes.push(usize::MAX);
+        }
+    }
+    bytes.push(source.len());
+    let offset = |n: &Value| {
+        n.as_u64()
+            .and_then(|v| usize::try_from(v).ok())
+            .and_then(|i| bytes.get(i))
+            .copied()
+            .filter(|v| *v != usize::MAX)
+            .ok_or("invalid Rust symbol offset")
+    };
+    let mut excerpts = BTreeMap::new();
+    for symbol in symbols {
+        let span = &symbol["range"];
+        let key = (span["startLine"].as_u64(), span["endLine"].as_u64());
+        let snippet = source
+            .get(offset(&span["startOffset"])?..offset(&span["endOffset"])?)
+            .ok_or("invalid Rust symbol range")?;
+        // Evidence IDs are line-based. Ambiguous lines retain coordinates,
+        // never the excerpt of an arbitrary declaration on the same line.
+        let prior = excerpts.entry(key).or_insert(Some(snippet));
+        if *prior != Some(snippet) {
+            *prior = None;
+        }
+    }
+    for fact in facts {
+        if fact["factType"] == "node" && fact["metadata"].get("startOffset").is_some() {
+            for (off, key) in [("startOffset", "startByte"), ("endOffset", "endByte")] {
+                fact["metadata"][key] = json!(offset(&fact["metadata"][off])?);
+            }
+        }
+        for item in fact["evidence"]
+            .as_array_mut()
+            .ok_or("missing Rust evidence")?
+        {
+            let key = (item["startLine"].as_u64(), item["endLine"].as_u64());
+            if let Some(Some(excerpt)) = excerpts.get(&key) {
+                item["excerpt"] = json!(excerpt);
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn append(
@@ -201,10 +267,19 @@ pub(super) fn append(
         let path = &file.rel_path;
         let item = observations.remove(path).ok_or("missing Rust file")?;
         let source = json!({"relPath":path,"role":record["role"],"language":"rust","content":file.source.replace("\r\n","\n")});
-        let file_scope = scope(repository, &[path], &source, "rust", None)?;
+        let member = membership.get(path);
+        let edition = member
+            .filter(|m| !m.ambiguous && capture.mixed())
+            .map(|m| m.edition.as_str());
+        let file_scope = scope(repository, &[path], &source, "rust", edition)?;
         let failed = item.limits.contains_key("parse-error");
+        let unsupported = capture.mixed() && edition.is_none();
         let mut reasons = vec!["RUST_STRUCTURE_ONLY".to_owned()];
-        if membership.get(path).is_none_or(|m| m.ambiguous) {
+        if failed && capture.mixed() {
+            reasons.insert(0, "PRODUCER_FAILED".into());
+        } else if capture.mixed() && member.is_some_and(|m| m.ambiguous) {
+            reasons.push("RUST_TARGET_WORLD_AMBIGUOUS".into());
+        } else if member.is_none_or(|m| m.ambiguous) {
             reasons.push("RUST_CRATE_MEMBERSHIP_UNPROVEN".into());
         }
         reasons.extend(
@@ -212,7 +287,7 @@ pub(super) fn append(
                 .iter()
                 .map(|(reason, count)| format!("{reason}:{count}")),
         );
-        if !failed {
+        if !failed && !unsupported {
             let offset = parts.profiles.len();
             append_batch(
                 parts,
@@ -223,6 +298,7 @@ pub(super) fn append(
                     repository,
                     membership.get(path),
                     &item.symbols,
+                    capture.mixed().then_some(file.source.as_str()),
                 )?)?,
             )?;
             for profile in &mut parts.profiles[offset..] {
@@ -232,7 +308,7 @@ pub(super) fn append(
         }
         parts.ledger.push(
             json!({"candidateIdentity":format!("rust:{path}"),"scope":file_scope,
-            "selectionDecision":"selected","analysisOutcome":if failed {"failed"}else{"analyzed"},
+            "selectionDecision":"selected","analysisOutcome":if failed {"failed"}else if unsupported {"unsupported"}else{"analyzed"},
             "selectionReasons":[],"analysisReasons":reasons,"selectedProducer":producer.producer}),
         );
         if input.insert(path.to_owned(), source).is_some() {

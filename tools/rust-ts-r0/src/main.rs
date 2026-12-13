@@ -587,6 +587,54 @@ fn javascript_module_resolutions(
         .collect())
 }
 
+// Compare the imports actually resolved in the captured program to the
+// program built with this file's NodeNext settings. Structural evidence
+// does not grant negative completeness or qualified admission.
+fn node_next_matches(
+    fs: Rc<CaptureFs>,
+    root: &str,
+    sdk: &str,
+    path: &str,
+    current: &NativeFrontend,
+    issues: &[String],
+) -> Result<bool, String> {
+    if issues.len() != 2
+        || ![
+            "SOURCE_CONFIGURATION_MODULE_UNSUPPORTED:NodeNext",
+            "SOURCE_CONFIGURATION_RESOLUTION_UNSUPPORTED:NodeNext",
+        ]
+        .iter()
+        .all(|code| issues.iter().any(|issue| issue == code))
+    {
+        return Ok(false);
+    }
+    let config = configuration::inspect(fs.clone(), path, root)?;
+    let (options, additional) =
+        configuration::merge_configured_options(&compiler_options(), &config);
+    if !additional.is_empty()
+        || options.module != ModuleKind::NODE_NEXT
+        || options.module_resolution != ModuleResolutionKind::NODE_NEXT
+    {
+        return Ok(false);
+    }
+    let configured =
+        native_frontend_with_options(fs, root, sdk, vec![path.to_owned()], true, options);
+    let source = configured
+        .program
+        .get_source_file(path)
+        .ok_or("missing configured source")?;
+    let original = current
+        .program
+        .get_source_file(path)
+        .ok_or("missing captured source")?;
+    Ok(
+        ast::source_file_text(source.root) == ast::source_file_text(original.root)
+            && ast::source_file_diagnostics(source.root).is_empty()
+            && javascript_module_resolutions(&configured, path)?
+                == javascript_module_resolutions(current, path)?,
+    )
+}
+
 fn all_nodes(node: core::Node, found: &mut Vec<core::Node>) {
     found.push(node);
     node.for_each_child(|child| {
@@ -1362,10 +1410,13 @@ fn analyze_for_output(
     let roots = request.roots.clone();
     let retained = request.retained;
     let qualified = request.qualified;
-    let partial = batch_output && retained && !qualified && request.id == "native-partial-preview";
+    let mixed = batch_output && retained && !qualified && request.id == "native-mixed-preview";
+    let inventory =
+        mixed || batch_output && retained && !qualified && request.id == "native-partial-preview";
+    let mut configuration_limits = BTreeMap::new();
     let mut roles = BTreeMap::new();
     for path in &roots {
-        if !partial
+        if !inventory
             && [".d.ts", ".d.mts", ".d.cts"]
                 .iter()
                 .any(|extension| path.ends_with(extension))
@@ -1618,7 +1669,7 @@ fn analyze_for_output(
             .iter()
             .any(|extension| path.ends_with(extension))
         {
-            if partial {
+            if inventory {
                 let relative = relative_source_path(&repository_root, path, case_sensitive)?;
                 let file = program::get_source_file(path);
                 if file.is_nil()
@@ -1654,19 +1705,39 @@ fn analyze_for_output(
         if file.is_nil() {
             return Err(format!("source not loaded: {path}"));
         }
-        if partial {
+        if inventory {
             let mut subject = partial_subject(file, &relative, &roles[&relative], &frontend);
             // A mixed capture can retain useful syntax even when the nearest
             // tsconfig inherits from a missing file. Never count that source
             // as successfully configured. Resolution is directory-specific.
-            if javascript_enabled && subject["outcome"] == "analyzed" && !ast::is_in_js_file(file) {
+            if (javascript_enabled || mixed)
+                && subject["outcome"] == "analyzed"
+                && !ast::is_in_js_file(file)
+            {
                 let directory = ts_goport::frontend::tspath::get_directory_path(path);
                 if !partial_configs.contains_key(&directory) {
                     let config = configuration::inspect(fs.clone(), path, &repository_root)?;
                     partial_configs.insert(directory.clone(), config.reasons);
                 }
                 let issues = &partial_configs[&directory];
-                if !issues.is_empty() {
+                if mixed && !issues.is_empty() {
+                    let node_next = node_next_matches(
+                        fs.clone(),
+                        &repository_root,
+                        &request.sdk_directory,
+                        path,
+                        &frontend,
+                        issues,
+                    )?;
+                    configuration_limits.insert(
+                        relative.clone(),
+                        serde_json::json!({
+                            "digest":identity::digest_bytes(ast::source_file_text(file).as_bytes()),
+                            "reasons":issues,"nodeNextEdgesMatched":node_next
+                        }),
+                    );
+                    subject["syntaxOnly"] = serde_json::json!(true);
+                } else if !issues.is_empty() {
                     subject["outcome"] = serde_json::json!("failed");
                     subject["reasons"] = serde_json::json!(issues);
                 }
@@ -1698,8 +1769,8 @@ fn analyze_for_output(
                 repository_root: &root,
                 // Mixed projects include re-exports and follow test bindings
                 // through barrels. Preserve the TS-only import rules.
-                static_module_links: static_module_links && (!partial || javascript_enabled),
-                retained: retained && !partial,
+                static_module_links: static_module_links && (!inventory || javascript_enabled),
+                retained: retained && !inventory,
                 javascript_enabled,
                 captured_files: Some(&captured),
                 case_sensitive,
@@ -1720,7 +1791,7 @@ fn analyze_for_output(
         extraction.imports.append(&mut raw.imports);
         extraction.calls.append(&mut raw.calls);
         let mut nodes = vec![];
-        if !partial {
+        if !inventory {
             calls(file, &mut nodes);
         }
         if roles.get(&dynamic_path).is_some_and(|role| role == "test") {
@@ -1729,7 +1800,7 @@ fn analyze_for_output(
                 &dynamic_path,
             ));
         }
-        if partial {
+        if inventory {
             continue;
         }
         let mut rows = program::with_type_checker_for_file(file, move |checker| {
@@ -1793,7 +1864,7 @@ fn analyze_for_output(
         &repository_root,
         &dynamic_imports,
     )?;
-    let named_reasons = if retained && !partial {
+    let named_reasons = if retained && !inventory {
         configuration::unconsumed_named(
             fs.clone(),
             &repository_root,
@@ -1816,7 +1887,7 @@ fn analyze_for_output(
     // Keep this program separate from extraction, whose root set can differ.
     // Raw observations and qualified ownership checks keep fresh contexts.
     let shared =
-        (batch_output && retained && !qualified && !partial && !roles.is_empty()).then(|| {
+        (batch_output && retained && !qualified && !inventory && !roles.is_empty()).then(|| {
             native_frontend(
                 fs.clone(),
                 &repository_root,
@@ -1834,7 +1905,7 @@ fn analyze_for_output(
         .as_ref()
         .map(|_| std::sync::Arc::new(std::sync::OnceLock::new()));
     let mut subjects = partial_subjects;
-    for path in roots.iter().filter(|_| !partial) {
+    for path in roots.iter().filter(|_| !inventory) {
         if [".d.ts", ".d.mts", ".d.cts"]
             .iter()
             .any(|extension| path.ends_with(extension))
@@ -2004,10 +2075,10 @@ fn analyze_for_output(
         .into_iter()
         .map(|(path, line, specifier)| format!("{path}:{line}:{specifier}"))
         .collect::<Vec<_>>();
-    if partial {
+    if inventory {
         return Ok(
             serde_json::json!({"request":request.id,"request_id":request_identity,
-            "producer_artifact_id":artifact_identity,"assembly":assembly,"subjects":subjects,"declarations":declarations,
+            "producer_artifact_id":artifact_identity,"assembly":assembly,"subjects":subjects,"declarations":declarations,"configurationLimits":configuration_limits,
             "complete":true,"global_admission_inferred":false,"capture_probes":*fs.log.borrow()}),
         );
     }
@@ -2026,6 +2097,7 @@ fn additional_observation(args: &[String]) -> Result<Option<serde_json::Value>, 
             "--observe-primitives"
                 | "--discover-repository"
                 | "--discover-partial-rust"
+                | "--discover-ordinary-rust"
                 | "--discover-qualified-repository"
                 | "--observe-path-eligibility"
                 | "--extract-worker"
@@ -2119,6 +2191,7 @@ fn additional_observation(args: &[String]) -> Result<Option<serde_json::Value>, 
                     .ok_or("controlled assembly SDK input missing")?,
             ),
             "--discover-repository" => repository_discovery::run(descriptor.clone()),
+            "--discover-ordinary-rust" => repository_discovery::ordinary_rust(descriptor.clone()),
             "--discover-partial-rust" => repository_discovery::partial_rust(descriptor.clone()),
             "--discover-qualified-repository" => {
                 repository_discovery::qualified_physical(descriptor.clone())
@@ -2171,8 +2244,12 @@ fn main() {
             return Ok(observed);
         }
         let partial_mode = args.get(1).is_some_and(|value| value == "--partial-index");
-        let index_mode =
-            partial_mode || args.get(1).is_some_and(|value| value == "--ordinary-index");
+        let mixed_mode = args
+            .get(1)
+            .is_some_and(|value| value == "--ordinary-mixed-index");
+        let index_mode = partial_mode
+            || mixed_mode
+            || args.get(1).is_some_and(|value| value == "--ordinary-index");
         let batch_mode = index_mode || args.get(1).is_some_and(|value| value == "--batch");
         let declaration_roots = args
             .get(1)
@@ -2211,6 +2288,9 @@ fn main() {
         if retained_scope {
             return retained_scope::observe(&request, &sdk);
         }
+        if mixed_mode != (request.id == "native-mixed-preview") {
+            return Err("mixed request requires explicit mixed mode".into());
+        }
         if !partial_mode && request.id == "native-partial-preview" {
             return Err("partial request requires explicit partial mode".into());
         }
@@ -2220,6 +2300,8 @@ fn main() {
                 || request.id
                     != if partial_mode {
                         "native-partial-preview"
+                    } else if mixed_mode {
+                        "native-mixed-preview"
                     } else {
                         "native-ordinary-preview"
                     })
@@ -2241,7 +2323,10 @@ fn main() {
             if index_mode && (partial_mode || batch["terminal"] == "complete") {
                 batch["index_markers"] = assembly::index_markers(&observed["assembly"])?;
             }
-            if partial_mode {
+            if mixed_mode {
+                batch["configurationLimits"] = observed["configurationLimits"].clone();
+            }
+            if partial_mode || mixed_mode {
                 batch["declarations"] = observed["declarations"].clone();
             }
             Ok(batch)

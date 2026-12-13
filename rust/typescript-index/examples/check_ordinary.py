@@ -390,6 +390,70 @@ def check_mixed_navigation(cli, root, env):
             "Python wildcard was treated as a complete binding")
 
 
+def check_ordinary_mixed(cli, root, env):
+    """Rebuild the navigation fixture in ordinary mode and challenge the new seal."""
+    write(root / "crate/src/conditional.rs", "pub struct Outside;\n")
+    write(root / "crate/tests/ui/broken.rs", "pub fn broken( {\n")
+    write(root / "crate/src/child.rs",
+          "// café 😀\npub struct Child;\n#[cfg(feature=\"off\")]\npub struct Conditional;\n")
+    write(root / "server/tsconfig.json", {"compilerOptions": {"module": "NodeNext", "moduleResolution": "NodeNext"}})
+    write(root / "server/entry.ts", "import {value} from '../src/value.js';\nexport const result = value();\n")
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "ordinary inventory")
+    db = root / ".semctx/semctx.db"
+
+    def run(*args, expected=0):
+        proc = command(cli, root, env, *args)
+        require(proc.returncode == expected, str(args) + ": " + proc.stderr.decode("utf8", "replace")[:200])
+        return json.loads(proc.stdout)
+
+    indexed = run("index", "--json")
+    require(indexed["indexed"] and indexed["freshnessSeal"] and not indexed.get("partial"),
+            "ordinary capture accidentally used the partial path")
+    saved = digest(db)
+    with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        meta = dict(conn.execute("select key, value from meta"))
+        require("control_index_snapshot_v1" in meta and "native_partial_index_v1" not in meta,
+                "partial store marker or missing control snapshot")
+        plane = json.loads(meta["plane_a_index_snapshot_v1"])
+        ledger = {e["candidateIdentity"]: e for e in plane["sidecar"]["discoveryLedger"]}
+        require(plane["sidecar"]["ordinaryMixed"] and not plane["sidecar"].get("partial")
+                and not any(p["negativeEvidenceEligible"] for p in plane["sidecar"]["capabilityProfiles"]),
+                "ordinary mixed mode asserted negative evidence")
+        require(ledger["rust:crate/tests/ui/broken.rs"]["analysisOutcome"] == "failed"
+                and ledger["rust:crate/orphan.rs"]["analysisOutcome"] == "unsupported",
+                "failed Rust parse or unproven Cargo membership lost")
+        require(ledger["typescript:bad/helper.ts"]["analysisOutcome"] == "failed",
+                "missing inherited configuration became a success")
+        require("NODE_NEXT_STRUCTURAL_EDGES_MATCHED" in ledger["typescript:server/entry.ts"]["analysisReasons"],
+                "configured NodeNext import comparison missing")
+        nodes = {k: json.loads(m) for k, m in conn.execute("select id, metadata from nodes")}
+        require("sym:type:crate/src/child.rs:Conditional" not in nodes
+                and "mod:crate/orphan.rs" not in nodes and "mod:crate/tests/ui/broken.rs" not in nodes,
+                "ordinary Rust graph contains inactive or unowned facts")
+        child = nodes["sym:type:crate/src/child.rs:Child"]
+        require(child["startByte"] == len("// café 😀\n".encode()), "non-ASCII source coordinates lost")
+    require(run("status", "--json")["verdict"] == "FRESH", "current bytes did not reproduce")
+    health = run("index-health", "--json", expected=3)
+    require(health["binding"]["status"] == "valid" and health["coverage"]["status"] == "insufficient"
+            and all(health["coverage"][k] == v for k, v in indexed["sourceOutcomes"].items()),
+            "health and publication disagree")
+    require(run("verify", "diff", "--format", "json")["verdict"] == "PASS", "empty diff changed")
+    for args in [("index", "--allow-partial", "--json"), ("index", "--record", "--json"),
+                 ("verify", "diff", "--record", "--format", "json")]:
+        result = command(cli, root, env, *args)
+        require(result.returncode and not (root / ".semctx/verification-state.json").exists()
+                and digest(db) == saved, "could record an incomplete inventory or replace an ordinary index")
+    write(root / "bad/absent.json", {"compilerOptions": {"target": "ES2022"}})
+    changed = command(cli, root, env, "status", "--json")
+    require(json.loads(changed.stdout)["verdict"] != "FRESH" and digest(db) == saved,
+            "new configuration dependency did not withdraw freshness")
+    write(root / "src/value.ts", "export function broken( {\n")
+    refusal = command(cli, root, env, "index", "--json")
+    require(refusal.returncode == 1 and b"SOURCE_PARSE_ERROR:" in refusal.stderr and digest(db) == saved,
+            "malformed mixed TypeScript replaced a valid index")
+
+
 def check_windows_checkout(cli, root, env, version):
     root.mkdir()
     git(root, "init", "-q")
@@ -462,6 +526,7 @@ def main():
         write(output / "booking-full.json", complete)
         write(output / "partial.json", check_partial(cli, sandbox, env))
         check_mixed_navigation(cli, sandbox / "mixed-navigation", env)
+        check_ordinary_mixed(cli, sandbox / "mixed-navigation", env)
         if SUFFIX == ".exe":
             for version in [1, 2]:
                 check_windows_checkout(cli, sandbox / f"checkout-v{version}", env, version)

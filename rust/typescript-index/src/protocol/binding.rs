@@ -277,6 +277,32 @@ fn declaration_is_bound(outline: &Value, digest: &str, coverage: &[Value]) -> bo
         && coverage[0]["negative_evidence_eligible"] == false
 }
 
+fn configuration_limit_is_bound(limit: &Value, digest: &str, coverage: &[Value]) -> bool {
+    let Some(reasons) = limit["reasons"].as_array() else {
+        return false;
+    };
+    limit["digest"] == digest
+        && (limit["nodeNextEdgesMatched"] == false
+            || limit["nodeNextEdgesMatched"] == true
+                && reasons.len() == 2
+                && reasons.contains(&json!("SOURCE_CONFIGURATION_MODULE_UNSUPPORTED:NodeNext"))
+                && reasons.contains(&json!(
+                    "SOURCE_CONFIGURATION_RESOLUTION_UNSUPPORTED:NodeNext"
+                )))
+        && !reasons.is_empty()
+        && reasons.iter().all(|r| {
+            r.as_str().is_some_and(|s| {
+                s.starts_with("SOURCE_CONFIGURATION_INVALID:")
+                    || s.starts_with("SOURCE_CONFIGURATION_MODULE_UNSUPPORTED:")
+                    || s.starts_with("SOURCE_CONFIGURATION_RESOLUTION_UNSUPPORTED:")
+            })
+        })
+        && coverage.len() == 1
+        && coverage[0]["fact_kind"] == "source:syntax-only"
+        && coverage[0]["complete"] == false
+        && coverage[0]["negative_evidence_eligible"] == false
+}
+
 pub(super) fn validate(
     batch: &Value,
     capture: &CapturedSources,
@@ -334,6 +360,8 @@ pub(super) fn validate(
     };
     let expected_id = if capture.partial() {
         "native-partial-preview"
+    } else if capture.mixed() {
+        "native-mixed-preview"
     } else {
         "native-ordinary-preview"
     };
@@ -354,10 +382,20 @@ pub(super) fn validate(
     }
     let mut expected = json!({});
     let mut declaration_inputs = BTreeMap::new();
+    let mut limited_inputs = BTreeMap::new();
+    let limits = if capture.mixed() {
+        Some(
+            batch["configurationLimits"]
+                .as_object()
+                .ok_or("missing configuration observations")?,
+        )
+    } else {
+        None
+    };
     for path in &capture.roots {
         let name = relative(path, capture.root())?;
         let role = capture.roles.get(&name).copied().unwrap_or("source");
-        if capture.partial()
+        if capture.multi_language()
             && [".d.ts", ".d.mts", ".d.cts"]
                 .iter()
                 .any(|s| name.ends_with(s))
@@ -367,10 +405,24 @@ pub(super) fn validate(
                 name.clone(),
                 bytes_id(capture.files.get(path).ok_or("missing declaration file")?),
             );
+        } else if limits.is_some_and(|items| items.contains_key(&name)) {
+            if ![".ts", ".tsx", ".mts", ".cts"]
+                .iter()
+                .any(|suffix| name.ends_with(suffix))
+            {
+                return Err("unsupported limited source".into());
+            }
+            limited_inputs.insert(
+                name.clone(),
+                bytes_id(capture.files.get(path).ok_or("missing configured source")?),
+            );
         }
         expected[name] = json!({"selection":"selected","role":role});
     }
-    if capture.partial()
+    if limits.is_some_and(|entries| entries.len() != limited_inputs.len()) {
+        return Err("foreign configuration observation".into());
+    }
+    if capture.multi_language()
         && batch["declarations"]
             .as_object()
             .is_none_or(|m| m.len() != declaration_inputs.len())
@@ -394,6 +446,20 @@ pub(super) fn validate(
                 || !seen.insert(id)
             {
                 return Err("inconsistent partial parse failure".into());
+            }
+            continue;
+        }
+        if let Some(digest) = limited_inputs.remove(id) {
+            if !seen.insert(id)
+                || subject["selection"] != "selected"
+                || subject["outcome"] != "analyzed"
+                || !configuration_limit_is_bound(
+                    &batch["configurationLimits"][id],
+                    &digest,
+                    coverage,
+                )
+            {
+                return Err("unbound configuration observation or overstated coverage".into());
             }
             continue;
         }
@@ -428,6 +494,7 @@ pub(super) fn validate(
     if seen.len() != capture.roots.len()
         || !parse_failures.is_empty()
         || !declaration_inputs.is_empty()
+        || !limited_inputs.is_empty()
     {
         return Err("missing native subject".into());
     }
@@ -476,6 +543,21 @@ mod tests {
             "input_observations":[{"context":"captured-filesystem","operation":"read_file","path":capture.roots[0],"found":true,"content_id":bytes_id("export const a=1;")},
             {"context":"captured-filesystem","operation":"read_file","path":"/sdk/lib/lib.d.ts","found":true,"content_id":bytes_id("declare const x: number;")}]});
         (capture, sdk, batch)
+    }
+
+    #[test]
+    fn missing_configuration_cannot_establish_complete_coverage() {
+        let mut limit = json!({"digest":"sha256:a","reasons":["SOURCE_CONFIGURATION_INVALID:5083:missing"],"nodeNextEdgesMatched":false});
+        let mut coverage = [
+            json!({"fact_kind":"source:syntax-only","complete":false,"negative_evidence_eligible":false}),
+        ];
+        assert!(configuration_limit_is_bound(&limit, "sha256:a", &coverage));
+        assert!(!configuration_limit_is_bound(&limit, "sha256:b", &coverage));
+        coverage[0]["complete"] = json!(true);
+        assert!(!configuration_limit_is_bound(&limit, "sha256:a", &coverage));
+        coverage[0]["complete"] = json!(false);
+        limit["reasons"] = json!(["SOURCE_PARSE_ERROR:1003:invalid"]);
+        assert!(!configuration_limit_is_bound(&limit, "sha256:a", &coverage));
     }
 
     #[test]

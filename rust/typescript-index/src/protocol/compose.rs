@@ -125,14 +125,16 @@ impl Fragments {
             .as_array()
             .filter(|v| !v.is_empty())
             .ok_or("missing structural evidence")?;
+        let file_evidence = [".py", ".ts", ".cts", ".mts"]
+            .iter()
+            .any(|ext| path.ends_with(ext))
+            || path.ends_with(".rs")
+                && matches!(
+                    fact["kind"].as_str(),
+                    Some("module" | "test" | "belongs_to")
+                );
         for source in refs {
-            if source["filePath"] != path
-                || (source.get("startLine").is_none()
-                    && !path.ends_with(".py")
-                    && !path.ends_with(".ts")
-                    && !path.ends_with(".cts")
-                    && !path.ends_with(".mts"))
-            {
+            if source["filePath"] != path || !file_evidence && source.get("startLine").is_none() {
                 return Err(format!("unbound structural fact: {path}"));
             }
             let id = super::super::evidence_id(source, true)?;

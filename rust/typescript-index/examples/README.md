@@ -86,12 +86,29 @@ Compare two preparations of the same task after removing only the generation
 timestamp. Preserve the contradictory notes separately from the recommended
 reads and check every recommended source against its evidence.
 
-Regular indexing refuses qualified selection, other selected languages,
-declarations, multi-package workspaces, unsupported project
-settings, diagnostic-bearing batches and source drift. A single worker is
-used. The private v2 check reproduces the complete snapshot with the
+## Ordinary mixed projects
+
+The private CLI uses `index --json` on v2 glob selections with actual Python
+or Rust subjects, including libraries without TypeScript. It captures nested
+workspace manifests and resolver inputs and binds them to the published
+snapshot. The ordinary limits remain 2,048 entries, 1 MiB per file and
+8 MiB total. The compiler runs with one worker. The original narrow profile
+still applies to v1 and ordinary TS/JS-only selections.
+
+Run `status --json`, `index-health --json` and `verify diff --format json`.
+The index inventory is available under `sourceOutcomes` and `limitations`.
+A clean snapshot can be fresh while its analysis is incomplete. A missing
+inherited configuration is reported against each affected subject. Paired
+NodeNext settings require an additional configured program whose imports
+agree with the original capture. This supplies structural observations only.
+Unowned Cargo sources are unsupported. Conditional symbols do not enter
+ordinary facts. Rust parse failures remain selected failures. A TypeScript
+syntax error refuses publication and keeps the previous database.
+
+Regular indexing refuses qualified selections, unbound dependencies,
+compiler refusals and source drift. The private v2 check reproduces the complete snapshot with the
 build-pinned compiler before evaluating its distinct producer identity.
-Incomplete coverage must remain visible as a warning on a bound range.
+Incomplete coverage must remain visible as a warning or block on a bound range.
 See the [private amendment](../../../docs/adr/0034-javascript-static-esm.md).
 
 ## Run a partial index on Semctx
@@ -110,8 +127,7 @@ limitation. Public type claims exclude test and conditional sources. Multiple
 implementation blocks retain their joint identity and source ranges.
 Mixed JavaScript and TypeScript projects follow re-exports for test edges.
 Invalid inherited configuration is reported even when syntax is available.
-Python star imports
-retain a limitation on imported names. Parse failures remain visible.
+Python star imports retain a limitation on imported names. Parse failures remain visible.
 
 The partial source and configuration limit is 32 MiB, or 40 MiB for a Rust
 selection with 48 MiB of discovery output. The partial compiler output

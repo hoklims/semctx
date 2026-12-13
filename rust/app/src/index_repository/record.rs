@@ -30,10 +30,11 @@ pub(super) fn recover(root_arg: &Path, workers: Value, json_flag: bool) -> i32 {
         Ok(context) => context,
         Err(error) => return emit_pre_rebuild_error(&error),
     };
-    let (index_payload, _) = match super::index(&context.root, workers) {
-        Ok(indexed) => indexed,
-        Err(error) => return emit_pre_rebuild_error(&error),
-    };
+    let (index_payload, _, _, _) =
+        match super::build_index(&context.root, workers, super::IndexMode::Record) {
+            Ok(indexed) => indexed,
+            Err(error) => return emit_pre_rebuild_error(&error),
+        };
     match finish_recovery(&context, index_payload) {
         Ok((payload, destination)) => Outcome::Recorded {
             payload,

@@ -27,6 +27,14 @@ fn bytes_id(text: &str) -> String {
     format!("sha256:{:x}", Sha256::digest(text.as_bytes()))
 }
 
+fn has_mixed_sources(files: &Value) -> bool {
+    files.as_array().is_some_and(|files| {
+        files
+            .iter()
+            .any(|file| matches!(file["language"].as_str(), Some("python" | "rust")))
+    })
+}
+
 fn validate_request(input: &Value) -> Result<bool> {
     if input["schemaVersion"] != 1 {
         return Err("unsupported preview protocol schema".into());
@@ -63,6 +71,7 @@ fn discover(
     compiler: &Path,
     artifact: &str,
     partial: bool,
+    mixed: bool,
 ) -> Result<Value> {
     let descriptor = json!({
         "repositoryRoot":root, "config":{
@@ -70,12 +79,16 @@ fn discover(
             "migrationsDirs":config["migrationsDirs"], "languages":config.get("languages").cloned().unwrap_or(json!({})),
         }
     });
-    let mode = if partial
+    let mode = if (partial || mixed)
         && cfg!(feature = "partial-rust")
         && config["version"] == 2
         && config["languages"]["rust"] == "on"
     {
-        "--discover-partial-rust"
+        if partial {
+            "--discover-partial-rust"
+        } else {
+            "--discover-ordinary-rust"
+        }
     } else {
         "--discover-repository"
     };
@@ -135,6 +148,7 @@ fn discover(
             candidate["language"] = json!("rust");
         }
     }
+    let mixed = mixed && has_mixed_sources(&discovery["files"]);
     let mut dependencies = BTreeSet::new();
     let candidates = discovery["candidates"].clone();
     for probe in discovery["resolution_probes"]
@@ -144,7 +158,7 @@ fn discover(
         if probe["operation"] == "file_exists" && probe["found"] == true {
             let path = text(probe, "path")?;
             let path = Path::new(path.strip_prefix("//?/").unwrap_or(path));
-            if partial && !selected.contains(path) {
+            if (partial || mixed) && !selected.contains(path) {
                 let relative = path
                     .strip_prefix(root)
                     .map_err(|_| "dependency outside repository")?;
@@ -163,7 +177,7 @@ fn discover(
         }
     }
     let mut inventory = json!({"files":discovery["files"],"candidates":candidates});
-    if partial {
+    if partial || mixed {
         inventory["dependencies"] = json!(dependencies);
     }
     Ok(inventory)
@@ -175,6 +189,7 @@ fn capture(
     artifact: &str,
     sensitive: bool,
     previous: Option<&Value>,
+    pinned: bool,
 ) -> Result<(CapturedSources, Value)> {
     let config = &input["config"];
     let path = Path::new(text(config, "repositoryRoot")?);
@@ -187,12 +202,22 @@ fn capture(
     // Re-run the compiler's full discovery before returning any result.
     let partial =
         input["operation"] == "capture-partial" || input["nativePreview"]["partial"] == true;
+    let mixed = pinned
+        && cfg!(feature = "partial-index")
+        && !partial
+        && config["version"] == 2
+        && config["selectionMode"] == "globs-v1"
+        && (config["languages"]["python"] == "on" || config["languages"]["rust"] == "on");
     let discovery = match previous {
         Some(discovery) => discovery.clone(),
-        None => discover(&root, config, compiler, artifact, partial)?,
+        None => discover(&root, config, compiler, artifact, partial, mixed)?,
     };
-    let retained = if partial {
-        crate::acquire::retain_partial(&root, config, &discovery, sensitive)?
+    let mixed = mixed && has_mixed_sources(&discovery["files"]);
+    if mixed && config.get("rust").is_some() {
+        return Err("ordinary structural capture cannot supply configured Rust navigation".into());
+    }
+    let retained = if partial || mixed {
+        crate::acquire::retain_mixed(&root, config, &discovery, sensitive, partial)?
     } else {
         retain_discovery(&root, config, &discovery, sensitive)?
     };
@@ -210,8 +235,13 @@ fn capture(
     // Binding the full compiler request covers manifest text and resolution
     // inputs in addition to the selected source contents.
     let mut identity = json!({"compiler":artifact,"input":digest_canonical(&json!(retained))?,"package":retained.package});
-    if partial {
-        identity["partial"] = json!(true);
+    if retained.multi_language() {
+        if partial {
+            identity["partial"] = json!(true);
+        } else {
+            identity["mixed"] = json!(true);
+            identity["inventory"] = json!(digest_canonical(&discovery)?);
+        }
         identity["layout"] = workspace::layout(&retained)?;
     }
     let roots = retained.roots.iter().collect::<BTreeSet<_>>();
@@ -266,6 +296,7 @@ pub(crate) fn process(input: &Value, bundle: &Path, pin: Option<&str>) -> Result
         &artifact,
         sensitive,
         input.get("discovery"),
+        pin.is_some(),
     )?;
     if capturing {
         if pin.is_some() && compiler_digest(&assets.compiler)? != artifact {
@@ -276,7 +307,7 @@ pub(crate) fn process(input: &Value, bundle: &Path, pin: Option<&str>) -> Result
     if observed["request"] != *input {
         return Err("CAPTURE_CHANGED_DURING_ANALYSIS".into());
     }
-    let (mut rows, batch) = if retained.partial() && retained.roots.is_empty() {
+    let (mut rows, batch) = if retained.multi_language() && retained.roots.is_empty() {
         let root = crate::sidecar::structural_repository(&retained)?;
         (
             json!({"graph":{"nodes":[root],"edges":[]},"evidence":[],"claims":[]}),
@@ -288,6 +319,8 @@ pub(crate) fn process(input: &Value, bundle: &Path, pin: Option<&str>) -> Result
             retained.root(),
             if retained.partial() {
                 "--partial-index"
+            } else if retained.mixed() {
+                "--ordinary-mixed-index"
             } else if pin.is_some() {
                 "--ordinary-index"
             } else {
@@ -320,19 +353,39 @@ pub(crate) fn process(input: &Value, bundle: &Path, pin: Option<&str>) -> Result
     )?;
     if retained.partial() {
         sidecar["partial"] = json!(true);
+    }
+    if retained.multi_language() {
         if let Some(batch) = batch {
             sidecar["declarationOutlines"] = batch["declarations"].clone();
+        }
+        if retained.mixed() {
+            sidecar["ordinaryMixed"] = json!(true);
+            if !sidecar["discoveryLedger"].as_array().is_some_and(|rows| {
+                rows.iter().any(|e| {
+                    e["selectionDecision"] == "selected" && e["analysisOutcome"] == "analyzed"
+                })
+            }) {
+                return Err("ordinary index has no analyzed sources".into());
+            }
         }
     }
     let repository = text(&sidecar["scope"], "repositoryIdentity")?;
     let unresolved = compose::structural(&mut rows, &sidecar)?;
-    let workspace = if retained.partial() {
+    let workspace = if retained.multi_language() {
         workspace::project(repository, &input["nativePreview"]["layout"], &rows)?
     } else {
         workspace_projection(repository, retained.package.as_deref(), &rows)?
     };
     if compiler_digest(&assets.compiler)? != artifact
-        || capture(input, &assets.compiler, &artifact, sensitive, None)?.1 != observed
+        || capture(
+            input,
+            &assets.compiler,
+            &artifact,
+            sensitive,
+            None,
+            pin.is_some(),
+        )?
+        .1 != observed
         || compiler_digest(&assets.compiler)? != artifact
     {
         return Err("CAPTURE_CHANGED_DURING_ANALYSIS".into());

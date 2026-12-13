@@ -49,6 +49,14 @@ continue to govern milestone pushes; this tranche supplies no full `verify:pr` r
 
 ## Public development scope, 2026-12-13
 
+The next public increment targets ordinary v2 indexing on four local source
+snapshots, a mixed-language regression and an offline candidate protocol
+for review. Estimate one local release build per corrected candidate,
+the affected suites and the existing four comparison targets and PR checks.
+The proposal preserves the historical evaluator, the 240 obligations and
+the public recipe and support denominators. No formal or reserved queries
+are part of protocol preparation. A proposal grants no admission or credit.
+
 The mixed-language follow-up covers the existing private comparison, an
 extended Rust selection on the same Semctx checkout, four local project
 snapshots, a checkout-conversion regression and public preparation checks.

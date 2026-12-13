@@ -132,7 +132,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
                 "partial indexing requires --json and cannot record verification",
             ));
         }
-        return Some(match build_index(&root, workers, true) {
+        return Some(match build_index(&root, workers, IndexMode::Navigation) {
             Ok((payload, _, _, _)) => {
                 println!("{payload}");
                 0
@@ -264,14 +264,38 @@ fn index_with_discovery(
     root: &Path,
     workers: Value,
 ) -> Result<(Value, bool, Value, Value), Failure> {
-    build_index(root, workers, false)
+    build_index(root, workers, IndexMode::Ordinary)
+}
+
+#[derive(PartialEq)]
+enum IndexMode {
+    Ordinary,
+    Navigation,
+    Record,
+}
+
+fn require_recordable_sources(sidecar: &Value) -> Result<(), Failure> {
+    if sidecar["ordinaryMixed"] == true
+        && sidecar["discoveryLedger"].as_array().is_none_or(|entries| {
+            entries
+                .iter()
+                .any(|e| e["selectionDecision"] == "selected" && e["analysisOutcome"] != "analyzed")
+        })
+    {
+        return Err(coded(
+            "INVALID_TASK_INPUT",
+            "incomplete ordinary sources cannot record verification",
+        ));
+    }
+    Ok(())
 }
 
 fn build_index(
     root: &Path,
     workers: Value,
-    partial: bool,
+    mode: IndexMode,
 ) -> Result<(Value, bool, Value, Value), Failure> {
+    let partial = mode == IndexMode::Navigation;
     let root = canonical_repository_path(root)?;
     let anchor = FirstIndexWorkspace::from_root(&root)?;
     let config = load_config(&root)?;
@@ -326,6 +350,9 @@ fn build_index(
         backend::capture(&request).map_err(|error| coded("INVALID_TASK_INPUT", error))?;
     let analysis =
         backend::extract(&captured.request).map_err(|error| coded("INVALID_TASK_INPUT", error))?;
+    if mode == IndexMode::Record {
+        require_recordable_sources(&analysis.sidecar)?;
+    }
     let captured_at = time::OffsetDateTime::now_utc().format(ISO_MILLISECONDS)?;
     let plane = prepare_plane_a_with_head(
         &analysis.rows,
@@ -453,7 +480,20 @@ fn build_index(
         payload["freshnessSeal"] = Value::Null;
         payload["partial"] = json!(true);
         payload["canRunHighRiskControl"] = json!(false);
-        payload["coverage"] = health::partial_coverage(&analysis.discovery_ledger);
+    }
+    if partial || analysis.sidecar["ordinaryMixed"] == true {
+        let mut counts = health::partial_coverage(&analysis.discovery_ledger);
+        if partial {
+            payload["coverage"] = counts;
+        } else {
+            // Health also evaluates capabilities and provenance. Do not copy
+            // the navigation-only verdict into an ordinary index.
+            counts
+                .as_object_mut()
+                .ok_or("missing source counts")?
+                .remove("status");
+            payload["sourceOutcomes"] = counts;
+        }
         payload["limitations"]=json!(analysis.discovery_ledger.iter().filter(|row|
             row["selectionDecision"]=="selected" && (row["analysisOutcome"]!="analyzed" ||
             row["analysisReasons"].as_array().is_some_and(|reasons| !reasons.is_empty())))

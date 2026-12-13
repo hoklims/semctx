@@ -10,7 +10,7 @@ use std::process::Command;
 mod retained;
 pub(crate) use retained::retain_discovery;
 mod partial;
-pub(crate) use partial::retain_partial;
+pub(crate) use partial::retain_mixed;
 
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_CAPTURE_BYTES: usize = 8 * MAX_FILE_BYTES as usize;
@@ -50,6 +50,14 @@ pub struct CapturedSources {
 impl CapturedSources {
     pub(crate) fn partial(&self) -> bool {
         self.id == "native-partial-preview"
+    }
+
+    pub(crate) fn mixed(&self) -> bool {
+        self.id == "native-mixed-preview"
+    }
+
+    pub(crate) fn multi_language(&self) -> bool {
+        self.partial() || self.mixed()
     }
 
     pub fn root(&self) -> &Path {

@@ -35,6 +35,21 @@ pub(super) fn publish_baseline(
     verdict: &str,
     seal_before: &Value,
 ) -> Result<String, Failure> {
+    #[cfg(feature = "native-analysis-preview")]
+    {
+        let snapshot = semctx_index_snapshot::read_checkpointed_index_health_snapshot(root)
+            .map_err(|e| coded("STORE_ERROR", format!("{e:?}")))?;
+        if let Some(raw) = snapshot.plane_a_index_snapshot.as_deref() {
+            let plane: Value = serde_json::from_str(raw)?;
+            if plane["sidecar"]["partial"] == true {
+                return Err(coded(
+                    "INVALID_TASK_INPUT",
+                    "navigation indexes cannot record verification",
+                ));
+            }
+            super::super::require_recordable_sources(&plane["sidecar"])?;
+        }
+    }
     let analyzed_source_hash = fingerprint_verification_source(resolved_head, resolved_diff);
     let after_git =
         capture_recordable_verification_git_state(root).map_err(map_recordable_error)?;

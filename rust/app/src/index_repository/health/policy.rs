@@ -227,6 +227,53 @@ impl Evidence {
         }
         #[cfg(feature = "native-analysis-preview")]
         if self.reproduced()
+            && version == 2
+            && matches!(scope["language"].as_str(), Some("python" | "rust"))
+        {
+            let (identity, resolution) = match scope["language"].as_str()? {
+                "python"
+                    if matches!(completeness.as_str(), Some("partial" | "producer-declared")) =>
+                {
+                    (
+                        "@semantic-context/python-extract/experimental-native",
+                        "python-static-local-imports-v1",
+                    )
+                }
+                "rust"
+                    if completeness == "partial"
+                        && matches!(
+                            kind,
+                            "module"
+                                | "test"
+                                | "function"
+                                | "type"
+                                | "symbol"
+                                | "enum"
+                                | "belongs_to"
+                                | "declares"
+                                | "imports"
+                        ) =>
+                {
+                    (
+                        "@semantic-context/rust-extract/experimental-native",
+                        "rust-structural-v1",
+                    )
+                }
+                _ => return None,
+            };
+            let schema =
+                json!({"schemaVersion":1,"facts":["node","edge"],"evidence":"source-lines-v1"});
+            return Some(json!({
+                "language":scope["language"],"dialectVersion":scope["dialectVersion"],
+                "producer":{"identity":identity,"version":env!("CARGO_PKG_VERSION")},
+                "producerConfigurationDigest":config_digest,
+                "factSchemaDigest":semctx_canonical::digest_canonical(&schema).ok()?,
+                "evidenceContract":"source-lines-v1","resolutionSemantics":resolution,
+                "soundnessClaim":"best-effort-static","completenessClaim":completeness
+            }));
+        }
+        #[cfg(feature = "native-analysis-preview")]
+        if self.reproduced()
             && self
                 .native
                 .as_ref()

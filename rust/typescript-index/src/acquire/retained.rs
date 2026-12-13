@@ -14,7 +14,7 @@ pub(crate) fn retain_discovery(
     let candidates = discovery["candidates"]
         .as_array()
         .ok_or("missing discovery candidates")?;
-    check_layout(root, candidates)?;
+    check_layout(root, candidates, false)?;
     if candidates.len() > MAX_ENTRIES {
         return Err("repository exceeds capture entry limit".into());
     }
@@ -124,7 +124,7 @@ pub(super) fn check_relative(path: &str) -> Result<(), String> {
 // Legacy exclusions can remove entire paths from the producer's ledger. Check
 // the physical layout independently so an excluded resolver input is never
 // mistaken for an absent file, including for temporary merge-base directories.
-fn check_layout(root: &Path, candidates: &[Value]) -> Result<(), String> {
+pub(super) fn check_layout(root: &Path, candidates: &[Value], mixed: bool) -> Result<(), String> {
     let paths = candidates
         .iter()
         .filter_map(|row| row["relPath"].as_str())
@@ -150,14 +150,18 @@ fn check_layout(root: &Path, candidates: &[Value]) -> Result<(), String> {
                 return Err("nested Git repository".into());
             }
             let path = entry.path();
-            if compiler_configuration(&name) && (dir != root || !paths.contains(name.as_str())) {
+            let rel = path.strip_prefix(root).map_err(|e| e.to_string())?;
+            if (compiler_configuration(&name)
+                || mixed && matches!(name.as_str(), "Cargo.toml" | "pyproject.toml"))
+                && ((!mixed && dir != root)
+                    || !paths.contains(path_text(rel)?.replace('\\', "/").as_str()))
+            {
                 return Err(format!("uncaptured compiler input: {name}"));
             }
             if EXCLUDED.contains(&name.as_str()) {
                 continue;
             }
             let kind = entry.file_type().map_err(|e| e.to_string())?;
-            let rel = path.strip_prefix(root).map_err(|e| e.to_string())?;
             if kind.is_file()
                 && matches!(
                     path.extension().and_then(|v| v.to_str()),
@@ -170,9 +174,11 @@ fn check_layout(root: &Path, candidates: &[Value]) -> Result<(), String> {
             if kind.is_symlink() || rel.components().count() > MAX_DEPTH + 1 {
                 return Err("unsupported link or directory depth".into());
             }
-            if name == "pyproject.toml"
-                || name == "pnpm-workspace.yaml"
-                || (kind.is_dir() && (dir == root.join("packages") || dir == root.join("apps")))
+            if name == "pnpm-workspace.yaml"
+                || !mixed
+                    && (name == "pyproject.toml"
+                        || kind.is_dir()
+                            && (dir == root.join("packages") || dir == root.join("apps")))
             {
                 return Err(format!("unsupported workspace item: {name}"));
             }

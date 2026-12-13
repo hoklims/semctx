@@ -4,6 +4,33 @@
 - Date: 2026-10-09
 - Related: [ADR 0010](0010-multilanguage-plane-a-capability-and-authority.md)
 
+## Ordinary mixed indexing in the private CLI (2026-12-13)
+
+The maintainer requested ordinary indexing on four real repositories. Apply
+ADR 0010's distinction between current inputs and per-source eligibility and
+ADR 0038's structural Rust boundary. The installed binaries, qualified mode,
+and explicit navigation-only mode keep their contracts.
+
+- Use the pinned compiler and a distinct ordinary mixed request for v2 glob
+  selections containing Python or Rust. Capture nested package metadata,
+  configuration inputs and resolved dependencies inside the repository.
+  Keep the ordinary entry, byte, path and compiler limits. Never retry a
+  refused ordinary analysis in partial mode.
+- A complete inventory with reproducible facts can be sealed. TypeScript
+  syntax errors still abort publication. Unavailable inherited configuration,
+  unsupported module settings and Rust files without a unique Cargo target
+  remain explicit per-file outcomes. A failed Rust parse takes precedence
+  over unknown ownership. Exclude unsupported Rust files from ordinary facts.
+  Navigation-only indexing can still show their structural declarations.
+- Reconstruct the exact input, workspace, graph and capability evidence for
+  health and changes. Freshness describes the captured bytes. No new negative
+  evidence, qualified capability or permission to rely on failed files is
+  granted. A clean empty diff can pass. Incomplete changed scopes must warn
+  or block. Never record a mixed result with failed or unsupported inputs.
+- Check clean and edited copies, configuration drift, malformed TypeScript,
+  unsupported Rust ownership, partial-store protection and qualified refusal.
+  Rollback consists of disabling the private feature and rebuilding the index.
+
 ## Private mixed-source extension (accepted 2026-12-13)
 
 The maintainer requested real-project trials and correction of the remaining
