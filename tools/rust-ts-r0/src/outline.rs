@@ -181,6 +181,20 @@ fn references(statement: Node, declared: &[String]) -> Vec<String> {
     names
 }
 
+/// Index the bound file's top-level syntax once. A declaration has no runtime body.
+pub(crate) fn declaration_inventory(file: Node, source: &str) -> Value {
+    let items = file
+        .statement_list()
+        .nodes()
+        .iter()
+        .map(|statement| {
+            let (kind, names, exports, _) = describe(statement);
+            json!({"kind":kind,"names":names,"exports":exports})
+        })
+        .collect::<Vec<_>>();
+    json!({"digest":crate::identity::digest_bytes(source.as_bytes()),"statements":items})
+}
+
 fn line_of(text: &str, offset: i32) -> u32 {
     let mut line = 1;
     let mut previous_cr = false;

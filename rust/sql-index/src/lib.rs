@@ -27,6 +27,10 @@ pub use prototype::run_prototype;
 pub use semctx_index_publication::repository_facts_hash;
 pub use semctx_markdown_index::DocumentProjectionError;
 
+pub fn repository_id(name: &str) -> String {
+    format!("repo:{}", identity::slugify(name))
+}
+
 pub struct PreparedIndex {
     pub rows: Value,
     pub metadata: BTreeMap<String, String>,

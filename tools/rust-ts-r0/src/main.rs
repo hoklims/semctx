@@ -1423,9 +1423,6 @@ fn analyze_for_output(
             .iter()
             .any(|extension| path.ends_with(extension))
     });
-    if partial && javascript_enabled {
-        return Err("partial index requires TypeScript roots".into());
-    }
     let static_module_links = retained || javascript_enabled;
     let mut files = request
         .files
@@ -1610,6 +1607,7 @@ fn analyze_for_output(
     let mut extraction = ordinary::Extraction::default();
     let mut dynamic_imports = BTreeSet::new();
     let mut partial_subjects = Vec::new();
+    let mut declarations = BTreeMap::new();
 
     let mut outlines = BTreeMap::new();
     let captured_files = fs.files.clone();
@@ -1621,8 +1619,27 @@ fn analyze_for_output(
         {
             if partial {
                 let relative = relative_source_path(&repository_root, path, case_sensitive)?;
-                partial_subjects.push(serde_json::json!({"path":relative,"role":roles[&relative],
-                    "selection":"selected","outcome":"unsupported","reasons":["SOURCE_DECLARATION_FILE_UNSUPPORTED"],"unimplemented":[]}));
+                let file = program::get_source_file(path);
+                if file.is_nil()
+                    || !ast::source_file_info(file).is_declaration_file
+                    || fs.key(ast::source_file_file_name(file)) != fs.key(path)
+                {
+                    return Err(format!("unbound declaration root: {relative}"));
+                }
+                let text = ast::source_file_text(file);
+                let (captured, found) = fs.read_file(path);
+                if !found || captured.as_str() != &*text {
+                    return Err(format!("declaration bytes differ: {relative}"));
+                }
+                let mut report = partial_subject(file, &relative, &roles[&relative], &frontend);
+                if report["outcome"] == "analyzed" {
+                    declarations.insert(
+                        relative.clone(),
+                        outline::declaration_inventory(file, &text),
+                    );
+                    report["declarationOnly"] = serde_json::json!(true);
+                }
+                partial_subjects.push(report);
             }
             continue;
         }
@@ -1978,7 +1995,7 @@ fn analyze_for_output(
     if partial {
         return Ok(
             serde_json::json!({"request":request.id,"request_id":request_identity,
-            "producer_artifact_id":artifact_identity,"assembly":assembly,"subjects":subjects,
+            "producer_artifact_id":artifact_identity,"assembly":assembly,"subjects":subjects,"declarations":declarations,
             "complete":true,"global_admission_inferred":false,"capture_probes":*fs.log.borrow()}),
         );
     }
@@ -1996,6 +2013,7 @@ fn additional_observation(args: &[String]) -> Result<Option<serde_json::Value>, 
             *mode,
             "--observe-primitives"
                 | "--discover-repository"
+                | "--discover-partial-rust"
                 | "--discover-qualified-repository"
                 | "--observe-path-eligibility"
                 | "--extract-worker"
@@ -2089,6 +2107,7 @@ fn additional_observation(args: &[String]) -> Result<Option<serde_json::Value>, 
                     .ok_or("controlled assembly SDK input missing")?,
             ),
             "--discover-repository" => repository_discovery::run(descriptor.clone()),
+            "--discover-partial-rust" => repository_discovery::partial_rust(descriptor.clone()),
             "--discover-qualified-repository" => {
                 repository_discovery::qualified_physical(descriptor.clone())
             }
@@ -2209,6 +2228,9 @@ fn main() {
                 .map_err(|error| error.to_string())?;
             if index_mode && (partial_mode || batch["terminal"] == "complete") {
                 batch["index_markers"] = assembly::index_markers(&observed["assembly"])?;
+            }
+            if partial_mode {
+                batch["declarations"] = observed["declarations"].clone();
             }
             Ok(batch)
         } else {

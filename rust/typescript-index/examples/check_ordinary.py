@@ -6,8 +6,10 @@ PASS. Do not change the historical comparator's match field or exit status.
 """
 
 import json
+import sqlite3
 import subprocess
 import tempfile
+from contextlib import closing
 from pathlib import Path
 
 from compare_native import CASES, ROOT, SUFFIX, compare, digest, environment, git, measure, run, stage, write
@@ -287,6 +289,7 @@ def check_partial(cli, sandbox, env):
     write(root / "packages/a/src/value.ts", "export function value(){return 1;}\n")
     write(root / "fixture.ts", "export function broken( {\n")
     write(root / "ambient.d.ts", "declare const exists: boolean;\n")
+    write(root / "broken.d.ts", "export interface Missing { label: ; }\n")
     write(root / "helper.py", "import sys as s\ns.path.insert(0, 'src')\ndef value():\n    return 1\n")
     write(root / "README.md", "# Partial example\n")
     write(root / "migrations/initial.sql", "CREATE TABLE slots (id TEXT);\n")
@@ -299,9 +302,24 @@ def check_partial(cli, sandbox, env):
     require(outcome.returncode == 0, "partial indexing failed " + outcome.stderr.decode()[:250])
     summary = json.loads(outcome.stdout)
     require(summary["partial"] and summary["canRunHighRiskControl"] is False
-            and summary["freshnessSeal"] is None and summary["coverage"]["analyzed"] == 4
-            and summary["coverage"]["failed"] == 1 and summary["coverage"]["unsupported"] == 1,
+            and summary["freshnessSeal"] is None and summary["coverage"]["analyzed"] == 5
+            and summary["coverage"]["failed"] == 2 and summary["coverage"]["unsupported"] == 0,
             "partial result did not preserve the source inventory")
+    with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        sidecar = json.loads(conn.execute(
+            "select value from meta where key='plane_a_index_snapshot_v1'").fetchone()[0])["sidecar"]
+        outlines = sidecar["declarationOutlines"]
+        require(list(outlines) == ["ambient.d.ts"]
+                and outlines["ambient.d.ts"]["digest"] == "sha256:" + digest(root / "ambient.d.ts")
+                and outlines["ambient.d.ts"]["statements"][0]["names"] == ["exists"],
+                "declaration names or source identity missing")
+        for path in ["broken.d.ts", "fixture.ts"]:
+            require(any(e["subject"] == "typescript:" + path and e["outcome"] == "failed"
+                        and any(r.startswith("SOURCE_PARSE_ERROR:") for r in e["reasons"])
+                        for e in summary["limitations"]), "syntax error omitted")
+        profiles = [p for p in sidecar["capabilityProfiles"] if p["scope"]["selectedPaths"] == ["ambient.d.ts"]]
+        require(profiles and all(p["negativeEvidenceEligible"] is False
+                and p["completenessClaim"] == "partial" for p in profiles), "declaration overclaim")
     saved = digest(db)
     status = command(cli, root, env, "status", "--json")
     require(status.returncode == 3 and not json.loads(status.stdout)["canRunHighRiskControl"],
@@ -323,6 +341,61 @@ def check_partial(cli, sandbox, env):
     return summary["coverage"]
 
 
+def check_windows_checkout(cli, root, env, version):
+    root.mkdir()
+    git(root, "init", "-q")
+    git(root, "config", "--local", "core.autocrlf", "true")
+    write(root / ".git/info/exclude", ".semctx/\n")
+    config = json.loads((ROOT / "packages/core/src/config-defaults-v1.json").read_bytes())
+    if version == 2:
+        config.update(version=2, selectionMode="globs-v1", include=["**/*.ts"], exclude=[],
+                      languages={"typescript": "on"})
+    write(root / ".semctx/config.json", config)
+    source = root / "value.ts"
+    for i in [1, 2]:
+        write(source, f"export function value() {{ return {i}; }}\n")
+        git(root, "add", "value.ts")
+        git(root, "commit", "-qm", "source")
+    base, head = git(root, "rev-parse", "HEAD^"), git(root, "rev-parse", "HEAD")
+    original = source.read_bytes().replace(b"\n", b"\r\n")
+    source.write_bytes(original)
+    require(git(root, "ls-files", "--eol", "value.ts").split()[:2] == ["i/lf", "w/crlf"],
+            "checkout trial did not produce different line endings")
+
+    def index():
+        result = command(cli, root, env, "index", "--json")
+        require(result.returncode == 0 and json.loads(result.stdout)["indexed"], "checkout indexing failed")
+
+    def verify(expected):
+        response = command(cli, root, env, "verify", "diff", "--base", base, "--head", head, "--format", "json")
+        require(json.loads(response.stdout)["verdict"] == expected
+                and response.returncode == (3 if expected == "BLOCK" else 0), f"checkout expected {expected}")
+
+    index()
+    before = json.loads(command(cli, root, env, "status", "--json").stdout)
+    require(before["verdict"] == "DIRTY_KNOWN" and before["reasons"] == ["WORKING_TREE_DIRTY"], "hidden dirty state")
+    verify("PASS" if version == 1 else "WARN")
+    after = json.loads(command(cli, root, env, "status", "--json").stdout)
+    require(before == after and source.read_bytes() == original, "range verification rewrote checkout or status")
+    git(root, "config", "--local", "core.autocrlf", "false")
+    verify("BLOCK")
+    git(root, "config", "--local", "core.autocrlf", "true")
+    extra = root / "untracked.txt"
+    write(extra, "local edit\n")
+    index()
+    verify("BLOCK")
+    extra.unlink()
+    source.write_bytes(original.replace(b"return 2", b"return 3"))
+    index()
+    verify("BLOCK")
+    git(root, "-c", "core.autocrlf=true", "add", "value.ts")
+    index()
+    verify("BLOCK")
+    git(root, "commit", "-qm", "different revision")
+    index()
+    verify("BLOCK")
+
+
 def main():
     report, output, compiled, reference = measure()
     verify_comparison(report, output)
@@ -339,6 +412,9 @@ def main():
         write(output / "booking.json", booking)
         write(output / "booking-full.json", complete)
         write(output / "partial.json", check_partial(cli, sandbox, env))
+        if SUFFIX == ".exe":
+            for version in [1, 2]:
+                check_windows_checkout(cli, sandbox / f"checkout-v{version}", env, version)
         for version, extension in [(1, "ts"), (2, "ts"), (2, "js")]:
             root = check_edits(cli, sandbox / f"{version}-{extension}", env, version, extension)
         reject_changed_assets(cli, root, env)

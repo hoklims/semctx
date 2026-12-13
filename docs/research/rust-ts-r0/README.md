@@ -49,6 +49,14 @@ continue to govern milestone pushes; this tranche supplies no full `verify:pr` r
 
 ## Public development scope, 2026-12-13
 
+The mixed-language follow-up covers the existing private comparison, an
+extended Rust selection on the same Semctx checkout, four local project
+snapshots, a checkout-conversion regression and public preparation checks.
+Estimate one optimized build per target and the existing four comparison
+jobs plus the affected PR checks. The public preparation covers the existing
+354 units and 51 supports with zero formal queries. No reserved case, new
+qualification input, or change to the frozen evaluator is included.
+
 Exercise the pinned native compiler through the Rust CLI analysis protocol on
 public TypeScript and JavaScript examples. Compare discovery, graph rows,
 diagnostics and change reports with 0.5.3, retaining every observed refusal.

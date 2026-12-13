@@ -1268,6 +1268,7 @@ dependencies = [
  "semctx-config-projection",
  "semctx-markdown-index",
  "semctx-python-extract",
+ "semctx-rust-extract",
  "semctx-sql-index",
  "serde",
  "serde_json",

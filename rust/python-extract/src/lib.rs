@@ -533,10 +533,12 @@ fn add_imports(
         })
         .collect::<Result<Vec<_>, _>>()?;
     if wildcard {
-        if policy != ExtractionPolicy::ReadOnlyPreview
-            || !plain_top_level_star(node, positions)
-            || !names.is_empty()
-        {
+        let supported = match policy {
+            ExtractionPolicy::Ordinary => node.kind() == "import_from_statement",
+            ExtractionPolicy::ReadOnlyPreview => plain_top_level_star(node, positions),
+            ExtractionPolicy::Strict => false,
+        };
+        if !supported || !names.is_empty() {
             return Err(ReferenceRequired::Import);
         }
         names.push(ImportName {

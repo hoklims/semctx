@@ -29,9 +29,16 @@ fn ordered(records: Records) -> Value {
     Value::Array(rows)
 }
 
-fn edge_id(edge: &Value) -> Result<String> {
+fn edge_id(edge: &Value, path: &str) -> Result<String> {
     let from = text(edge, "from")?;
     let to = text(edge, "to")?;
+    // Rust structural edges are new. Bind their entire tuple, independent
+    // of insertion order, without renumbering historical graph identities.
+    if path.ends_with(".rs") {
+        let kind = text(edge, "kind")?;
+        let digest = semctx_canonical::digest_canonical(&json!(["rust-edge-v1", kind, from, to]))?;
+        return Ok(format!("edge:{kind}:{digest}"));
+    }
     let hash = format!("{from}->{to}")
         .encode_utf16()
         .fold(0x811c9dc5u32, |h, c| {
@@ -149,7 +156,7 @@ impl Fragments {
                 )
             }
             "edge" => {
-                let id = edge_id(fact)?;
+                let id = edge_id(fact, path)?;
                 if fact["provenance"] == "authored" && !self.edges.contains_key(&id) {
                     self.authored.insert(id.clone());
                 } else if fact["provenance"] != "authored" {
@@ -172,6 +179,7 @@ pub(super) fn structural(rows: &mut Value, sidecar: &Value) -> Result<Vec<Value>
             Some("markdown") => 0,
             Some("sql") => 1,
             Some("python") => 2,
+            Some("rust") => 3,
             _ => continue,
         };
         let path = batch["scope"]["selectedPaths"][0]
@@ -219,4 +227,30 @@ pub(super) fn structural(rows: &mut Value, sidecar: &Value) -> Result<Vec<Value>
     rows["graph"]["edges"] = ordered(merged.edges);
     rows["evidence"] = ordered(merged.evidence);
     Ok(unresolved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_colliding_rust_sources_keep_their_own_repository_edges() {
+        let paths = [
+            "rust/co-change/src/lib.rs",
+            "rust/typescript-index/tests/acquisition.rs",
+        ];
+        let edges = paths.map(
+            |path| json!({"kind":"belongs_to","from":format!("mod:{path}"),"to":"repo:semctx"}),
+        );
+        let mut ids = BTreeSet::new();
+        for (path, edge) in paths.into_iter().zip(&edges) {
+            assert_eq!(
+                edge_id(edge, "legacy.py").unwrap(),
+                "edge:belongs_to:fc85d08e"
+            );
+            let id = edge_id(edge, path).unwrap();
+            assert_eq!(id, edge_id(edge, path).unwrap());
+            assert!(ids.insert(id));
+        }
+    }
 }

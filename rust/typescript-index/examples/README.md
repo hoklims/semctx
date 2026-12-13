@@ -8,7 +8,7 @@ inputs governed by the [R0 record](../../../docs/research/rust-ts-r0/README.md).
 
 ## Run the comparison
 
-Use Rust 1.95.0, Git, Python 3.10 or later and the extracted platform archive
+Use Rust 1.95.0, CMake, Git, Python 3.10 or later and the extracted platform archive
 from the [0.5.3 release](https://github.com/hoklims/semctx/releases/tag/v0.5.3).
 Keep the archive's original runtime directory intact. The SDK build switches
 below tell the pinned compiler to use the captured declarations. In PowerShell,
@@ -18,13 +18,15 @@ reference CLI and a new directory outside the checkout.
 ```powershell
 $env:GOPORT_LIB_PARSE_SNAPSHOT = '0'
 $env:GOPORT_LIB_SNAPSHOT = '0'
+$env:SEMCTX_PINNED_RUST_BUILD_INPUT = (Resolve-Path 'packages/rust-analyzer/vendor').Path
 cargo +1.95.0 build --release --locked --manifest-path tools/rust-ts-r0/Cargo.toml --bin semctx-r0-probe
 $env:SEMCTX_NATIVE_COMPILER_SHA256 = (Get-FileHash -LiteralPath 'tools/rust-ts-r0/target/release/semctx-r0-probe.exe').Hash.ToLowerInvariant()
 cargo +1.95.0 build --release --locked --manifest-path rust/app/Cargo.toml --features native-analysis-preview --bin semctx
 python -B rust/typescript-index/examples/check_ordinary.py --volume --native-cli rust/app/target/release/semctx.exe C:\reference\bin\semctx.exe C:\work\comparison
 ```
 
-On Linux and macOS, set both snapshot variables to zero and export the
+On Linux and macOS, export `SEMCTX_PINNED_RUST_BUILD_INPUT` with the absolute
+path to `packages/rust-analyzer/vendor`, set both snapshot variables to zero and export the
 SHA-256 of the locally built compiler before building the CLI. Omit the
 Windows suffix. The [comparison workflow](../../../.github/workflows/native-analysis-comparison.yml)
 uses the native binaries for each host and checks the published archive.
@@ -96,13 +98,18 @@ See the [private amendment](../../../docs/adr/0034-javascript-static-esm.md).
 
 Use the integrated private CLI in a clean disposable clone, with all files
 and the original v2 configuration. The command `semctx index --allow-partial
---json` selects navigation-only indexing. It supports TypeScript, Markdown,
-SQL and Python under the v2 glob selection. TypeScript declaration files
-contribute module identities and explicitly remain unsupported. Parse errors
-are recorded per source. Python uses the existing Tree-sitter grammar through
-the Rust extractor without the JavaScript parser. The captured source and
-configuration limit is 32 MiB, the compiler output limit is 128 MiB and the
-compiler deadline remains 30 seconds. The ordinary limits are unchanged.
+--json` selects navigation-only indexing. This private build supports TypeScript,
+JavaScript, Markdown, SQL, Python and Rust under v2 glob selection. TypeScript
+declaration outlines bind top-level syntax and explicit export names to
+source digests. They do not prove executable behavior. Rust uses the existing
+pinned Tree-sitter grammar via Wasmtime. Its structural observations retain
+unresolved import and call counts and macro limits. Python star imports
+retain a limitation on imported names. Parse failures remain visible.
+
+The partial source and configuration limit is 32 MiB, or 40 MiB for a Rust
+selection with 48 MiB of discovery output. The partial compiler output
+limit is 128 MiB and the compiler deadline remains 30 seconds. The ordinary
+limits are unchanged.
 
 Use `status --json`, `index-health --json` and `verify diff --format json`
 to check the refusal. These commands must exit 3 for this partial index.
@@ -116,6 +123,13 @@ and a new directory outside the checkout. This creates a disposable clone,
 compares both SQLite stores and writes `self.json`. Inspect the raw
 diagnostic differences. Equal graph rows do not imply equal parser
 diagnostics or authorization to rely on partial coverage.
+
+The same trial then adds `**/*.rs` and `languages.rust = "on"` in the
+disposable clone only. It checks every previously stored row, every Rust
+source, the deliberate parse failure and the continued refusal of control.
+On Windows the ordinary suite checks a range with LF in Git and CRLF on disk.
+The working status remains dirty. The range needs a complete second witness
+of the same checkout and refuses any unrelated edit.
 
 The published executable, package builder and host paths are unchanged.
 The private bundle must not be used to replace files in a user's installation.

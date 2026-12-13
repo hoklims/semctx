@@ -70,7 +70,16 @@ fn discover(
             "migrationsDirs":config["migrationsDirs"], "languages":config.get("languages").cloned().unwrap_or(json!({})),
         }
     });
-    let mut discovery = run_compiler(compiler, root, "--discover-repository", &descriptor, None)?;
+    let mode = if partial
+        && cfg!(feature = "partial-rust")
+        && config["version"] == 2
+        && config["languages"]["rust"] == "on"
+    {
+        "--discover-partial-rust"
+    } else {
+        "--discover-repository"
+    };
+    let mut discovery = run_compiler(compiler, root, mode, &descriptor, None)?;
     if discovery["executed"] != true || discovery["unsupported"] != json!([]) {
         return Err(format!(
             "native discovery refused: {}",
@@ -267,40 +276,53 @@ pub(crate) fn process(input: &Value, bundle: &Path, pin: Option<&str>) -> Result
     if observed["request"] != *input {
         return Err("CAPTURE_CHANGED_DURING_ANALYSIS".into());
     }
-    let batch = run_compiler(
-        &assets.compiler,
-        retained.root(),
-        if retained.partial() {
-            "--partial-index"
-        } else if pin.is_some() {
-            "--ordinary-index"
-        } else {
-            "--batch"
-        },
-        &retained,
-        Some(&assets.sdk),
-    )?;
-    let sdk: Value =
-        serde_json::from_slice(&std::fs::read(&assets.sdk).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
-    binding::validate(&batch, &retained, &artifact, &sdk)?;
-    let decoded = crate::CapturedBatch::deserialize(&batch).map_err(|e| e.to_string())?;
-    let mut rows = if retained.partial() {
-        // Binding has accounted for each diagnostic. Never promote this
-        // batch to a successful ordinary compiler terminal.
-        crate::project_rows(decoded, true)?
+    let (mut rows, batch) = if retained.partial() && retained.roots.is_empty() {
+        let root = crate::sidecar::structural_repository(&retained)?;
+        (
+            json!({"graph":{"nodes":[root],"edges":[]},"evidence":[],"claims":[]}),
+            None,
+        )
     } else {
-        project_batch(decoded, true)?
+        let batch = run_compiler(
+            &assets.compiler,
+            retained.root(),
+            if retained.partial() {
+                "--partial-index"
+            } else if pin.is_some() {
+                "--ordinary-index"
+            } else {
+                "--batch"
+            },
+            &retained,
+            Some(&assets.sdk),
+        )?;
+        let sdk: Value =
+            serde_json::from_slice(&std::fs::read(&assets.sdk).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+        binding::validate(&batch, &retained, &artifact, &sdk)?;
+        let decoded = crate::CapturedBatch::deserialize(&batch).map_err(|e| e.to_string())?;
+        let rows = if retained.partial() {
+            // Binding has accounted for each diagnostic. Never promote this
+            // batch to a successful ordinary compiler terminal.
+            crate::project_rows(decoded, true)?
+        } else {
+            project_batch(decoded, true)?
+        };
+
+        (rows, Some(batch))
     };
     let (mut sidecar, _) = build_bound_sidecar(
         &retained,
-        &batch,
+        batch.as_ref(),
         &assets.dialect,
         &artifact,
         Some(&input["discovery"]),
     )?;
     if retained.partial() {
         sidecar["partial"] = json!(true);
+        if let Some(batch) = batch {
+            sidecar["declarationOutlines"] = batch["declarations"].clone();
+        }
     }
     let repository = text(&sidecar["scope"], "repositoryIdentity")?;
     let unresolved = compose::structural(&mut rows, &sidecar)?;

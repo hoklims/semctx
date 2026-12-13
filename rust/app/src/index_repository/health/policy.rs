@@ -93,14 +93,19 @@ struct NativeReplay {
 impl NativeReplay {
     // Nothing claimed by a stored producer suffices. Regenerate the whole
     // snapshot from this build's pinned compiler, including the read ledger.
-    fn reproduce(plane: &Value, status: &Value, config: &Value) -> Option<Self> {
+    fn reproduce(
+        plane: &Value,
+        status: &Value,
+        config: &Value,
+        checkout: Option<&super::super::verify::RangeCheckout>,
+    ) -> Option<Self> {
         use semctx_canonical::digest_canonical;
         let config_version = config["version"].as_u64()?;
         if !matches!(config_version, 1 | 2)
             || (config_version == 2 && config["selectionMode"] != "globs-v1")
             || (config_version == 1 && config.get("selectionMode").is_some())
             || config.get("analysisProfile").is_some()
-            || status["verdict"] != "FRESH"
+            || status["verdict"] != "FRESH" && checkout.is_none()
             || status["canRunHighRiskControl"] != true
         {
             return None;
@@ -159,12 +164,15 @@ impl Evidence {
         _plane: &Value,
         _status: &Value,
         _config: &Value,
+        #[cfg(feature = "native-analysis-preview")] checkout: Option<
+            &super::super::verify::RangeCheckout,
+        >,
     ) -> Self {
         Self {
             binding,
             #[cfg(feature = "native-analysis-preview")]
             native: if binding {
-                NativeReplay::reproduce(_plane, _status, _config)
+                NativeReplay::reproduce(_plane, _status, _config, checkout)
             } else {
                 None
             },
@@ -335,6 +343,8 @@ mod tests {
                 &plane,
                 &json!({"verdict":status,"canRunHighRiskControl":true}),
                 &json!({"version":2,"selectionMode":mode}),
+                #[cfg(feature = "native-analysis-preview")]
+                None,
             );
             assert!(!evidence.admitted(&json!(2), &scope, "function"));
         }

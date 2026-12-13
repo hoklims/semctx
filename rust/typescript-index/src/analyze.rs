@@ -103,6 +103,8 @@ pub(crate) fn run_compiler(
         .map_err(|error| format!("unable to start native compiler: {error}"))?;
     let output_limit = if mode == "--partial-index" {
         128 * 1024 * 1024
+    } else if mode == "--discover-partial-rust" {
+        48 * 1024 * 1024
     } else {
         OUTPUT_LIMIT
     };

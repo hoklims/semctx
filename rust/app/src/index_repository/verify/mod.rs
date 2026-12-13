@@ -326,7 +326,16 @@ fn execute_verify_inner(
     let status_report = observed_status.report;
     let analyzed_semantic_hash = observed_status.semantic_input_hash.unwrap_or_default();
     disclose_unresolved_unknowns(report, &unresolved_info);
-    let extra_breaks = apply_binding_gate(report, &status_report, &resolved, &unresolved_info);
+    #[cfg(feature = "native-analysis-preview")]
+    let checkout = RangeCheckout::observe(&root, &config, &status_report, &resolved);
+    let extra_breaks = apply_binding_gate(
+        report,
+        &status_report,
+        &resolved,
+        &unresolved_info,
+        #[cfg(feature = "native-analysis-preview")]
+        checkout.as_ref(),
+    );
     #[cfg(feature = "native-analysis-preview")]
     if staged {
         let same = semctx_git_observation::git_output(
@@ -395,7 +404,13 @@ fn execute_verify_inner(
     if config["version"] == 2 {
         let prior = cfg!(feature = "native-analysis-preview")
             .then_some((&status_report, analyzed_semantic_hash.as_str()));
-        let health_report = health::observe_with_status_mode(&root, recovery_mode, prior)?;
+        let health_report = health::observe_with_status_mode(
+            &root,
+            recovery_mode,
+            prior,
+            #[cfg(feature = "native-analysis-preview")]
+            checkout.as_ref(),
+        )?;
         let bound_range = (extra_breaks.is_empty()
             && status_report["verdict"] == "FRESH"
             && status_report["canRunHighRiskControl"] == true
@@ -418,6 +433,23 @@ fn execute_verify_inner(
                 ignore_stale_baseline: recovery_mode,
             };
             qualified::apply_qualified_admission(report, &qctx)?;
+        }
+    }
+    #[cfg(feature = "native-analysis-preview")]
+    if let Some(before) = checkout {
+        status::require_unchanged(
+            &root,
+            recovery_mode,
+            &status_report,
+            &analyzed_semantic_hash,
+        )?;
+        if RangeCheckout::observe(&root, &config, &status_report, &resolved).as_ref()
+            != Some(&before)
+        {
+            return Err(coded(
+                "GIT_ERROR",
+                "checkout changed during range verification",
+            ));
         }
     }
     recompute_summary_and_verdict(report);
@@ -520,15 +552,60 @@ fn disclose_unresolved_unknowns(report: &mut Value, status: &UnresolvedStatus) {
     }
 }
 
+// This witness can only explain a configured checkout conversion on an
+// already bound committed range. Never substitute a different status or seal.
+#[cfg(feature = "native-analysis-preview")]
+#[derive(PartialEq)]
+pub(super) struct RangeCheckout(Value);
+
+#[cfg(feature = "native-analysis-preview")]
+impl RangeCheckout {
+    fn observe(
+        root: &Path,
+        config: &Value,
+        status: &Value,
+        resolved: &source::ResolvedSource,
+    ) -> Option<Self> {
+        let head = resolved.resolved_head_sha.as_deref()?;
+        let seal = &status["freshnessSeal"];
+        if !cfg!(windows)
+            || resolved.range.is_none()
+            || resolved.provenance != source::Provenance::Proven
+            || config.get("analysisProfile").is_some()
+            || !(config["version"] == 1 && config.get("selectionMode").is_none()
+                || config["version"] == 2 && config["selectionMode"] == "globs-v1")
+            || status["verdict"] != "DIRTY_KNOWN"
+            || status["reasons"] != json!(["WORKING_TREE_DIRTY"])
+            || status["canRunHighRiskControl"] != true
+            || seal["indexedHeadCommit"] != head
+            || seal["headAtCapture"] != head
+            || !seal["analysisInputHash"].is_string()
+            || seal["analysisInputHash"] != seal["indexedAnalysisInputHash"]
+        {
+            return None;
+        }
+        // The existing reader verifies every tracked file, including the
+        // LF blob and the raw bytes produced by Git for CRLF checkouts.
+        let state = semctx_verification_state_native::capture_clean_git_state(root).ok()?;
+        (state["headCommit"] == head
+            && state["contentStateHash"].is_string()
+            && state["repositoryStateHash"].is_string()
+            && state["indexStateHash"] == state["headTreeHash"]
+            && state["repositoryStateHash"] == state["indexStateHash"])
+            .then_some(Self(state))
+    }
+}
+
 fn apply_binding_gate(
     report: &mut Value,
     status: &Value,
     resolved: &source::ResolvedSource,
     unresolved: &UnresolvedStatus,
+    #[cfg(feature = "native-analysis-preview")] checkout: Option<&RangeCheckout>,
 ) -> Vec<String> {
     let mut breaks = Vec::new();
     #[cfg(feature = "native-analysis-preview")]
-    if resolved.range.is_some() && status["verdict"] != "FRESH" {
+    if resolved.range.is_some() && status["verdict"] != "FRESH" && checkout.is_none() {
         breaks.push("CURRENT_STATE_STALE".to_owned());
     }
     match resolved.provenance {

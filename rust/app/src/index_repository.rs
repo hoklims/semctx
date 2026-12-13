@@ -455,7 +455,8 @@ fn build_index(
         payload["canRunHighRiskControl"] = json!(false);
         payload["coverage"] = health::partial_coverage(&analysis.discovery_ledger);
         payload["limitations"]=json!(analysis.discovery_ledger.iter().filter(|row|
-            row["selectionDecision"]=="selected" && row["analysisOutcome"]!="analyzed")
+            row["selectionDecision"]=="selected" && (row["analysisOutcome"]!="analyzed" ||
+            row["analysisReasons"].as_array().is_some_and(|reasons| !reasons.is_empty())))
             .map(|r|json!({"subject":r["candidateIdentity"],"outcome":r["analysisOutcome"],"reasons":r["analysisReasons"]})).collect::<Vec<_>>());
         payload["workspaceDiagnostics"] = analysis.workspace["diagnostics"].clone();
         payload["analysisInputHash"] = json!(captured.input_hash);

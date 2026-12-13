@@ -258,6 +258,25 @@ fn check_facts(batch: &Value, subjects: &Value) -> Result<()> {
     Ok(())
 }
 
+fn declaration_is_bound(outline: &Value, digest: &str, coverage: &[Value]) -> bool {
+    let statement = |item: &Value| {
+        item["kind"].is_string()
+            && ["names", "exports"].iter().all(|key| {
+                item[key]
+                    .as_array()
+                    .is_some_and(|items| items.iter().all(Value::is_string))
+            })
+    };
+    outline["digest"] == digest
+        && outline["statements"]
+            .as_array()
+            .is_some_and(|items| items.iter().all(statement))
+        && coverage.len() == 1
+        && coverage[0]["fact_kind"] == "declaration:top-level"
+        && coverage[0]["complete"] == false
+        && coverage[0]["negative_evidence_eligible"] == false
+}
+
 pub(super) fn validate(
     batch: &Value,
     capture: &CapturedSources,
@@ -291,12 +310,8 @@ pub(super) fn validate(
             .ok_or("missing diagnostic ledger")?
         {
             let id = text(issue, "subject_id")?;
-            let declaration = [".d.ts", ".d.mts", ".d.cts"]
-                .iter()
-                .any(|s| id.ends_with(s));
             let outcome = match text(issue, "code")? {
-                "SOURCE_DECLARATION_FILE_UNSUPPORTED" if declaration => "unsupported",
-                code if !declaration && code.starts_with("SOURCE_PARSE_ERROR:") => "failed",
+                code if code.starts_with("SOURCE_PARSE_ERROR:") => "failed",
                 _ => return Err("unsupported partial compiler diagnosis".into()),
             };
             if issue["code"] != issue["message"] {
@@ -331,10 +346,29 @@ pub(super) fn validate(
         ));
     }
     let mut expected = json!({});
+    let mut declaration_inputs = BTreeMap::new();
     for path in &capture.roots {
         let name = relative(path, capture.root())?;
         let role = capture.roles.get(&name).copied().unwrap_or("source");
+        if capture.partial()
+            && [".d.ts", ".d.mts", ".d.cts"]
+                .iter()
+                .any(|s| name.ends_with(s))
+            && !parse_failures.contains_key(name.as_str())
+        {
+            declaration_inputs.insert(
+                name.clone(),
+                bytes_id(capture.files.get(path).ok_or("missing declaration file")?),
+            );
+        }
         expected[name] = json!({"selection":"selected","role":role});
+    }
+    if capture.partial()
+        && batch["declarations"]
+            .as_object()
+            .is_none_or(|m| m.len() != declaration_inputs.len())
+    {
+        return Err("unbound declaration inventory".into());
     }
     let mut seen = BTreeSet::new();
     for subject in batch["subjects"]
@@ -356,12 +390,16 @@ pub(super) fn validate(
             }
             continue;
         }
-        if capture.partial()
-            && [".d.ts", ".d.mts", ".d.cts"]
-                .iter()
-                .any(|s| id.ends_with(s))
-        {
-            return Err("missing declaration limitation".into());
+        if let Some(digest) = declaration_inputs.remove(id) {
+            let outline = &batch["declarations"][id];
+            if !seen.insert(id)
+                || subject["selection"] != "selected"
+                || subject["outcome"] != "analyzed"
+                || !declaration_is_bound(outline, &digest, coverage)
+            {
+                return Err("unbound declaration outline or overstated coverage".into());
+            }
+            continue;
         }
         let kinds = coverage
             .iter()
@@ -380,7 +418,10 @@ pub(super) fn validate(
             return Err("inconsistent compiler subject coverage".into());
         }
     }
-    if seen.len() != capture.roots.len() || !parse_failures.is_empty() {
+    if seen.len() != capture.roots.len()
+        || !parse_failures.is_empty()
+        || !declaration_inputs.is_empty()
+    {
         return Err("missing native subject".into());
     }
     check_facts(batch, &expected)?;
@@ -428,6 +469,25 @@ mod tests {
             "input_observations":[{"context":"captured-filesystem","operation":"read_file","path":capture.roots[0],"found":true,"content_id":bytes_id("export const a=1;")},
             {"context":"captured-filesystem","operation":"read_file","path":"/sdk/lib/lib.d.ts","found":true,"content_id":bytes_id("declare const x: number;")}]});
         (capture, sdk, batch)
+    }
+
+    #[test]
+    fn declaration_requires_structural_coverage_and_same_bytes() {
+        let value = json!({"digest":"sha256:a","statements":[{"kind":"interface","names":["Value"],"exports":["Value"]}]});
+        let coverage = [
+            json!({"fact_kind":"declaration:top-level","complete":false,"negative_evidence_eligible":false}),
+        ];
+        assert!(declaration_is_bound(&value, "sha256:a", &coverage));
+        assert!(!declaration_is_bound(&value, "sha256:b", &coverage));
+        assert!(!declaration_is_bound(&value, "sha256:a", &[]));
+        for field in ["complete", "negative_evidence_eligible"] {
+            let mut altered = coverage.clone();
+            altered[0][field] = json!(true);
+            assert!(!declaration_is_bound(&value, "sha256:a", &altered));
+        }
+        let mut malformed = value.clone();
+        malformed["statements"][0]["exports"] = json!([42]);
+        assert!(!declaration_is_bound(&malformed, "sha256:a", &coverage));
     }
 
     #[test]

@@ -154,7 +154,13 @@ pub fn build(request: &Request, sdk: &Sdk, observed: &Value) -> Result<wire::Bat
             )
         };
         let analyzed = outcome == Some(wire::AnalysisOutcome::Analyzed);
-        let coverage = if analyzed {
+        let coverage = if analyzed && report["declarationOnly"] == true {
+            vec![wire::Coverage {
+                fact_kind: "declaration:top-level".into(),
+                complete: false,
+                negative_evidence_eligible: false,
+            }]
+        } else if analyzed {
             kinds
                 .iter()
                 .map(|kind| wire::Coverage {

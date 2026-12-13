@@ -88,6 +88,8 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then ext=".exe"; fi
           SEMCTX_NATIVE_COMPILER_SHA256="$(python -c 'import hashlib,pathlib,sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "tools/rust-ts-r0/target/release/semctx-r0-probe$ext")"
           export SEMCTX_NATIVE_COMPILER_SHA256
+          SEMCTX_PINNED_RUST_BUILD_INPUT="$(python -c 'import pathlib; print(pathlib.Path("packages/rust-analyzer/vendor").resolve(strict=True))')"
+          export SEMCTX_PINNED_RUST_BUILD_INPUT
           cargo +1.95.0 build --release --locked --manifest-path rust/app/Cargo.toml --features "$app_features" --bin semctx
       - name: Compare ordinary inputs, syntax errors, changed assets and 150-file workloads
         run: |

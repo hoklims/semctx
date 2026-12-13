@@ -57,6 +57,15 @@ pub(crate) fn retain_partial(
         inputs.insert(path);
     }
     let mut tree = CapturedTree::default();
+    let rust_enabled = cfg!(feature = "partial-rust") && config["languages"]["rust"] == "on";
+    let limit = if rust_enabled && subjects.values().any(|&lang| lang == "rust") {
+        40 * 1024 * 1024
+    } else {
+        BYTES
+    };
+    if subjects.is_empty() {
+        return Err("empty partial discovery".into());
+    }
     for file in discovery["files"]
         .as_array()
         .ok_or("missing partial files")?
@@ -70,18 +79,19 @@ pub(crate) fn retain_partial(
             return Err(format!("partial source changed: {path}"));
         }
         tree.bytes += source.len();
-        if tree.bytes > BYTES {
-            return Err("partial source capture exceeds 32 MiB".into());
+        if tree.bytes > limit {
+            return Err("partial source capture exceeds configured size limit".into());
         }
         let absolute = path_text(&full)?.replace('\\', "/");
         match (lang, role) {
-            ("typescript", "source" | "test") => {
+            ("typescript" | "javascript", "source" | "test") => {
                 if role == "test" {
                     tree.roles.insert(path.to_owned(), "test");
                 }
                 tree.files.insert(absolute, source);
             }
             ("markdown", "document") | ("sql", "migration") | ("python", "source" | "test") => {}
+            ("rust", "source" | "test") if rust_enabled && path.ends_with(".rs") => {}
             _ => {
                 return Err(format!(
                     "partial language or role unavailable: {path} ({lang}/{role})"
@@ -89,15 +99,15 @@ pub(crate) fn retain_partial(
             }
         }
     }
-    if !subjects.is_empty() || tree.files.is_empty() {
-        return Err("incomplete or empty partial discovery".into());
+    if !subjects.is_empty() {
+        return Err("incomplete partial discovery".into());
     }
     for path in inputs {
         let full = root.join(path);
         let source = limited_file(root, &full, MAX_FILE_BYTES)?;
         tree.bytes += source.len();
-        if tree.bytes > BYTES {
-            return Err("partial compiler capture exceeds 32 MiB".into());
+        if tree.bytes > limit {
+            return Err("partial compiler capture exceeds configured size limit".into());
         }
         tree.compiler_inputs
             .insert(path_text(&full)?.replace('\\', "/"), source);

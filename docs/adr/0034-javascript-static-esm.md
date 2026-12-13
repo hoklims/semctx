@@ -4,6 +4,33 @@
 - Date: 2026-10-09
 - Related: [ADR 0010](0010-multilanguage-plane-a-capability-and-authority.md)
 
+## Private mixed-source extension (accepted 2026-12-13)
+
+The maintainer requested real-project trials and correction of the remaining
+coverage and Windows differences. This extension supersedes the file-only
+declaration limit below for explicit partial navigation. It leaves the public
+binary, qualified selection, default repository configuration and verification
+recording unchanged.
+
+- Use the already bound compiler to inventory declarations, including explicit
+  exports. Bind each outline to the exact source. Preserve parse failures.
+  Structural evidence grants neither executable calls nor negative completeness.
+- Ordinary v2 partial navigation can select JavaScript and Rust and need not
+  include TypeScript. Use the existing Rust extractor with its pinned grammar.
+  Retain limitations for macros, conditional compilation and unresolved
+  navigation. No unsealed database can authorize a control operation.
+- Only private partial discovery with Rust enabled can use 40 MiB of captured
+  sources and 48 MiB of discovery output. Keep the 30 second compiler deadline.
+  Compare the original selection separately from the extended Rust selection.
+- For an ordinary committed range only, an exact Git clean-conversion witness
+  may explain a Windows LF/CRLF difference. Recheck the witness before returning.
+  Preserve the actual file bytes and status. Unknown conversions, real edits,
+  mismatched revisions, staged work and missing evidence cannot use this rule.
+- Exercise both valid and malformed declarations, Rust and mixed projects,
+  the four line-ending combinations and independent edits. Preserve historical
+  differences, all eligibility refusals and the separate qualification contract.
+  Rollback is by disabling the private build.
+
 ## Private native comparison amendment (accepted 2026-12-13)
 
 The maintainer approved a separate identity for the native implementation

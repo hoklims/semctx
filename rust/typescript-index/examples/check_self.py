@@ -39,6 +39,9 @@ def read_store(path):
         "selectionDecision", "analysisOutcome", "selectionReasons", "analysisReasons")}
         for entry in plane["sidecar"]["discoveryLedger"]}
     records["references"] = json.loads(meta["plane_a_unresolved_reference_index_v1"])["references"]
+    records["outlines"] = plane["sidecar"].get("declarationOutlines", {})
+    records["rustProfiles"] = [p for p in plane["sidecar"]["capabilityProfiles"]
+                               if p["scope"]["language"] == "rust"]
     return records
 
 
@@ -127,8 +130,25 @@ def exercise(root, output, reference, native, env, sha):
             "workspace, graph or unresolved references differ")
     require(not differences["ledger"]["missing"] and not differences["ledger"]["extra"],
             "inventory changed")
+    declarations = {p for p in tracked if p.endswith((".d.ts", ".d.mts", ".d.cts"))
+                    and published["ledger"].get("typescript:" + p, {}).get("selectionDecision") == "selected"}
+    require(declarations and declarations == set(candidate["outlines"]), "declaration inventory changed")
+    checked = set()
     for item in differences["ledgerDifferences"]:
         left, right = item["reference"], item["native"]
+        if item["id"].startswith("typescript:") and item["id"].removeprefix("typescript:") in declarations:
+            path = item["id"].removeprefix("typescript:")
+            outline = candidate["outlines"][path]
+            require(left["analysisOutcome"] == "unsupported"
+                    and left["analysisReasons"] == ["SOURCE_DECLARATION_FILE_UNSUPPORTED"]
+                    and right["analysisOutcome"] == "analyzed"
+                    and right["analysisReasons"] == ["DECLARATION_STRUCTURE_ONLY"]
+                    and left["selectionDecision"] == right["selectionDecision"] == "selected"
+                    and left["selectionReasons"] == right["selectionReasons"]
+                    and outline["digest"] == "sha256:" + digest(root / path)
+                    and isinstance(outline["statements"], list), "unbound declaration observation")
+            checked.add(path)
+            continue
         require(all(left[k] == right[k] for k in ("selectionDecision", "analysisOutcome", "selectionReasons")),
                 "changed selection or outcome")
         removed = set(left["analysisReasons"]) - set(right["analysisReasons"])
@@ -142,8 +162,75 @@ def exercise(root, output, reference, native, env, sha):
         require(path in tracked, "unexpected untracked parser difference")
         ast.parse((root / path).read_bytes(), filename=path, feature_version=(3, 12))
         item["python312Grammar"] = "parsed"
+    require(checked == declarations, "missing declaration evidence")
+    report["declarations"] = {
+        "files": len(checked), "statements": sum(len(o["statements"]) for o in candidate["outlines"].values()),
+        "names": sum(len(s["names"]) for o in candidate["outlines"].values() for s in o["statements"]),
+    }
+    require(report["declarations"]["names"] > 0, "empty declaration inventory")
     write(output / "self.json", report)
     print("Stored graph compared. Historical diagnostic differences:", len(differences["ledgerDifferences"]))
+    exercise_rust(root, output, native, env, report, candidate, tracked)
+
+
+def exercise_rust(root, output, native, env, report, original, tracked):
+    """Extend only the disposable clone. Keep the unmodified comparison and all previous rows."""
+    config = root / ".semctx/config.json"
+    cfg = json.loads(config.read_bytes())
+    cfg["include"].append("**/*.rs")
+    cfg["languages"]["rust"] = "on"
+    write(config, cfg)
+    git(root, "add", "--", ".semctx/config.json")
+    git(root, "commit", "-qm", "Select Rust in the private navigation trial")
+    require(not git(root, "status", "--porcelain"), "unclean extended selection")
+    code, summary, duration = launch(native, root, env, "index", "--allow-partial", "--workers", "1", "--json")
+    require(code == 0 and summary["indexed"] and summary["partial"]
+            and summary["canRunHighRiskControl"] is False and summary["freshnessSeal"] is None,
+            "mixed Rust indexing did not disclose its limits")
+    database = root / ".semctx/semctx.db"
+    current = read_store(database)
+    require(not current["control"] and original["outlines"] == current["outlines"],
+            "mixed capture changed declaration outlines or issued control evidence")
+    for key in ["nodes", "edges", "claims", "evidence"]:
+        require(original[key].items() <= current[key].items(), f"Rust extension displaced existing {key}")
+    expected = {"rust:" + p for p in tracked if p.endswith(".rs")}
+    rust = {k: v for k, v in current["ledger"].items()
+            if k.startswith("rust:") and v["selectionDecision"] == "selected"}
+    require(expected and expected == set(rust), "missing or extra Rust files")
+    require(all(v["analysisOutcome"] in ("analyzed", "failed") and "RUST_STRUCTURE_ONLY" in v["analysisReasons"]
+                for v in rust.values()), "unbounded Rust per-file result")
+    failures = [k for k, v in rust.items() if v["analysisOutcome"] == "failed"]
+    require(failures == ["rust:docs/research/rust-indexing/fixture/negative/malformed.rs"]
+            and "parse-error:1" in rust[failures[0]]["analysisReasons"], "unexpected Rust parse results")
+    require(all(current["ledger"][k] == v for k, v in original["ledger"].items() if k not in rust),
+            "non-Rust selection changed")
+    profiles = current["rustProfiles"]
+    require(profiles and all(p["negativeEvidenceEligible"] is False and p["completenessClaim"] == "partial"
+            and p["resolutionSemantics"] == "rust-structural-v1" for p in profiles), "Rust scope overclaim")
+    symbols = sum(k.startswith("sym:rust:") for k in current["nodes"])
+    require(symbols and all("mod:" + k.removeprefix("rust:") in current["nodes"]
+                            for k, v in rust.items() if v["analysisOutcome"] == "analyzed"),
+            "missing Rust source nodes")
+    require(any(k.startswith("sym:rust:function:rust/rust-extract/src/extractor.rs:") and ":extract_rust:" in k
+                for k in current["nodes"]), "missing extract_rust declaration")
+    saved = digest(database)
+    for name, args in [("status", ["status", "--json"]), ("health", ["index-health", "--json"]),
+                       ("verify", ["verify", "diff", "--format", "json"])]:
+        rc, result, _ = launch(native, root, env, *args)
+        require(rc == 3, "mixed result unexpectedly admitted")
+        if name == "status":
+            require(result["verdict"] == "UNSEALED" and not result["canRunHighRiskControl"], "mixed status")
+        elif name == "health":
+            require(result["coverage"] == summary["coverage"], "mixed health")
+        else:
+            require(result["verdict"] == "BLOCK", "mixed verification")
+    require(saved == digest(database) and not git(root, "status", "--porcelain"), "mixed reads changed state")
+    report["extendedRust"] = {"config": digest(config), "seconds": duration, "coverage": summary["coverage"],
+                              "files": len(rust), "failures": failures, "symbols": symbols, "admitted": False,
+                              "graph": current["graph"], "nodes": len(current["nodes"]), "edges": len(current["edges"]),
+                              "originalRowsPreserved": True, "status": "UNSEALED", "verify": "BLOCK"}
+    write(output / "self.json", report)
+    print("Extended Rust selection", len(rust), "files", symbols, "symbols")
 
 
 def main():

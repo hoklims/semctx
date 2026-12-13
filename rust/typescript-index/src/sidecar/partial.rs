@@ -15,8 +15,6 @@ pub(super) fn append(
     let mut files = Vec::new();
     for file in array(discovery, "files")? {
         let path = text(file, "relPath")?;
-        let source = json!({"relPath":path,"role":file["role"],"language":file["language"],
-            "content":text(file,"content")?.replace("\r\n","\n")});
         if file["language"] == "python" {
             files.push(PythonGraphFile {
                 rel_path: path.into(),
@@ -27,26 +25,10 @@ pub(super) fn append(
                     _ => return Err(format!("invalid Python role for {path}")),
                 },
             });
-        } else if file["language"] == "typescript"
-            && [".d.ts", ".d.mts", ".d.cts"]
-                .iter()
-                .any(|s| path.ends_with(s))
-        {
-            let selected = scope(
-                repository,
-                &[path],
-                &source,
-                "typescript",
-                Some("7.1.0-dev"),
-            )?;
-            parts.ledger.push(json!({"candidateIdentity":format!("typescript:{path}"),"scope":selected,
-                "selectionDecision":"selected","analysisOutcome":"unsupported","selectionReasons":[],
-                "analysisReasons":["SOURCE_DECLARATION_FILE_UNSUPPORTED"],"selectedProducer":coords.producer}));
-            if input.insert(path.to_owned(), source).is_some() {
-                return Err("duplicate declaration".into());
-            }
         }
     }
+    #[cfg(feature = "partial-rust")]
+    super::rust::append(parts, input, repository, coords, discovery)?;
     if files.is_empty() {
         return Ok(());
     }

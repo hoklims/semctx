@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 #[cfg(feature = "partial-index")]
 mod partial;
+#[cfg(feature = "partial-rust")]
+mod rust;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -282,27 +284,52 @@ pub(crate) fn build_sidecar(
     dialect: &str,
     artifact: &str,
 ) -> Result<(Value, String)> {
-    build_bound_sidecar(capture, batch, dialect, artifact, None)
+    build_bound_sidecar(capture, Some(batch), dialect, artifact, None)
+}
+
+pub(super) fn structural_repository(capture: &CapturedSources) -> Result<Value> {
+    let name = capture
+        .root()
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or("missing root name")?;
+    Ok(
+        json!({"id":semctx_sql_index::repository_id(name),"kind":"repository","name":name,
+        "tags":[],"metadata":{"root":capture.root()},"evidence":[]}),
+    )
 }
 
 pub(crate) fn build_bound_sidecar(
     capture: &CapturedSources,
-    batch: &Value,
+    batch: Option<&Value>,
     dialect: &str,
     artifact: &str,
     discovered: Option<&Value>,
 ) -> Result<(Value, String)> {
-    if batch["producer_artifact_id"] != artifact {
+    if batch.is_some_and(|b| b["producer_artifact_id"] != artifact) {
         return Err("TypeScript producer artifact identity changed".into());
     }
     let coordinates = Coordinates {
-        producer: json!({"identity": "@semantic-context/ts-analyzer/experimental-native-r0", "version": format!("{dialect}/{artifact}")}),
+        producer: if batch.is_none() {
+            json!({"identity":"@semantic-context/structural-index/experimental-native","version":env!("CARGO_PKG_VERSION")})
+        } else {
+            json!({"identity": "@semantic-context/ts-analyzer/experimental-native-r0", "version": format!("{dialect}/{artifact}")})
+        },
         config: digest_canonical(&capture.config)?,
         schema: digest_canonical(
             &json!({"schemaVersion": 1, "facts": ["node", "edge"], "evidence": "source-lines-v1"}),
         )?,
     };
-    let (repository_fact, mut selected) = occurrence_facts(batch, discovered.is_some())?;
+    let (repository_fact, mut selected) = match batch {
+        Some(batch) => occurrence_facts(batch, discovered.is_some())?,
+        None if capture.partial() && capture.roots.is_empty() && discovered.is_some() => {
+            let mut repository = structural_repository(capture)?;
+            repository["factType"] = json!("node");
+            repository["ordinal"] = json!(0);
+            (repository, BTreeMap::new())
+        }
+        None => return Err("missing compiler report".into()),
+    };
     let repository = text(&repository_fact, "id")?.to_owned();
     if repository_fact["metadata"]["root"].as_str().map(Path::new) != Some(capture.root()) {
         return Err("TypeScript repository node root differs from captured sources".into());
@@ -337,21 +364,20 @@ pub(crate) fn build_bound_sidecar(
             source_scope["workspaceUnitId"] = json!("workspace:.");
         }
         let facts = selected.remove(&relative).ok_or("missing source facts")?;
-        if capture.partial()
+        let declaration = capture.partial()
             && [".d.ts", ".d.mts", ".d.cts"]
                 .iter()
-                .any(|s| path.ends_with(s))
+                .any(|s| path.ends_with(s));
+        if declaration
+            && (facts.len() != 2
+                || !facts
+                    .iter()
+                    .any(|f| f["kind"] == "module" || f["kind"] == "test")
+                || !facts.iter().any(|f| f["kind"] == "belongs_to"))
         {
-            if facts.len() != 2
-                || !facts.iter().any(|f| f["kind"] == "module")
-                || !facts.iter().any(|f| f["kind"] == "belongs_to")
-            {
-                return Err("unexpected declaration fact".into());
-            }
-            // Only a structural file node exists. The declaration reader
-            // records its unsupported result separately, without a profile.
-            continue;
+            return Err("unexpected declaration fact".into());
         }
+        let offset = parts.profiles.len();
         append_batch(
             &mut parts,
             &coordinates,
@@ -360,7 +386,7 @@ pub(crate) fn build_bound_sidecar(
         )?;
         let mut reasons = Vec::new();
         if capture.partial() {
-            for issue in array(batch, "diagnostics")?
+            for issue in array(batch.ok_or("missing compiler report")?, "diagnostics")?
                 .iter()
                 .filter(|d| d["subject_id"] == relative)
             {
@@ -370,8 +396,22 @@ pub(crate) fn build_bound_sidecar(
                 reasons.push(issue["code"].clone());
             }
         }
+        let failed = !reasons.is_empty();
+        if declaration || failed || capture.partial() && language == "javascript" {
+            for profile in &mut parts.profiles[offset..] {
+                profile["completenessClaim"] = json!("partial");
+                if declaration {
+                    profile["resolutionSemantics"] = json!("typescript-declaration-outline-v1");
+                }
+            }
+        }
+        if !failed && declaration {
+            reasons.push(json!("DECLARATION_STRUCTURE_ONLY"));
+        } else if !failed && capture.partial() && language == "javascript" {
+            reasons.push(json!("JAVASCRIPT_PARTIAL_STATIC_ONLY"));
+        }
         parts.ledger.push(json!({"candidateIdentity": format!("{language}:{relative}"), "scope": source_scope,
-            "selectionDecision": "selected", "analysisOutcome": if reasons.is_empty(){"analyzed"}else{"failed"}, "selectionReasons": [], "analysisReasons": reasons,
+            "selectionDecision": "selected", "analysisOutcome": if failed {"failed"}else{"analyzed"}, "selectionReasons": [], "analysisReasons": reasons,
             "selectedProducer": coordinates.producer}));
         input.insert(relative, source);
     }

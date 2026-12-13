@@ -7,6 +7,7 @@ publish = false
 
 [features]
 partial-index = ["dep:semctx-python-extract"]
+partial-rust = ["partial-index", "dep:semctx-rust-extract"]
 
 [dependencies]
 context-scoring = { path = "../context-scoring" }
@@ -15,6 +16,7 @@ semctx-config-projection = { path = "../config-projection" }
 semctx-markdown-index = { path = "../markdown-index" }
 semctx-sql-index = { path = "../sql-index" }
 semctx-python-extract = { path = "../python-extract", default-features = false, optional = true }
+semctx-rust-extract = { path = "../rust-extract", features = ["pinned-wasm"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "=0.10.9"

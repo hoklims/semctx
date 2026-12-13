@@ -63,7 +63,7 @@ tempfile = "=3.27.0"
 [features]
 default = ["native-only"]
 # Private development build only. A matching compiler pin is required.
-native-analysis-preview = ["native-only", "semctx-typescript-index/partial-index"]
+native-analysis-preview = ["native-only", "semctx-typescript-index/partial-rust"]
 # Selected only for the private four-target comparison on AArch64.
 native-analysis-arm-sha2 = ["native-analysis-preview", "sha2/asm"]
 rust-index-preview = ["dep:semctx-rust-markdown-observe"]

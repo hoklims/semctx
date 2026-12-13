@@ -128,6 +128,7 @@ fn report(
     snapshot: &IndexHealthSnapshot,
     status: &Value,
     config: &Value,
+    #[cfg(feature = "native-analysis-preview")] checkout: Option<&super::verify::RangeCheckout>,
 ) -> Result<Value, Failure> {
     let Some(raw) = snapshot.plane_a_index_snapshot.as_deref() else {
         return Ok(unavailable(status, None, "absent"));
@@ -173,7 +174,14 @@ fn report(
         return Ok(result);
     }
     let valid = binding(snapshot, &plane, &rows).unwrap_or(false);
-    let evidence = policy::Evidence::for_snapshot(valid, &plane, status, config);
+    let evidence = policy::Evidence::for_snapshot(
+        valid,
+        &plane,
+        status,
+        config,
+        #[cfg(feature = "native-analysis-preview")]
+        checkout,
+    );
     // A changed or empty ledger cannot grant its own exclusions.
     #[cfg(feature = "native-analysis-preview")]
     if config["version"] == 2 && !evidence.reproduced() {
@@ -298,13 +306,20 @@ fn report(
 }
 
 pub(crate) fn observe(root: &Path) -> Result<Value, Failure> {
-    observe_with_status_mode(root, false, None)
+    observe_with_status_mode(
+        root,
+        false,
+        None,
+        #[cfg(feature = "native-analysis-preview")]
+        None,
+    )
 }
 
 pub(super) fn observe_with_status_mode(
     root: &Path,
     ignore_stale_baseline: bool,
     prior: Option<(&Value, &str)>,
+    #[cfg(feature = "native-analysis-preview")] checkout: Option<&super::verify::RangeCheckout>,
 ) -> Result<Value, Failure> {
     let root = semctx_index_publication::canonical_repository_path(root)?;
     let config = match load_config(&root) {
@@ -335,7 +350,13 @@ pub(super) fn observe_with_status_mode(
             )
         }
     };
-    let health = report(&snapshot, before, &config)?;
+    let health = report(
+        &snapshot,
+        before,
+        &config,
+        #[cfg(feature = "native-analysis-preview")]
+        checkout,
+    )?;
     if cfg!(feature = "native-analysis-preview") {
         // A commit, edit or semantic change during a compiler replay must
         // invalidate the observation, even if the database did not change.

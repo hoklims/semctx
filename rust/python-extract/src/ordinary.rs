@@ -88,6 +88,44 @@ pub(super) fn limitations(
 mod tests {
     use super::super::*;
     #[test]
+    fn ordinary_star_import_keeps_the_unknown_names_visible() {
+        let inputs = PythonGraphInput {
+            repository_identity: "repo:sample".into(),
+            files: vec![
+                PythonGraphFile {
+                    rel_path: "values.py".into(),
+                    content: "def item(): pass\n".into(),
+                    role: PythonGraphRole::Source,
+                },
+                PythonGraphFile {
+                    rel_path: "a.py".into(),
+                    content: "from values import *  # local exports\n".into(),
+                    role: PythonGraphRole::Source,
+                },
+            ],
+        };
+        assert_eq!(
+            python_graph_facts(&inputs).unwrap_err(),
+            ReferenceRequired::Import
+        );
+        let facts = python_ordinary_graph_facts(&inputs).unwrap();
+        assert!(
+            facts["reasonsByPath"]["a.py"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|reason| reason.as_str().unwrap().starts_with("star-import:1:"))
+        );
+        assert!(
+            facts["factsByPath"]["a.py"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|fact| fact["kind"] != "calls")
+        );
+    }
+
+    #[test]
     fn ordinary_runtime_aliases_stay_local_and_never_relax_strict_mode() {
         let inputs=PythonGraphInput{repository_identity:"repo:sample".into(),files:vec![
             PythonGraphFile{rel_path:"a.py".into(),content:"import sys as s\nfrom importlib import import_module as load\ns.path.insert(0, 'src')\nload('local')\n".into(),role:PythonGraphRole::Source},

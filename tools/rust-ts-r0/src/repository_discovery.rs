@@ -282,6 +282,7 @@ fn observe_paths(
     value: serde_json::Value,
     retained_paths: Option<&[PathBuf]>,
     qualified_physical: bool,
+    partial_rust: bool,
 ) -> Result<serde_json::Value, String> {
     let descriptor: Descriptor =
         serde_json::from_value(value).map_err(|e| format!("DISCOVERY_REQUEST_INVALID:{e}"))?;
@@ -292,8 +293,17 @@ fn observe_paths(
     if ![1, 2].contains(&config.version) {
         return Err("DISCOVERY_CONFIG_VERSION_UNSUPPORTED".into());
     }
+    if partial_rust
+        && (config.version != 2
+            || qualified_physical
+            || retained_paths.is_some()
+            || !matches!(config.languages.get("rust"), Some(Mode::On)))
+    {
+        return Err("PRIVATE_RUST_SELECTION_REQUIRED".into());
+    }
     if config.languages.keys().any(|name| {
-        !["typescript", "javascript", "python", "markdown", "sql"].contains(&name.as_str())
+        !(["typescript", "javascript", "python", "markdown", "sql"].contains(&name.as_str())
+            || partial_rust && name == "rust")
     }) {
         return Err("DISCOVERY_LANGUAGE_UNKNOWN".into());
     }
@@ -343,7 +353,11 @@ fn observe_paths(
             path.strip_prefix(&root)
                 .map_err(|_| "DISCOVERY_SOURCE_OUTSIDE_REPOSITORY")?,
         )?;
-        let lang = language(&relative);
+        let lang = if partial_rust && relative.ends_with(".rs") {
+            "rust"
+        } else {
+            language(&relative)
+        };
         let candidate = serde_json::json!({"relPath":relative,"language":lang,"selectionDecision":"selected","reason":"SELECTED"});
         let refusal = if config.version == 1 {
             if config
@@ -401,7 +415,13 @@ fn observe_paths(
         total = total
             .checked_add(bytes.len())
             .ok_or("DISCOVERY_CAPTURE_SIZE_OVERFLOW")?;
-        if total > 33_554_432 {
+        if total
+            > if partial_rust {
+                40 * 1024 * 1024
+            } else {
+                33_554_432
+            }
+        {
             return Err("DISCOVERY_CAPTURE_LIMIT".into());
         }
         reads.push(serde_json::json!({"path":path_text(&path)?,"raw_bytes_sha256":identity::digest_bytes(&bytes)}));
@@ -415,7 +435,15 @@ fn observe_paths(
             candidates.push(row);
             continue;
         }
-        let role = role(&relative, &content, config);
+        let role = if lang == "rust" {
+            if relative.split('/').any(|p| p == "tests") {
+                "test"
+            } else {
+                "source"
+            }
+        } else {
+            role(&relative, &content, config)
+        };
         if role == "other" {
             let mut row = candidate;
             row["analysisOutcome"] = serde_json::json!("unsupported");
@@ -441,17 +469,21 @@ fn observe_paths(
     )
 }
 pub(super) fn run(descriptor: serde_json::Value) -> serde_json::Value {
-    observe_paths(descriptor, None, false).unwrap_or_else(|error|serde_json::json!({"executed":false,"unsupported":[error],"global_admission_inferred":false}))
+    observe_paths(descriptor, None, false, false).unwrap_or_else(|error|serde_json::json!({"executed":false,"unsupported":[error],"global_admission_inferred":false}))
+}
+
+pub(super) fn partial_rust(descriptor: serde_json::Value) -> serde_json::Value {
+    observe_paths(descriptor, None, false, true).unwrap_or_else(|error|serde_json::json!({"executed":false,"unsupported":[error],"global_admission_inferred":false}))
 }
 
 pub(super) fn qualified(descriptor: serde_json::Value, paths: &[PathBuf]) -> serde_json::Value {
-    observe_paths(descriptor, Some(paths), false).unwrap_or_else(|error|serde_json::json!({"executed":false,"unsupported":[error],"global_admission_inferred":false}))
+    observe_paths(descriptor, Some(paths), false, false).unwrap_or_else(|error|serde_json::json!({"executed":false,"unsupported":[error],"global_admission_inferred":false}))
 }
 
 /// Explicit qualified physical enumeration; eligibility is a separate bound component.
 /// Output directories remain observable candidates, never implied admissions.
 pub(super) fn qualified_physical(descriptor: serde_json::Value) -> serde_json::Value {
-    observe_paths(descriptor, None, true).unwrap_or_else(|error|serde_json::json!({"executed":false,"unsupported":[error],"global_admission_inferred":false}))
+    observe_paths(descriptor, None, true, false).unwrap_or_else(|error|serde_json::json!({"executed":false,"unsupported":[error],"global_admission_inferred":false}))
 }
 
 #[cfg(test)]
