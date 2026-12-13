@@ -13,12 +13,13 @@ fn await_compiler(
     child: &mut Child,
     output: &File,
     diagnostic: &File,
+    output_limit: u64,
 ) -> Result<ExitStatus, String> {
     let started = Instant::now();
     let outcome = loop {
         let within_limit = |file: &File| {
             file.metadata()
-                .is_ok_and(|metadata| metadata.len() <= OUTPUT_LIMIT)
+                .is_ok_and(|metadata| metadata.len() <= output_limit)
         };
         if !within_limit(output) || !within_limit(diagnostic) {
             break Err("native compiler exceeded the output limit".into());
@@ -100,7 +101,12 @@ pub(crate) fn run_compiler(
         ))
         .spawn()
         .map_err(|error| format!("unable to start native compiler: {error}"))?;
-    let status = await_compiler(&mut process, &output, &diagnostic)?;
+    let output_limit = if mode == "--partial-index" {
+        128 * 1024 * 1024
+    } else {
+        OUTPUT_LIMIT
+    };
+    let status = await_compiler(&mut process, &output, &diagnostic, output_limit)?;
     if !status.success()
         || diagnostic
             .metadata()
@@ -119,16 +125,16 @@ pub(crate) fn run_compiler(
             String::from_utf8_lossy(&detail).trim()
         ));
     }
-    if output.metadata().map_err(|error| error.to_string())?.len() > OUTPUT_LIMIT {
+    if output.metadata().map_err(|error| error.to_string())?.len() > output_limit {
         return Err("native compiler exceeded the output limit".into());
     }
     output.rewind().map_err(|error| error.to_string())?;
     let mut bytes = Vec::new();
     output
-        .take(OUTPUT_LIMIT + 1)
+        .take(output_limit + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| error.to_string())?;
-    if bytes.len() as u64 > OUTPUT_LIMIT {
+    if bytes.len() as u64 > output_limit {
         return Err("native compiler exceeded the output limit".into());
     }
     serde_json::from_slice(&bytes).map_err(|error| error.to_string())

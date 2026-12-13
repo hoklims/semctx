@@ -37,6 +37,31 @@ This amendment does not qualify the compiler, change the public build or
 authorize a package release. A production switch still needs R0, the
 cross-platform evidence and the remaining product acceptance work.
 
+## Mixed projects and explicit partial indexing (accepted 2026-12-13)
+
+The owner requested a full run on the booking example and Semctx itself.
+Ordinary v1 and v2 projects in the private build can compose TypeScript
+with native document and migration occurrences. Require full replay to
+recognize the private identities in index health. Preserve disagreement,
+missing authored targets, all evidence and incomplete coverage.
+
+The self-hosting repository intentionally contains invalid source and type
+declarations. Only in the private CLI, an explicit `index --allow-partial
+--json` on an ordinary v2 glob selection can create a **navigation-only**
+index. Keep the failed source and declarations in the inventory. Preserve
+the compiler's refused terminal and require its exact diagnostic and
+coverage accounting. A declaration gives its file identity only. Report
+per-source Python limitations from the native parser, including dynamic
+imports and search path changes. Do not copy parser errors from another
+implementation. Keep differences in the reference comparison.
+
+The partial path may create a new database or refresh a partial one.
+It must refuse an existing ordinary index, the qualified profile and
+verification recording. Never publish a control snapshot for partial
+results. Keep status unsealed and verification blocked even for a clean
+worktree. Regular indexing still refuses malformed TypeScript. This
+decision gives no production authority or formal qualification credit.
+
 ## Decision
 
 Version 2 selection can explicitly enable `languages.javascript: "on"` and select

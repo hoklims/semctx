@@ -42,6 +42,15 @@ fn candidate_path(entry: &Value) -> Result<&str, Failure> {
     .ok_or_else(|| "invalid candidate path".into())
 }
 
+pub(super) fn partial_coverage(entries: &[Value]) -> Value {
+    let count =
+        |field: &str, value: &str| entries.iter().filter(|entry| entry[field] == value).count();
+    json!({"status":"insufficient","candidates":entries.len(),"selected":count("selectionDecision","selected"),
+        "excluded":count("selectionDecision","excluded"),"analyzed":count("analysisOutcome","analyzed"),
+        "unsupported":count("analysisOutcome","unsupported"),"failed":count("analysisOutcome","failed"),
+        "disabled":count("analysisOutcome","disabled")})
+}
+
 fn unavailable(status: &Value, plane: Option<&Value>, binding: &str) -> Value {
     let mut codes = vec![json!(if binding == "absent" {
         "DISCOVERY_NOT_ESTABLISHED"
@@ -138,6 +147,30 @@ fn report(
         })
     {
         return Ok(unavailable(status, Some(&plane), "invalid"));
+    }
+    #[cfg(feature = "native-analysis-preview")]
+    if snapshot.control_index_snapshot.is_none() && plane["sidecar"]["partial"] == true {
+        let entries = array(&plane["sidecar"], "discoveryLedger")?;
+        let mut result = unavailable(status, Some(&plane), "absent");
+        result["partial"] = json!(true);
+        result["coverage"] = partial_coverage(entries);
+        result["workspace"] = plane["workspace"].clone();
+        result["reasonSummary"] = json!([
+            "BINDING_UNSEALED",
+            "NEGATIVE_COMPLETENESS_MISSING",
+            "POLICY_DENIED"
+        ]);
+        result["candidates"] = json!(
+            entries
+                .iter()
+                .map(|e| json!({"candidateIdentity":e["candidateIdentity"],
+            "path":e["scope"]["selectedPaths"][0],"language":e["scope"]["language"],
+            "selectionDecision":e["selectionDecision"],"analysisOutcome":e["analysisOutcome"],
+            "analysisReasons":e["analysisReasons"],"selectionReasons":e["selectionReasons"],
+            "negativeEvidenceEligible":false}))
+                .collect::<Vec<_>>()
+        );
+        return Ok(result);
     }
     let valid = binding(snapshot, &plane, &rows).unwrap_or(false);
     let evidence = policy::Evidence::for_snapshot(valid, &plane, status, config);
@@ -303,7 +336,7 @@ pub(super) fn observe_with_status_mode(
         }
     };
     let health = report(&snapshot, before, &config)?;
-    if cfg!(feature = "native-analysis-preview") && config["version"] == 2 {
+    if cfg!(feature = "native-analysis-preview") {
         // A commit, edit or semantic change during a compiler replay must
         // invalidate the observation, even if the database did not change.
         status::require_unchanged(&root, ignore_stale_baseline, before, semantic)?;

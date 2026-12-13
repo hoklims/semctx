@@ -43,7 +43,8 @@ pub(crate) fn retain_discovery(
             || candidate["reason"] != "SELECTED"
             || candidate.get("analysisOutcome").is_some()
             || !(matches!(language, "typescript" | "javascript")
-                || (config["version"] == 1 && language == "markdown" && path.ends_with(".md")))
+                || (language == "markdown" && (path.ends_with(".md") || path.ends_with(".mdx")))
+                || (language == "sql" && path.ends_with(".sql")))
             || [".d.ts", ".d.mts", ".d.cts"]
                 .iter()
                 .any(|suffix| path.ends_with(suffix))
@@ -78,12 +79,17 @@ pub(crate) fn retain_discovery(
         if tree.bytes > MAX_CAPTURE_BYTES {
             return Err("repository exceeds capture byte limit".into());
         }
-        // Documents are independently projected by the Markdown reader.
+        // Documents and migrations are independently projected by their readers.
         // Their bytes stay in discovery and the input manifest. They must
         // never be passed to the TypeScript compiler as roots.
-        if lang == "markdown" {
-            if file["role"] != "document" {
-                return Err(format!("invalid native document role: {path}"));
+        if matches!(lang, "markdown" | "sql") {
+            let role = if lang == "markdown" {
+                "document"
+            } else {
+                "migration"
+            };
+            if file["role"] != role {
+                return Err(format!("invalid native {role} role: {path}"));
             }
             continue;
         }
@@ -103,7 +109,7 @@ pub(crate) fn retain_discovery(
     finish_capture(root.to_owned(), config.clone(), sensitive, tree, true)
 }
 
-fn check_relative(path: &str) -> Result<(), String> {
+pub(super) fn check_relative(path: &str) -> Result<(), String> {
     if path.contains(['\\', ':', '\0', '\r', '\n'])
         || path.split('/').count() > MAX_DEPTH + 1
         || path

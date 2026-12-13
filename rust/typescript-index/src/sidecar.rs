@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+mod partial;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -55,7 +56,10 @@ fn occurrence_facts(
 ) -> Result<(Value, BTreeMap<String, Vec<Value>>)> {
     if batch["schema_version"] != 1
         || batch["profile"] != "ordinary"
-        || batch["terminal"] != "complete"
+        || !(batch["terminal"] == "complete"
+            || bound_sources
+                && batch["case_id"] == "native-partial-preview"
+                && batch["terminal"] == "refused")
         || batch["complete"] != true
     {
         return Err("ordinary complete schema-v1 batch required".into());
@@ -252,7 +256,7 @@ fn append_batch(
         };
         parts.profiles.push(json!({"profileId": id, "factKind": kind, "scope": scope, "producer": coordinates.producer,
             "producerConfigurationDigest": coordinates.config, "factSchemaDigest": coordinates.schema,
-            "evidenceContract": "source-lines-v1", "resolutionSemantics": if repository || scope["language"] == "markdown" { "structural-source-v1" } else if scope["language"] == "javascript" { "javascript-static-r0-v1" } else { "typescript-static-r0-v1" },
+            "evidenceContract": "source-lines-v1", "resolutionSemantics": if repository || matches!(scope["language"].as_str(),Some("markdown"|"sql")) { "structural-source-v1" } else if scope["language"] == "javascript" { "javascript-static-r0-v1" } else { "typescript-static-r0-v1" },
             "soundnessClaim": "best-effort-static", "completenessClaim": "producer-declared", "negativeEvidenceEligible": false, "label": "structural"}));
         profiles.push(id);
     }
@@ -332,14 +336,41 @@ pub(crate) fn build_bound_sidecar(
             source_scope["workspaceUnitId"] = json!("workspace:.");
         }
         let facts = selected.remove(&relative).ok_or("missing source facts")?;
+        if capture.partial()
+            && [".d.ts", ".d.mts", ".d.cts"]
+                .iter()
+                .any(|s| path.ends_with(s))
+        {
+            if facts.len() != 2
+                || !facts.iter().any(|f| f["kind"] == "module")
+                || !facts.iter().any(|f| f["kind"] == "belongs_to")
+            {
+                return Err("unexpected declaration fact".into());
+            }
+            // Only a structural file node exists. The declaration reader
+            // records its unsupported result separately, without a profile.
+            continue;
+        }
         append_batch(
             &mut parts,
             &coordinates,
             source_scope.clone(),
             canonical_facts(facts)?,
         )?;
+        let mut reasons = Vec::new();
+        if capture.partial() {
+            for issue in array(batch, "diagnostics")?
+                .iter()
+                .filter(|d| d["subject_id"] == relative)
+            {
+                if reasons.is_empty() {
+                    reasons.push(json!("PRODUCER_FAILED"));
+                }
+                reasons.push(issue["code"].clone());
+            }
+        }
         parts.ledger.push(json!({"candidateIdentity": format!("{language}:{relative}"), "scope": source_scope,
-            "selectionDecision": "selected", "analysisOutcome": "analyzed", "selectionReasons": [], "analysisReasons": [],
+            "selectionDecision": "selected", "analysisOutcome": if reasons.is_empty(){"analyzed"}else{"failed"}, "selectionReasons": [], "analysisReasons": reasons,
             "selectedProducer": coordinates.producer}));
         input.insert(relative, source);
     }
@@ -347,28 +378,38 @@ pub(crate) fn build_bound_sidecar(
         return Err("facts outside captured sources".into());
     }
     if let Some(discovery) = discovered {
-        let producer = Coordinates {
-            producer: json!({"identity":"@semantic-context/markdown-index/experimental-native","version":env!("CARGO_PKG_VERSION")}),
-            config: coordinates.config.clone(),
-            schema: coordinates.schema.clone(),
-        };
+        if capture.partial() {
+            partial::append(&mut parts, &mut input, &repository, &coordinates, discovery)?;
+        }
         for file in array(discovery, "files")?
             .iter()
-            .filter(|f| f["role"] == "document")
+            .filter(|f| matches!(f["role"].as_str(), Some("document" | "migration")))
         {
             let path = text(file, "relPath")?;
             let content = text(file, "content")?;
-            let facts = semctx_markdown_index::document_facts(path, content, &repository, 0);
-            if capture.config["version"] != 1
-                || facts.len() != 2
-                || facts[0]["kind"] != "document"
-                || facts[1]["kind"] != "belongs_to"
-                || facts[1]["to"] != repository
-            {
-                return Err(format!("unsupported native document relations: {path}"));
-            }
-            let source = json!({"relPath":path,"role":"document","language":null,"content":content.replace("\r\n","\n")});
-            let mut document_scope = scope(&repository, &[path], &source, "markdown", None)?;
+            let (language, facts) = if file["role"] == "migration" {
+                let leaf = capture
+                    .root()
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .ok_or("missing repository name")?;
+                (
+                    "sql",
+                    semctx_sql_index::migration_facts(leaf, path, content)?,
+                )
+            } else {
+                (
+                    "markdown",
+                    semctx_markdown_index::document_facts(path, content, &repository, 0),
+                )
+            };
+            let producer = Coordinates {
+                producer: json!({"identity":format!("@semantic-context/{language}-index/experimental-native"),"version":env!("CARGO_PKG_VERSION")}),
+                config: coordinates.config.clone(),
+                schema: coordinates.schema.clone(),
+            };
+            let source = json!({"relPath":path,"role":file["role"],"language":(capture.config["version"]==2).then_some(language),"content":content.replace("\r\n","\n")});
+            let mut document_scope = scope(&repository, &[path], &source, language, None)?;
             if capture.package.is_some() {
                 document_scope["workspaceUnitId"] = json!("workspace:.");
             }
@@ -378,7 +419,7 @@ pub(crate) fn build_bound_sidecar(
                 document_scope.clone(),
                 canonical_facts(facts)?,
             )?;
-            parts.ledger.push(json!({"candidateIdentity":format!("markdown:{path}"),"scope":document_scope,
+            parts.ledger.push(json!({"candidateIdentity":format!("{language}:{path}"),"scope":document_scope,
                 "selectionDecision":"selected","analysisOutcome":"analyzed","selectionReasons":[],"analysisReasons":[],
                 "selectedProducer":producer.producer}));
             if input.insert(path.to_owned(), source).is_some() {

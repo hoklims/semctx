@@ -32,6 +32,19 @@ pub struct PreparedIndex {
     pub seal: Value,
 }
 
+/// Extract migration occurrences from an already captured mixed repository.
+pub fn migration_facts(leaf: &str, path: &str, content: &str) -> Result<Vec<Value>, String> {
+    if facts::IndexedLanguage::for_path(path) != Some(facts::IndexedLanguage::Sql)
+        || path.contains(['\\', ':', '\0'])
+        || path.split('/').any(|s| matches!(s, "" | "." | ".."))
+    {
+        return Err("invalid SQL migration path".into());
+    }
+    let mut result =
+        facts::extract(leaf, [Ok((path, content.to_owned()))]).map_err(map_fact_refusal)?;
+    serde_json::from_value(result["facts"].take()).map_err(|e| e.to_string())
+}
+
 pub fn verify_single_plain_migration_rows(
     root: &Path,
     path: &str,

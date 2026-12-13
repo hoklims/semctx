@@ -266,7 +266,8 @@ pub(super) fn validate(
 ) -> Result<()> {
     // A recovered partial syntax tree cannot support a completed index.
     // Preserve the compiler's diagnostic and identify the affected file.
-    if batch["terminal"] == "refused"
+    if !capture.partial()
+        && batch["terminal"] == "refused"
         && let Some(diagnostics) = batch["diagnostics"].as_array()
     {
         for diagnostic in diagnostics {
@@ -283,14 +284,45 @@ pub(super) fn validate(
             }
         }
     }
+    let mut parse_failures = BTreeMap::new();
+    if capture.partial() {
+        for issue in batch["diagnostics"]
+            .as_array()
+            .ok_or("missing diagnostic ledger")?
+        {
+            let id = text(issue, "subject_id")?;
+            let declaration = [".d.ts", ".d.mts", ".d.cts"]
+                .iter()
+                .any(|s| id.ends_with(s));
+            let outcome = match text(issue, "code")? {
+                "SOURCE_DECLARATION_FILE_UNSUPPORTED" if declaration => "unsupported",
+                code if !declaration && code.starts_with("SOURCE_PARSE_ERROR:") => "failed",
+                _ => return Err("unsupported partial compiler diagnosis".into()),
+            };
+            if issue["code"] != issue["message"] {
+                return Err("unsupported partial compiler diagnosis".into());
+            }
+            parse_failures.insert(id, outcome);
+        }
+    }
+    let terminal = if parse_failures.is_empty() {
+        "complete"
+    } else {
+        "refused"
+    };
+    let expected_id = if capture.partial() {
+        "native-partial-preview"
+    } else {
+        "native-ordinary-preview"
+    };
     if batch["schema_version"] != 1
-        || batch["case_id"] != "native-ordinary-preview"
+        || batch["case_id"] != expected_id
         || batch["request_id"] != batch["case_id"]
         || batch["producer_artifact_id"] != artifact
         || batch["profile"] != "ordinary"
         || batch["complete"] != true
-        || batch["terminal"] != "complete"
-        || batch["diagnostics"] != json!([])
+        || batch["terminal"] != terminal
+        || (!capture.partial() && batch["diagnostics"] != json!([]))
         || !batch["producer_claimed_ownership"].is_null()
     {
         return Err(format!(
@@ -313,6 +345,24 @@ pub(super) fn validate(
         let coverage = subject["coverage"]
             .as_array()
             .ok_or("missing subject coverage")?;
+        if let Some(outcome) = parse_failures.remove(id) {
+            if subject["selection"] != "selected"
+                || subject["outcome"] != outcome
+                || !coverage.is_empty()
+                || expected.get(id).is_none()
+                || !seen.insert(id)
+            {
+                return Err("inconsistent partial parse failure".into());
+            }
+            continue;
+        }
+        if capture.partial()
+            && [".d.ts", ".d.mts", ".d.cts"]
+                .iter()
+                .any(|s| id.ends_with(s))
+        {
+            return Err("missing declaration limitation".into());
+        }
         let kinds = coverage
             .iter()
             .map(|c| text(c, "fact_kind"))
@@ -330,7 +380,7 @@ pub(super) fn validate(
             return Err("inconsistent compiler subject coverage".into());
         }
     }
-    if seen.len() != capture.roots.len() {
+    if seen.len() != capture.roots.len() || !parse_failures.is_empty() {
         return Err("missing native subject".into());
     }
     check_facts(batch, &expected)?;

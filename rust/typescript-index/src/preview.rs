@@ -89,7 +89,10 @@ pub(crate) fn workspace_projection(
         .as_array()
         .ok_or("missing TypeScript graph nodes")?
     {
-        if matches!(node["kind"].as_str(), Some("module" | "test" | "document")) {
+        if matches!(
+            node["kind"].as_str(),
+            Some("module" | "test" | "document" | "migration")
+        ) {
             let id = node["id"]
                 .as_str()
                 .ok_or("missing TypeScript workspace member id")?;

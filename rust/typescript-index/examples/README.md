@@ -67,21 +67,46 @@ materialized Git base directories, which lack their own configuration.
 
 Ordinary v1 and v2 projects with a small, closed set of TS and JS sources
 are in scope. The v1 comparison also includes the full consumer example,
-including its plain Markdown document and workspace membership. Documents
-with additional semantic relationships are refused. A simple package can
+including its Markdown document and workspace membership. Documents
+can introduce capabilities, contradictions and decisions. A simple package can
 declare uninstalled development dependencies with exact numeric versions.
-The booking case retains all files and compares the explicit v2 TypeScript
-selection, including two distinct statements for a shared invariant. The
-full default selection must stop on the unsupported SQL migration. The
+The booking case compares both the explicit v2 TypeScript selection and
+the default scope including the documentation and migration. It checks
+the two distinct statements and all five sources of a shared invariant. The
 private compiler supplies per-source observations separately from the
 merged graph. The original `--batch` output stays unchanged.
-The preview refuses qualified selection, other selected languages,
+Regular indexing refuses qualified selection, other selected languages,
 declarations, multi-package workspaces, unsupported project
 settings, diagnostic-bearing batches and source drift. A single worker is
 used. The private v2 check reproduces the complete snapshot with the
 build-pinned compiler before evaluating its distinct producer identity.
 Incomplete coverage must remain visible as a warning on a bound range.
 See the [private amendment](../../../docs/adr/0034-javascript-static-esm.md).
+
+## Run a partial index on Semctx
+
+Use the integrated private CLI in a clean disposable clone, with all files
+and the original v2 configuration. The command `semctx index --allow-partial
+--json` selects navigation-only indexing. It supports TypeScript, Markdown,
+SQL and Python under the v2 glob selection. TypeScript declaration files
+contribute module identities and explicitly remain unsupported. Parse errors
+are recorded per source. Python uses the existing Tree-sitter grammar through
+the Rust extractor without the JavaScript parser. The captured source and
+configuration limit is 32 MiB, the compiler output limit is 128 MiB and the
+compiler deadline remains 30 seconds. The ordinary limits are unchanged.
+
+Use `status --json`, `index-health --json` and `verify diff --format json`
+to check the refusal. These commands must exit 3 for this partial index.
+The inventory is visible, the control snapshot is absent and high-risk
+operations are unavailable. The partial flag cannot replace an ordinary
+index or record verification. Keep it separate from a production checkout.
+
+Run `python -B rust/typescript-index/examples/check_self.py REFERENCE CANDIDATE OUTPUT`
+from a clean commit. Use the same binaries as for the ordinary comparison
+and a new directory outside the checkout. This creates a disposable clone,
+compares both SQLite stores and writes `self.json`. Inspect the raw
+diagnostic differences. Equal graph rows do not imply equal parser
+diagnostics or authorization to rely on partial coverage.
 
 The published executable, package builder and host paths are unchanged.
 The private bundle must not be used to replace files in a user's installation.

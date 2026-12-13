@@ -37,6 +37,13 @@ pub fn python_graph_facts(input: &PythonGraphInput<'_>) -> Result<Value, Referen
     graph_facts(input, ExtractionPolicy::Strict, extract_with_policy)
 }
 
+/// Keep runtime resolution limits visible in the ordinary, non-certifying index.
+pub fn python_ordinary_graph_facts(
+    input: &PythonGraphInput<'_>,
+) -> Result<Value, ReferenceRequired> {
+    graph_facts(input, ExtractionPolicy::Ordinary, extract_with_policy)
+}
+
 #[cfg(any(unix, windows))]
 pub(crate) fn python_sidecar_facts(
     input: &PythonGraphInput<'_>,

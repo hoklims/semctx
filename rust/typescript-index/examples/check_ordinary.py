@@ -72,6 +72,10 @@ def check_edits(cli, root, env, version, extension):
     initial = command(cli, root, env, "index", "--json")
     require(initial.returncode == 0 and json.loads(initial.stdout)["indexed"], "initial indexing failed")
     saved = digest(db)
+    if version == 2:
+        partial = command(cli, root, env, "index", "--allow-partial", "--json")
+        require(partial.returncode == 1 and b"new or explicitly partial store" in partial.stderr
+                and digest(db) == saved, "partial mode replaced a complete index")
     write(source, bad)
     result = command(cli, root, env, "index", "--json")
     require(result.returncode == 1 and not result.stdout and digest(db) == saved,
@@ -138,12 +142,16 @@ def check_consumer(reference, cli, sandbox, env):
     nodes = observations[1]["observed"]["analysis"]["graph"]["nodes"]
     require(any(n["id"] == "doc:README.md" for n in nodes), "the README was dropped")
     db = root / ".semctx/semctx.db"
-    saved = digest(db)
     readme = root / "README.md"
     write(readme, "---\ncapabilities: [greeting]\n---\n# Greeting\n")
+    linked = command(cli, root, env, "index", "--json")
+    require(linked.returncode == 0 and json.loads(linked.stdout)["edges"] > observations[1]["index"]["report"]["edges"],
+            "a documented capability did not produce its edge")
+    saved = digest(db)
+    write(readme, "---\ncapabilities: [Greeting]\n---\n# Greeting\n")
     failure = command(cli, root, env, "index", "--json")
-    require(failure.returncode == 1 and b"unsupported native document relations" in failure.stderr
-            and digest(db) == saved, "unsupported document relation was silently dropped")
+    require(failure.returncode == 1 and b"FACT_ID_CONFLICT" in failure.stderr
+            and digest(db) == saved, "conflicting document identity replaced the index")
     return row
 
 
@@ -165,10 +173,23 @@ def check_booking(reference, cli, sandbox, env):
     git(root, "add", path)
     git(root, "commit", "-qm", "count reservations instead of seats")
     head = git(root, "rev-parse", "HEAD")
-    # Keep every file on disk. Check the original scope separately.
-    full = command(cli, root, env, "index", "--json")
-    require(full.returncode == 1 and b"unsupported native subject: migrations/" in full.stderr
-            and not (root / ".semctx/semctx.db").exists(), "unexpected full booking result")
+    full = []
+    for label, executable in [("full-public", reference), ("full-native", cli)]:
+        destination = sandbox / label
+        destination.mkdir()
+        full.append(run(executable, root, env, base, head, destination, label == "full-native"))
+        (root / ".semctx").rename(destination / "state")
+        write(root / ".semctx/config.json", config)
+    complete = compare("booking-full", path, base, head, *full)
+    require(complete["match"] and complete["candidate"]["verdict"] == "WARN", "full project differs")
+    graph = full[1]["observed"]["analysis"]["graph"]
+    require(len(graph["nodes"]) == 37 and len(graph["edges"]) == 81, "unexpected full booking facts")
+    invariant = next(n for n in graph["nodes"] if n["id"] == "inv:confirmed-never-exceeds-capacity")
+    require(len(invariant["evidence"]) == 5 and "statement-divergent" in invariant["tags"]
+            and "statement" not in invariant["metadata"], "disagreement lost during composition")
+    require(any(e["kind"] == "contradicts" for e in graph["edges"]), "missing contradictory document")
+    require(any(n["kind"] == "migration" and n["metadata"]["tables"] == "slots,reservations"
+                for n in graph["nodes"]), "missing migration tables")
     config.update(version=2, selectionMode="globs-v1", languages={"typescript": "on"}, include=["**/*.ts"])
     write(root / ".semctx/config.json", config)
     observations = []
@@ -190,7 +211,57 @@ def check_booking(reference, cli, sandbox, env):
     original, native = declarations("booking-public"), declarations("booking-native")
     require(original == native and len(native) == 2 and native[0][1] != native[1][1],
             "distinct local booking statements were lost")
-    return row
+    return row, complete
+
+
+def check_partial(cli, sandbox, env):
+    root = sandbox / "partial"
+    root.mkdir()
+    git(root, "init", "-q")
+    write(root / ".git/info/exclude", ".semctx/\n")
+    config = json.loads((ROOT / "packages/core/src/config-defaults-v1.json").read_bytes())
+    config.update(version=2, selectionMode="globs-v1", include=["**/*.{ts,md,py,sql}"],
+                  languages={"typescript": "on", "markdown": "on", "python": "on", "sql": "on"})
+    write(root / ".semctx/config.json", config)
+    write(root / "package.json", {"private": True, "name": "sample", "workspaces": ["packages/*"]})
+    write(root / "packages/a/package.json", {"name": "lib"})
+    write(root / "packages/a/src/value.ts", "export function value(){return 1;}\n")
+    write(root / "fixture.ts", "export function broken( {\n")
+    write(root / "ambient.d.ts", "declare const exists: boolean;\n")
+    write(root / "helper.py", "import sys as s\ns.path.insert(0, 'src')\ndef value():\n    return 1\n")
+    write(root / "README.md", "# Partial example\n")
+    write(root / "migrations/initial.sql", "CREATE TABLE slots (id TEXT);\n")
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "partial example")
+    db = root / ".semctx/semctx.db"
+    refusal = command(cli, root, env, "index", "--json")
+    require(refusal.returncode == 1 and not db.exists(), "an incomplete scope was silently admitted")
+    outcome = command(cli, root, env, "index", "--allow-partial", "--json")
+    require(outcome.returncode == 0, "partial indexing failed " + outcome.stderr.decode()[:250])
+    summary = json.loads(outcome.stdout)
+    require(summary["partial"] and summary["canRunHighRiskControl"] is False
+            and summary["freshnessSeal"] is None and summary["coverage"]["analyzed"] == 4
+            and summary["coverage"]["failed"] == 1 and summary["coverage"]["unsupported"] == 1,
+            "partial result did not preserve the source inventory")
+    saved = digest(db)
+    status = command(cli, root, env, "status", "--json")
+    require(status.returncode == 3 and not json.loads(status.stdout)["canRunHighRiskControl"],
+            "partial status authorized high-risk use")
+    health = command(cli, root, env, "index-health", "--json")
+    require(health.returncode == 3 and json.loads(health.stdout)["coverage"] == summary["coverage"],
+            "partial index health must preserve counts and remain insufficient")
+    report = json.loads(health.stdout)
+    require(any(c["language"] == "python" and any(reason.startswith("sys-path-mutation:")
+                for reason in c["analysisReasons"]) for c in report["candidates"]),
+            "Python runtime limitation lost")
+    require(any(e["to"] == "workspace:packages/a" and e["from"] == "mod:packages/a/src/value.ts"
+                for e in report["workspace"]["edges"]), "nearest workspace was not bound")
+    verify = command(cli, root, env, "verify", "diff", "--format", "json")
+    require(verify.returncode == 3 and json.loads(verify.stdout)["verdict"] == "BLOCK",
+            "partial observations certified verification")
+    record = command(cli, root, env, "index", "--allow-partial", "--record", "--json")
+    require(record.returncode and digest(db) == saved, "partial mode wrote verification evidence")
+    return summary["coverage"]
 
 
 def main():
@@ -204,8 +275,10 @@ def main():
         env = environment(sandbox)
         consumer = check_consumer(reference, cli, sandbox, env)
         write(output / "consumer.json", consumer)
-        booking = check_booking(reference, cli, sandbox, env)
+        booking, complete = check_booking(reference, cli, sandbox, env)
         write(output / "booking.json", booking)
+        write(output / "booking-full.json", complete)
+        write(output / "partial.json", check_partial(cli, sandbox, env))
         for version, extension in [(1, "ts"), (2, "ts"), (2, "js")]:
             root = check_edits(cli, sandbox / f"{version}-{extension}", env, version, extension)
         reject_changed_assets(cli, root, env)
@@ -221,7 +294,7 @@ def main():
         "source": report["source"], "dirty": report["dirty"], "ordinaryContract": "passed",
         "historicalDifferences": [r["case"] for r in report["cases"] if not r["match"]],
         "consumer": consumer["match"],
-        "bookingTypescript": booking["match"], "bookingFull": "unsupported",
+        "bookingTypescript": booking["match"], "bookingFull": complete["match"],
         "qualified": False, "rolloutAuthorized": False,
     })
     print("Ordinary contract checks passed. Historical syntax difference retained.")

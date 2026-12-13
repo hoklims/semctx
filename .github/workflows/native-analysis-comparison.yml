@@ -97,10 +97,20 @@ jobs:
           python -B rust/typescript-index/examples/check_ordinary.py --volume \
             --native-cli "rust/app/target/release/semctx$ext" \
             "$RUNNER_TEMP/reference/bin/semctx$ext" "$RUNNER_TEMP/observations"
+      - name: Compare both SQLite stores on the complete checked-out Semctx revision
+        run: |
+          set -euo pipefail
+          ext=""
+          if [[ "$RUNNER_OS" == Windows ]]; then ext=".exe"; fi
+          python -B rust/typescript-index/examples/check_self.py \
+            "$RUNNER_TEMP/reference/bin/semctx$ext" "rust/app/target/release/semctx$ext" \
+            "$RUNNER_TEMP/observations/self"
       - name: Preserve the measured differences
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-comparison-${{ matrix.target }}
-          path: ${{ runner.temp }}/observations/*.json
+          path: |
+            ${{ runner.temp }}/observations/*.json
+            ${{ runner.temp }}/observations/self/self.json
           if-no-files-found: error

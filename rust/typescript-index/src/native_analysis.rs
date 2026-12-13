@@ -205,6 +205,9 @@ impl PinnedPreview {
         if repos.next().is_some() {
             return Err("ambiguous repository identity".into());
         }
+        if binding["partial"] == true {
+            return crate::protocol::workspace::project(id, &binding["layout"], rows);
+        }
         crate::preview::workspace_projection(id, package, rows)
     }
 }

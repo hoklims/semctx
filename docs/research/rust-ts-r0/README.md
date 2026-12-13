@@ -100,6 +100,16 @@ and compiler on the two AArch64 hosts. Keep all byte checks, digests and
 the default distribution build unchanged. Results belong to each separate
 build and cannot establish the economic qualification.
 
+The next public development run uses a clean temporary copy of the full
+booking example and a clone of the actual Semctx revision with its tracked
+configuration. Budget one local compiler build, the affected suites and
+the existing four hosted comparisons with the same job limits. Check the
+booking graph and change report, then compare the Semctx graph, evidence,
+workspace, per-file outcomes and reasons. Retain all differences. A
+partial index cannot certify any decision. This adds no reserved run or
+qualification credit. The [private decision](../../adr/0034-javascript-static-esm.md)
+governs this limited mode.
+
 ## Preregistration
 
 [experiment.json](experiment.json) records the baseline, approved envelope,

@@ -61,9 +61,9 @@ fn evidence_line(reference: &Value, key: &str) -> Result<u64, String> {
     }
 }
 
-fn evidence_id(reference: &Value) -> Result<String, String> {
+fn evidence_id(reference: &Value, structural: bool) -> Result<String, String> {
     let source_kind = text(reference, "sourceKind")?;
-    if !matches!(source_kind, "code" | "test") {
+    if !(matches!(source_kind, "code" | "test") || structural && source_kind == "document") {
         return Err("unsupported evidence kind".into());
     }
     let path = text(reference, "filePath")?.replace('\\', "/");
@@ -103,6 +103,10 @@ fn project_batch(batch: CapturedBatch, bound_sources: bool) -> Result<Value, Str
     {
         return Err("ordinary complete schema-v1 batch required".into());
     }
+    project_rows(batch, bound_sources)
+}
+
+fn project_rows(batch: CapturedBatch, bound_sources: bool) -> Result<Value, String> {
     let mut nodes = BTreeMap::new();
     let mut edges = BTreeMap::new();
     let mut evidence = BTreeMap::new();
@@ -116,7 +120,7 @@ fn project_batch(batch: CapturedBatch, bound_sources: bool) -> Result<Value, Str
             return Err(format!("duplicate fact {id}"));
         }
         for reference in evidence_references(payload)? {
-            let id = evidence_id(reference)?;
+            let id = evidence_id(reference, false)?;
             let mut item = reference.clone();
             item["id"] = json!(id);
             match evidence.entry(id) {

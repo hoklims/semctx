@@ -97,12 +97,13 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         return None;
     }
     if !args.duplicate_flags().is_empty()
-        || args
-            .flags()
-            .iter()
-            .any(|(name, _)| !matches!(*name, "root" | "json" | "workers" | "record"))
+        || args.flags().iter().any(|(name, _)| {
+            !(matches!(*name, "root" | "json" | "workers" | "record")
+                || cfg!(feature = "native-analysis-preview") && *name == "allow-partial")
+        })
         || args.flags().iter().any(|(name, value)| {
-            *name == "record" && !matches!(value, semctx_cli_args::FlagValue::Present)
+            matches!(*name, "record" | "allow-partial")
+                && !matches!(value, semctx_cli_args::FlagValue::Present)
         })
     {
         return None;
@@ -123,6 +124,22 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         .flag_string("root")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
+    #[cfg(feature = "native-analysis-preview")]
+    if args.flag_bool("allow-partial") {
+        if args.flag_bool("record") || !args.flag_bool("json") {
+            return Some(failure(
+                "INVALID_TASK_INPUT",
+                "partial indexing requires --json and cannot record verification",
+            ));
+        }
+        return Some(match build_index(&root, workers, true) {
+            Ok((payload, _, _, _)) => {
+                println!("{payload}");
+                0
+            }
+            Err(error) => failure("INVALID_TASK_INPUT", &error.to_string()),
+        });
+    }
     if args.flag_bool("record") {
         return Some(record::recover(&root, workers, args.flag_bool("json")));
     }
@@ -247,6 +264,14 @@ fn index_with_discovery(
     root: &Path,
     workers: Value,
 ) -> Result<(Value, bool, Value, Value), Failure> {
+    build_index(root, workers, false)
+}
+
+fn build_index(
+    root: &Path,
+    workers: Value,
+    partial: bool,
+) -> Result<(Value, bool, Value, Value), Failure> {
     let root = canonical_repository_path(root)?;
     let anchor = FirstIndexWorkspace::from_root(&root)?;
     let config = load_config(&root)?;
@@ -257,6 +282,19 @@ fn index_with_discovery(
         Ok(_) => Some(capture_store_generation(&database)?),
     };
     let qualified = config["version"] == 2 && config["selectionMode"] == "qualified-static-v1";
+    if partial
+        && (config["version"] != 2
+            || config["selectionMode"] != "globs-v1"
+            || generation.as_ref().is_some_and(|g| {
+                !g.metadata().contains_key("native_partial_index_v1")
+                    || g.metadata().contains_key("control_index_snapshot_v1")
+            }))
+    {
+        return Err(
+            "partial indexing requires ordinary version 2 and a new or explicitly partial store"
+                .into(),
+        );
+    }
     #[cfg(feature = "native-analysis-preview")]
     if qualified {
         return Err(coded(
@@ -283,8 +321,7 @@ fn index_with_discovery(
             .and_then(|generation| generation.metadata().get("control_attestation_index_v1"))
             .map(String::as_str),
     )?;
-    let request =
-        json!({"schemaVersion": 1, "operation": "capture", "config": config, "workers": workers});
+    let request = json!({"schemaVersion": 1, "operation": if partial {"capture-partial"}else{"capture"}, "config": config, "workers": workers});
     let captured =
         backend::capture(&request).map_err(|error| coded("INVALID_TASK_INPUT", error))?;
     let analysis =
@@ -342,7 +379,16 @@ fn index_with_discovery(
     )
     .map_err(|error| format!("invalid control publication: {error:?}"))?;
     let mut metadata = plane.metadata;
-    metadata.extend(control.metadata);
+    if partial {
+        // Never install a control snapshot for a navigation-only index.
+        // In particular, even an older client cannot use it to authorize work.
+        metadata.insert(
+            "native_partial_index_v1".into(),
+            captured.input_hash.clone(),
+        );
+    } else {
+        metadata.extend(control.metadata);
+    }
     if qualified {
         metadata.insert("qualified_analysis_build_v1".into(), "complete".into());
     }
@@ -397,12 +443,23 @@ fn index_with_discovery(
         }
         None => anchor.publish_first_if(&snapshot, |stage| validate(Some(stage)))?,
     }
-    let payload = payload(
+    let mut payload = payload(
         &analysis.rows,
         &analysis.references,
         &control.seal,
         &analysis.parallelism,
     )?;
+    if partial {
+        payload["freshnessSeal"] = Value::Null;
+        payload["partial"] = json!(true);
+        payload["canRunHighRiskControl"] = json!(false);
+        payload["coverage"] = health::partial_coverage(&analysis.discovery_ledger);
+        payload["limitations"]=json!(analysis.discovery_ledger.iter().filter(|row|
+            row["selectionDecision"]=="selected" && row["analysisOutcome"]!="analyzed")
+            .map(|r|json!({"subject":r["candidateIdentity"],"outcome":r["analysisOutcome"],"reasons":r["analysisReasons"]})).collect::<Vec<_>>());
+        payload["workspaceDiagnostics"] = analysis.workspace["diagnostics"].clone();
+        payload["analysisInputHash"] = json!(captured.input_hash);
+    }
     let discovery = captured.request["discovery"].clone();
     Ok((payload, semantics.stale_baseline, config, discovery))
 }

@@ -45,9 +45,10 @@ pub fn capture_manifest(request: &Request) -> Result<Value, String> {
 pub fn scope_manifest(request: &Request) -> Result<Value, String> {
     let mut subjects = BTreeMap::new();
     for path in &request.roots {
-        if [".d.ts", ".d.mts", ".d.cts"]
-            .iter()
-            .any(|suffix| path.ends_with(suffix))
+        if request.id != "native-partial-preview"
+            && [".d.ts", ".d.mts", ".d.cts"]
+                .iter()
+                .any(|suffix| path.ends_with(suffix))
         {
             continue;
         }
@@ -246,6 +247,12 @@ pub fn build(request: &Request, sdk: &Sdk, observed: &Value) -> Result<wire::Bat
     let symbols = observed["assembly"]["symbols"]
         .as_array()
         .ok_or("missing logical symbols")?;
+    let mut by_id = BTreeMap::new();
+    for symbol in symbols {
+        if let Some(id) = symbol["id"].as_str() {
+            by_id.entry(id).or_insert(symbol);
+        }
+    }
     let mut facts = vec![];
     for node in observed["assembly"]["nodes"]
         .as_array()
@@ -274,7 +281,7 @@ pub fn build(request: &Request, sdk: &Sdk, observed: &Value) -> Result<wire::Bat
         {
             continue;
         }
-        let range = if let Some(symbol) = symbols.iter().find(|symbol| symbol["id"] == id) {
+        let range = if let Some(symbol) = by_id.get(id.as_str()) {
             node_range(symbol)?
         } else {
             None

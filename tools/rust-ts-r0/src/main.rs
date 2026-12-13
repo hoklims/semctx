@@ -1269,6 +1269,43 @@ fn inspect_with_context(
     )
 }
 
+// An explicit partial index is an inventory for navigation. It keeps parser
+// failures and resolution limitations, and cannot produce a qualified batch.
+// Reuse the program that supplied the graph. The full component observation
+// mode separately computes its additional qualification-only reports.
+fn partial_subject(
+    file: core::Node,
+    relative: &str,
+    role: &str,
+    frontend: &NativeFrontend,
+) -> serde_json::Value {
+    let mut limitations = BTreeSet::new();
+    if let Some(resolution) = &frontend.resolution {
+        limitations.extend(resolution.borrow().errors.values().cloned());
+    }
+    if let Some(error) = &frontend.program.module_resolution_error {
+        limitations.insert(format!("NATIVE_MODULE_RESOLUTION_ERROR:{error}"));
+    }
+    let errors = ast::source_file_diagnostics(file)
+        .iter()
+        .map(|d| {
+            format!(
+                "SOURCE_PARSE_ERROR:{}:{}",
+                d.code(),
+                d.localize(&ts_goport::locale::DEFAULT).replace('\n', " ")
+            )
+        })
+        .collect::<BTreeSet<_>>();
+    let outcome = if !errors.is_empty() {
+        "failed"
+    } else if !limitations.is_empty() {
+        "unknown"
+    } else {
+        "analyzed"
+    };
+    serde_json::json!({"path":relative,"role":role,"selection":"selected","outcome":outcome,"reasons":errors,"unimplemented":limitations})
+}
+
 fn analyze_internal(
     request: Request,
     sdk: Sdk,
@@ -1325,11 +1362,13 @@ fn analyze_for_output(
     let roots = request.roots.clone();
     let retained = request.retained;
     let qualified = request.qualified;
+    let partial = batch_output && retained && !qualified && request.id == "native-partial-preview";
     let mut roles = BTreeMap::new();
     for path in &roots {
-        if [".d.ts", ".d.mts", ".d.cts"]
-            .iter()
-            .any(|extension| path.ends_with(extension))
+        if !partial
+            && [".d.ts", ".d.mts", ".d.cts"]
+                .iter()
+                .any(|extension| path.ends_with(extension))
         {
             continue;
         }
@@ -1384,6 +1423,9 @@ fn analyze_for_output(
             .iter()
             .any(|extension| path.ends_with(extension))
     });
+    if partial && javascript_enabled {
+        return Err("partial index requires TypeScript roots".into());
+    }
     let static_module_links = retained || javascript_enabled;
     let mut files = request
         .files
@@ -1567,6 +1609,8 @@ fn analyze_for_output(
     let mut result = vec![];
     let mut extraction = ordinary::Extraction::default();
     let mut dynamic_imports = BTreeSet::new();
+    let mut partial_subjects = Vec::new();
+
     let mut outlines = BTreeMap::new();
     let captured_files = fs.files.clone();
     let case_sensitive = fs.sensitive;
@@ -1575,6 +1619,11 @@ fn analyze_for_output(
             .iter()
             .any(|extension| path.ends_with(extension))
         {
+            if partial {
+                let relative = relative_source_path(&repository_root, path, case_sensitive)?;
+                partial_subjects.push(serde_json::json!({"path":relative,"role":roles[&relative],
+                    "selection":"selected","outcome":"unsupported","reasons":["SOURCE_DECLARATION_FILE_UNSUPPORTED"],"unimplemented":[]}));
+            }
             continue;
         }
         let relative = relative_source_path(&repository_root, path, request.case_sensitive)?;
@@ -1587,7 +1636,16 @@ fn analyze_for_output(
         if file.is_nil() {
             return Err(format!("source not loaded: {path}"));
         }
-        outlines.insert(relative.clone(),serde_json::json!({"outline":outline::outline(file,&ast::source_file_text(file),&relative),"moduleLinks":outline::module_links(file,&ast::source_file_text(file))}));
+        if partial {
+            partial_subjects.push(partial_subject(
+                file,
+                &relative,
+                &roles[&relative],
+                &frontend,
+            ));
+        } else {
+            outlines.insert(relative.clone(),serde_json::json!({"outline":outline::outline(file,&ast::source_file_text(file),&relative),"moduleLinks":outline::module_links(file,&ast::source_file_text(file))}));
+        }
         let dynamic_path = relative.clone();
         let root = repository_root.clone();
         let captured = captured_files.clone();
@@ -1609,8 +1667,10 @@ fn analyze_for_output(
         let mut raw = program::with_type_checker_for_file(file, move |checker| {
             let context = ordinary::ExtractionContext {
                 repository_root: &root,
-                static_module_links,
-                retained,
+                // Preserve the published ordinary TS-only import and
+                // coverage rules while still using the captured resolver.
+                static_module_links: static_module_links && !partial,
+                retained: retained && !partial,
                 javascript_enabled,
                 captured_files: Some(&captured),
                 case_sensitive,
@@ -1631,12 +1691,17 @@ fn analyze_for_output(
         extraction.imports.append(&mut raw.imports);
         extraction.calls.append(&mut raw.calls);
         let mut nodes = vec![];
-        calls(file, &mut nodes);
+        if !partial {
+            calls(file, &mut nodes);
+        }
         if roles.get(&dynamic_path).is_some_and(|role| role == "test") {
             dynamic_imports.extend(assembly_observations::test_dynamic_imports(
                 file,
                 &dynamic_path,
             ));
+        }
+        if partial {
+            continue;
         }
         let mut rows = program::with_type_checker_for_file(file, move |checker| {
             let mut rows = vec![];
@@ -1691,6 +1756,7 @@ fn analyze_for_output(
         result.append(&mut rows);
     }
     result.sort();
+
     let mut assembly = assembly::assemble(
         &extraction,
         &roles,
@@ -1698,7 +1764,7 @@ fn analyze_for_output(
         &repository_root,
         &dynamic_imports,
     )?;
-    let named_reasons = if retained {
+    let named_reasons = if retained && !partial {
         configuration::unconsumed_named(
             fs.clone(),
             &repository_root,
@@ -1720,15 +1786,16 @@ fn analyze_for_output(
     // Every ordinary retained subject inspects the same immutable project.
     // Keep this program separate from extraction, whose root set can differ.
     // Raw observations and qualified ownership checks keep fresh contexts.
-    let shared = (batch_output && retained && !qualified && !roles.is_empty()).then(|| {
-        native_frontend(
-            fs.clone(),
-            &repository_root,
-            &request.sdk_directory,
-            semantic_source_roots(&project_files),
-            true,
-        )
-    });
+    let shared =
+        (batch_output && retained && !qualified && !partial && !roles.is_empty()).then(|| {
+            native_frontend(
+                fs.clone(),
+                &repository_root,
+                &request.sdk_directory,
+                semantic_source_roots(&project_files),
+                true,
+            )
+        });
     let shared_scope = shared.as_ref().map(|frontend| {
         let scope = native_program::NativeProgram::enter(&frontend.program);
         program::bind_all();
@@ -1737,8 +1804,8 @@ fn analyze_for_output(
     let shared_inputs = shared
         .as_ref()
         .map(|_| std::sync::Arc::new(std::sync::OnceLock::new()));
-    let mut subjects = vec![];
-    for path in &roots {
+    let mut subjects = partial_subjects;
+    for path in roots.iter().filter(|_| !partial) {
         if [".d.ts", ".d.mts", ".d.cts"]
             .iter()
             .any(|extension| path.ends_with(extension))
@@ -1837,6 +1904,10 @@ fn analyze_for_output(
         subjects.push(subject);
     }
     drop(shared_scope);
+    let reports_by_path: BTreeMap<_, _> = subjects
+        .iter()
+        .filter_map(|s| Some((s["path"].as_str()?, s)))
+        .collect();
     for node in assembly["nodes"]
         .as_array_mut()
         .ok_or("missing assembled nodes")?
@@ -1844,9 +1915,9 @@ fn analyze_for_output(
         if node["kind"] != "module" && node["kind"] != "test" {
             continue;
         }
-        let Some(subject) = subjects
-            .iter()
-            .find(|subject| subject["path"] == node["filePath"])
+        let Some(subject) = node["filePath"]
+            .as_str()
+            .and_then(|path| reports_by_path.get(path))
         else {
             continue;
         };
@@ -1904,6 +1975,13 @@ fn analyze_for_output(
         .into_iter()
         .map(|(path, line, specifier)| format!("{path}:{line}:{specifier}"))
         .collect::<Vec<_>>();
+    if partial {
+        return Ok(
+            serde_json::json!({"request":request.id,"request_id":request_identity,
+            "producer_artifact_id":artifact_identity,"assembly":assembly,"subjects":subjects,
+            "complete":true,"global_admission_inferred":false,"capture_probes":*fs.log.borrow()}),
+        );
+    }
     let mut observed = serde_json::json!({"schema_version":1,"request":request.id,"request_id":request_identity,"input_manifest_id":input_identity,"scope_id":identity::digest(&serde_json::json!({"roles":all_roles,"selection":selection})),"producer_artifact_id":artifact_identity,"engine_revision":identity::ENGINE_REVISION,"engine_upstream_revision":identity::ENGINE_UPSTREAM_REVISION,"native_compiler_version":core::version(),"sdk_version":sdk.version,"calls":result,"raw_extraction":extraction,"assembly":assembly,"test_dynamic_import_keys":test_dynamic_import_keys,"outlines":outlines,"partitionObservation":partition_observation,"subjects":subjects,"complete":true,"global_admission_inferred":false,"capture_probes":fs.log.borrow().clone(),"ambient_cwd":std::env::current_dir().map_err(|e|e.to_string())?,"ambient_native_case_sensitive":native_case_sensitive,"status":"development_observation_not_qualification"});
     if declaration_roots {
         observed["observation_mode"] = serde_json::json!("declaration_roots");
@@ -2061,7 +2139,9 @@ fn main() {
         if let Some(observed) = additional_observation(&args)? {
             return Ok(observed);
         }
-        let index_mode = args.get(1).is_some_and(|value| value == "--ordinary-index");
+        let partial_mode = args.get(1).is_some_and(|value| value == "--partial-index");
+        let index_mode =
+            partial_mode || args.get(1).is_some_and(|value| value == "--ordinary-index");
         let batch_mode = index_mode || args.get(1).is_some_and(|value| value == "--batch");
         let declaration_roots = args
             .get(1)
@@ -2100,8 +2180,18 @@ fn main() {
         if retained_scope {
             return retained_scope::observe(&request, &sdk);
         }
+        if !partial_mode && request.id == "native-partial-preview" {
+            return Err("partial request requires explicit partial mode".into());
+        }
         if index_mode
-            && (!request.retained || request.qualified || request.id != "native-ordinary-preview")
+            && (!request.retained
+                || request.qualified
+                || request.id
+                    != if partial_mode {
+                        "native-partial-preview"
+                    } else {
+                        "native-ordinary-preview"
+                    })
         {
             return Err("ordinary index requires a retained preview request".into());
         }
@@ -2117,7 +2207,7 @@ fn main() {
         if batch_mode {
             let mut batch = serde_json::to_value(batch::build(&request, &sdk, &observed)?)
                 .map_err(|error| error.to_string())?;
-            if index_mode && batch["terminal"] == "complete" {
+            if index_mode && (partial_mode || batch["terminal"] == "complete") {
                 batch["index_markers"] = assembly::index_markers(&observed["assembly"])?;
             }
             Ok(batch)
@@ -2127,7 +2217,13 @@ fn main() {
     })();
     match result {
         Ok(value) => {
-            println!("{}", value);
+            let mut writer = std::io::BufWriter::new(std::io::stdout().lock());
+            if serde_json::to_writer(&mut writer, &value).is_err()
+                || std::io::Write::write_all(&mut writer, b"\n").is_err()
+                || std::io::Write::flush(&mut writer).is_err()
+            {
+                std::process::exit(1);
+            }
             if exit_code != 0 {
                 std::process::exit(exit_code);
             }

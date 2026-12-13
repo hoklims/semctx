@@ -85,6 +85,7 @@ pub(super) struct Evidence {
 
 #[cfg(feature = "native-analysis-preview")]
 struct NativeReplay {
+    config_version: u64,
     version: String,
 }
 
@@ -94,8 +95,10 @@ impl NativeReplay {
     // snapshot from this build's pinned compiler, including the read ledger.
     fn reproduce(plane: &Value, status: &Value, config: &Value) -> Option<Self> {
         use semctx_canonical::digest_canonical;
-        if config["version"] != 2
-            || config["selectionMode"] != "globs-v1"
+        let config_version = config["version"].as_u64()?;
+        if !matches!(config_version, 1 | 2)
+            || (config_version == 2 && config["selectionMode"] != "globs-v1")
+            || (config_version == 1 && config.get("selectionMode").is_some())
             || config.get("analysisProfile").is_some()
             || status["verdict"] != "FRESH"
             || status["canRunHighRiskControl"] != true
@@ -139,6 +142,7 @@ impl NativeReplay {
             return None;
         }
         Some(Self {
+            config_version,
             version: format!("7.1.0-dev/{}", engine.identity()),
         })
     }
@@ -170,13 +174,19 @@ impl Evidence {
     pub(super) fn admitted(&self, version: &Value, scope: &Value, kind: &str) -> bool {
         let dialect = &scope["dialectVersion"];
         #[cfg(feature = "native-analysis-preview")]
-        if version == 2
+        if matches!(version.as_u64(), Some(1 | 2))
             && matches!(
                 scope["language"].as_str(),
                 Some("javascript" | "typescript")
             )
         {
-            return self.native.is_some() && dialect == "7.1.0-dev" && TYPESCRIPT.contains(&kind);
+            return self
+                .native
+                .as_ref()
+                .is_some_and(|n| version == n.config_version)
+                && (version == 2 || scope["language"] == "typescript")
+                && dialect == "7.1.0-dev"
+                && TYPESCRIPT.contains(&kind);
         }
         if version != 1 && version != 2 {
             return false;
@@ -208,8 +218,31 @@ impl Evidence {
             return None;
         }
         #[cfg(feature = "native-analysis-preview")]
+        if self.reproduced()
+            && self
+                .native
+                .as_ref()
+                .is_some_and(|n| version == n.config_version)
+            && matches!(scope["language"].as_str(), Some("markdown" | "sql"))
+        {
+            if completeness != "producer-declared" {
+                return None;
+            }
+            let language = scope["language"].as_str()?;
+            let schema =
+                json!({"schemaVersion":1,"facts":["node","edge"],"evidence":"source-lines-v1"});
+            return Some(json!({
+                "language":language,"dialectVersion":null,
+                "producer":{"identity":format!("@semantic-context/{language}-index/experimental-native"),"version":env!("CARGO_PKG_VERSION")},
+                "producerConfigurationDigest":config_digest,
+                "factSchemaDigest":semctx_canonical::digest_canonical(&schema).ok()?,
+                "evidenceContract":"source-lines-v1","resolutionSemantics":"structural-source-v1",
+                "soundnessClaim":"best-effort-static","completenessClaim":"producer-declared"
+            }));
+        }
+        #[cfg(feature = "native-analysis-preview")]
         if let Some(native) = &self.native
-            && version == 2
+            && version == native.config_version
             && matches!(
                 scope["language"].as_str(),
                 Some("javascript" | "typescript")
@@ -314,6 +347,7 @@ mod tests {
         let evidence = Evidence {
             binding: true,
             native: Some(NativeReplay {
+                config_version: 2,
                 version: version.clone(),
             }),
         };

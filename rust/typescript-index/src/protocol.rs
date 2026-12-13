@@ -18,6 +18,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 mod binding;
+mod compose;
+pub(crate) mod workspace;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -45,13 +47,23 @@ fn validate_request(input: &Value) -> Result<bool> {
     if input.get("operation").is_none() {
         return Ok(false);
     }
-    if input["operation"] != "capture" || input.as_object().map(|m| m.len()) != Some(4) {
+    if !matches!(
+        input["operation"].as_str(),
+        Some("capture" | "capture-partial")
+    ) || input.as_object().map(|m| m.len()) != Some(4)
+    {
         return Err("unexpected capture request".into());
     }
     Ok(true)
 }
 
-fn discover(root: &Path, config: &Value, compiler: &Path, artifact: &str) -> Result<Value> {
+fn discover(
+    root: &Path,
+    config: &Value,
+    compiler: &Path,
+    artifact: &str,
+    partial: bool,
+) -> Result<Value> {
     let descriptor = json!({
         "repositoryRoot":root, "config":{
             "version":config["version"], "include":config["include"], "exclude":config["exclude"],
@@ -105,8 +117,17 @@ fn discover(root: &Path, config: &Value, compiler: &Path, artifact: &str) -> Res
         .map(|path| root.join(path))
         .collect::<BTreeSet<_>>();
     let candidates = discovery["candidates"]
-        .as_array()
+        .as_array_mut()
         .ok_or("missing native discovery candidates")?;
+    for candidate in candidates.iter_mut() {
+        if candidate["selectionDecision"] == "excluded"
+            && text(candidate, "relPath")?.ends_with(".rs")
+        {
+            candidate["language"] = json!("rust");
+        }
+    }
+    let mut dependencies = BTreeSet::new();
+    let candidates = discovery["candidates"].clone();
     for probe in discovery["resolution_probes"]
         .as_array()
         .ok_or("missing resolution probes")?
@@ -114,7 +135,17 @@ fn discover(root: &Path, config: &Value, compiler: &Path, artifact: &str) -> Res
         if probe["operation"] == "file_exists" && probe["found"] == true {
             let path = text(probe, "path")?;
             let path = Path::new(path.strip_prefix("//?/").unwrap_or(path));
-            if !selected.contains(path)
+            if partial && !selected.contains(path) {
+                let relative = path
+                    .strip_prefix(root)
+                    .map_err(|_| "dependency outside repository")?;
+                dependencies.insert(
+                    relative
+                        .to_str()
+                        .ok_or("invalid dependency path")?
+                        .replace('\\', "/"),
+                );
+            } else if !selected.contains(path)
                 && path != root.join("package.json")
                 && path != root.join("tsconfig.json")
             {
@@ -122,7 +153,11 @@ fn discover(root: &Path, config: &Value, compiler: &Path, artifact: &str) -> Res
             }
         }
     }
-    Ok(json!({"files":discovery["files"],"candidates":candidates}))
+    let mut inventory = json!({"files":discovery["files"],"candidates":candidates});
+    if partial {
+        inventory["dependencies"] = json!(dependencies);
+    }
+    Ok(inventory)
 }
 
 fn capture(
@@ -141,11 +176,17 @@ fn capture(
     // The request already carries discovery. Before extraction, re-read each
     // physical source and configuration and independently check the layout.
     // Re-run the compiler's full discovery before returning any result.
+    let partial =
+        input["operation"] == "capture-partial" || input["nativePreview"]["partial"] == true;
     let discovery = match previous {
         Some(discovery) => discovery.clone(),
-        None => discover(&root, config, compiler, artifact)?,
+        None => discover(&root, config, compiler, artifact, partial)?,
     };
-    let retained = retain_discovery(&root, config, &discovery, sensitive)?;
+    let retained = if partial {
+        crate::acquire::retain_partial(&root, config, &discovery, sensitive)?
+    } else {
+        retain_discovery(&root, config, &discovery, sensitive)?
+    };
     let mut files = Vec::new();
     for file in discovery["files"]
         .as_array()
@@ -159,7 +200,11 @@ fn capture(
     }
     // Binding the full compiler request covers manifest text and resolution
     // inputs in addition to the selected source contents.
-    let identity = json!({"compiler":artifact,"input":digest_canonical(&json!(retained))?,"package":retained.package});
+    let mut identity = json!({"compiler":artifact,"input":digest_canonical(&json!(retained))?,"package":retained.package});
+    if partial {
+        identity["partial"] = json!(true);
+        identity["layout"] = workspace::layout(&retained)?;
+    }
     let roots = retained.roots.iter().collect::<BTreeSet<_>>();
     let mut settings = Vec::new();
     for (path, content) in &retained.files {
@@ -187,6 +232,11 @@ pub fn preview_protocol(input: &Value, bundle: &Path) -> Result<Value> {
 
 pub(crate) fn process(input: &Value, bundle: &Path, pin: Option<&str>) -> Result<Value> {
     let capturing = validate_request(input)?;
+    if pin.is_none()
+        && (input["operation"] == "capture-partial" || input["nativePreview"]["partial"] == true)
+    {
+        return Err("partial index requires a pinned native compiler".into());
+    }
     let assets = preview_assets(bundle)?;
     let mode = bundle.join("case-mode");
     if !std::fs::symlink_metadata(&mode).is_ok_and(|m| m.is_file() && m.len() <= 24) {
@@ -220,7 +270,9 @@ pub(crate) fn process(input: &Value, bundle: &Path, pin: Option<&str>) -> Result
     let batch = run_compiler(
         &assets.compiler,
         retained.root(),
-        if pin.is_some() {
+        if retained.partial() {
+            "--partial-index"
+        } else if pin.is_some() {
             "--ordinary-index"
         } else {
             "--batch"
@@ -232,20 +284,31 @@ pub(crate) fn process(input: &Value, bundle: &Path, pin: Option<&str>) -> Result
         serde_json::from_slice(&std::fs::read(&assets.sdk).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
     binding::validate(&batch, &retained, &artifact, &sdk)?;
-    let mut rows = project_batch(
-        crate::CapturedBatch::deserialize(&batch).map_err(|e| e.to_string())?,
-        true,
-    )?;
-    let (sidecar, _) = build_bound_sidecar(
+    let decoded = crate::CapturedBatch::deserialize(&batch).map_err(|e| e.to_string())?;
+    let mut rows = if retained.partial() {
+        // Binding has accounted for each diagnostic. Never promote this
+        // batch to a successful ordinary compiler terminal.
+        crate::project_rows(decoded, true)?
+    } else {
+        project_batch(decoded, true)?
+    };
+    let (mut sidecar, _) = build_bound_sidecar(
         &retained,
         &batch,
         &assets.dialect,
         &artifact,
         Some(&input["discovery"]),
     )?;
+    if retained.partial() {
+        sidecar["partial"] = json!(true);
+    }
     let repository = text(&sidecar["scope"], "repositoryIdentity")?;
-    merge_documents(&mut rows, &input["discovery"], retained.root(), repository)?;
-    let workspace = workspace_projection(repository, retained.package.as_deref(), &rows)?;
+    let unresolved = compose::structural(&mut rows, &sidecar)?;
+    let workspace = if retained.partial() {
+        workspace::project(repository, &input["nativePreview"]["layout"], &rows)?
+    } else {
+        workspace_projection(repository, retained.package.as_deref(), &rows)?
+    };
     if compiler_digest(&assets.compiler)? != artifact
         || capture(input, &assets.compiler, &artifact, sensitive, None)?.1 != observed
         || compiler_digest(&assets.compiler)? != artifact
@@ -253,73 +316,8 @@ pub(crate) fn process(input: &Value, bundle: &Path, pin: Option<&str>) -> Result
         return Err("CAPTURE_CHANGED_DURING_ANALYSIS".into());
     }
     Ok(
-        json!({"schemaVersion":1,"analysis":{"graph":rows["graph"],"evidence":rows["evidence"],"unresolvedReferences":[]},
+        json!({"schemaVersion":1,"analysis":{"graph":rows["graph"],"evidence":rows["evidence"],"unresolvedReferences":unresolved},
         "discoveryLedger":sidecar["discoveryLedger"], "sidecar":sidecar,"workspaceProjection":workspace,
         "parallelism":{"requested":input["workers"],"used":1,"mode":"single"}}),
     )
-}
-
-// Keep compiler observations unmodified. Only merge ordinary document
-// rows once the separate Markdown projection agrees with this repository
-// and accounts for every selected document and its membership edge.
-fn merge_documents(
-    rows: &mut Value,
-    discovery: &Value,
-    root: &Path,
-    repository: &str,
-) -> Result<()> {
-    let documents = discovery["files"]
-        .as_array()
-        .ok_or("missing discovered files")?
-        .iter()
-        .filter(|file| file["role"] == "document")
-        .map(|file| Ok((text(file, "relPath")?, text(file, "content")?)))
-        .collect::<Result<Vec<_>>>()?;
-    if documents.is_empty() {
-        return Ok(());
-    }
-    let projected = semctx_markdown_index::project_documents(
-        root.to_str().ok_or("invalid document root")?,
-        &documents,
-    )
-    .map_err(|e| e.to_string())?;
-    if projected["unresolvedReferences"] != json!([])
-        || projected["graph"]["edges"].as_array().map(Vec::len) != Some(documents.len())
-        || projected["graph"]["nodes"].as_array().map(Vec::len) != Some(documents.len() + 1)
-        || projected["evidence"].as_array().map(Vec::len) != Some(documents.len())
-    {
-        return Err("unsupported document relations or duplicate identity".into());
-    }
-    for path in ["/graph/nodes", "/graph/edges", "/evidence"] {
-        let target = rows
-            .pointer_mut(path)
-            .and_then(Value::as_array_mut)
-            .ok_or("missing native rows")?;
-        for item in projected
-            .pointer(path)
-            .and_then(Value::as_array)
-            .ok_or("missing document rows")?
-        {
-            if item["kind"] == "repository" {
-                if item["id"] != repository || !target.contains(item) {
-                    return Err("document repository mismatch".into());
-                }
-                continue;
-            }
-            text(item, "id")?;
-            target.push(item.clone());
-        }
-        target.sort_by(|a, b| {
-            a["id"]
-                .as_str()
-                .unwrap_or_default()
-                .encode_utf16()
-                .cmp(b["id"].as_str().unwrap_or_default().encode_utf16())
-        });
-        if target.windows(2).any(|p| p[0]["id"] == p[1]["id"]) {
-            return Err("duplicate document graph identity".into());
-        }
-    }
-    rows["claims"] = Value::Array(crate::build_claims(&rows["graph"])?);
-    Ok(())
 }

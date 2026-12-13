@@ -9,6 +9,8 @@ use std::process::Command;
 
 mod retained;
 pub(crate) use retained::retain_discovery;
+mod partial;
+pub(crate) use partial::retain_partial;
 
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_CAPTURE_BYTES: usize = 8 * MAX_FILE_BYTES as usize;
@@ -46,6 +48,10 @@ pub struct CapturedSources {
 }
 
 impl CapturedSources {
+    pub(crate) fn partial(&self) -> bool {
+        self.id == "native-partial-preview"
+    }
+
     pub fn root(&self) -> &Path {
         Path::new(&self.cwd)
     }
@@ -120,6 +126,10 @@ fn exact_git_root(root: &Path) -> Result<(), String> {
 }
 
 fn regular_file(root: &Path, path: &Path) -> Result<String, String> {
+    limited_file(root, path, MAX_FILE_BYTES)
+}
+
+fn limited_file(root: &Path, path: &Path, limit: u64) -> Result<String, String> {
     let error = |error: io::Error| format!("{}: {error}", path.display());
     let metadata = symlink_metadata(path).map_err(error)?;
     if !metadata.is_file() || !normal_root(path.canonicalize().map_err(error)?)?.starts_with(root) {
@@ -134,10 +144,10 @@ fn regular_file(root: &Path, path: &Path) -> Result<String, String> {
         return Err(format!("source changed while opening: {}", path.display()));
     }
     let mut bytes = Vec::new();
-    file.take(MAX_FILE_BYTES + 1)
+    file.take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(error)?;
-    if bytes.len() as u64 > MAX_FILE_BYTES {
+    if bytes.len() as u64 > limit {
         return Err(format!("file exceeds capture limit: {}", path.display()));
     }
     String::from_utf8(bytes).map_err(|_| format!("file is not UTF-8: {}", path.display()))
