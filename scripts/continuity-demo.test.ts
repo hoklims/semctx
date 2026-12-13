@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -284,6 +284,18 @@ process.exit(code === null ? 1 : code);
 }
 
 describe("continuity demo runner (real packaged CLI child processes)", () => {
+  // Every scenario uses the same real package. Measure its cold build
+  // separately so the first scenario has the same inputs as its peers.
+  const setupLimitMs = 120_000;
+  beforeAll(async () => {
+    const started = performance.now();
+    const cliPath = await packagedCli();
+    const elapsed = performance.now() - started;
+    if (elapsed > setupLimitMs || !existsSync(cliPath) || controlHelpersHref === undefined) {
+      throw new Error(`Packaged CLI setup incomplete after ${Math.round(elapsed)} ms`);
+    }
+  }, setupLimitMs);
+
   it(
     "completes the full task -> plan -> reconcile -> capture -> stale -> refused-resume -> restore journey "
       + "against the real packaged CLI",

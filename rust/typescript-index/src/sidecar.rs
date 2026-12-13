@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+#[cfg(feature = "partial-index")]
 mod partial;
 
 type Result<T> = std::result::Result<T, String>;
@@ -379,7 +380,10 @@ pub(crate) fn build_bound_sidecar(
     }
     if let Some(discovery) = discovered {
         if capture.partial() {
+            #[cfg(feature = "partial-index")]
             partial::append(&mut parts, &mut input, &repository, &coordinates, discovery)?;
+            #[cfg(not(feature = "partial-index"))]
+            return Err("partial indexing is unavailable in this build".into());
         }
         for file in array(discovery, "files")?
             .iter()

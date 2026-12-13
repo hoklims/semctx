@@ -196,24 +196,32 @@ fn require_ordinary_attributes(root: &Path) -> io::Result<()> {
             request.extend_from_slice(path.as_bytes());
             request.push(0);
         }
-        let observed = semctx_git_observation::git_object_output_with_stdin(
-            root,
-            &[
-                "-c",
-                "core.fsmonitor=false",
-                "-c",
-                "core.autocrlf=false",
-                "-c",
-                "core.safecrlf=false",
-                "check-attr",
-                "--all",
-                "-z",
-                "--stdin",
-            ],
-            request,
-            std::time::Duration::from_secs(5),
-            MAX_CAPTURE_BYTES,
-        )?;
+        // A small inventory fits in the original single invocation. Avoid
+        // creating an additional writer thread and pipe for that case.
+        let observed = if paths.len() <= 32 && request.len() <= 4096 {
+            let mut args = vec!["check-attr", "--all", "-z", "--"];
+            args.extend_from_slice(paths);
+            git(root, &args)?
+        } else {
+            semctx_git_observation::git_object_output_with_stdin(
+                root,
+                &[
+                    "-c",
+                    "core.fsmonitor=false",
+                    "-c",
+                    "core.autocrlf=false",
+                    "-c",
+                    "core.safecrlf=false",
+                    "check-attr",
+                    "--all",
+                    "-z",
+                    "--stdin",
+                ],
+                request,
+                std::time::Duration::from_secs(5),
+                MAX_CAPTURE_BYTES,
+            )?
+        };
         if !observed.status.success() || !observed.stderr.is_empty() {
             return Err(refuse("cannot inspect tracked Git attributes"));
         }

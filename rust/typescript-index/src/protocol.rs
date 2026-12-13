@@ -232,7 +232,7 @@ pub fn preview_protocol(input: &Value, bundle: &Path) -> Result<Value> {
 
 pub(crate) fn process(input: &Value, bundle: &Path, pin: Option<&str>) -> Result<Value> {
     let capturing = validate_request(input)?;
-    if pin.is_none()
+    if (pin.is_none() || !cfg!(feature = "partial-index"))
         && (input["operation"] == "capture-partial" || input["nativePreview"]["partial"] == true)
     {
         return Err("partial index requires a pinned native compiler".into());
