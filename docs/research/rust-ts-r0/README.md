@@ -57,7 +57,7 @@ cases and the affected Rust suites, followed by the selected PR checks.
 This private build does not change installed products, qualification inputs,
 reserved campaigns or the admission status of either compiler.
 
-The [private comparison](../../../rust/typescript-index/examples/README.md)
+The original [private comparison](../../../rust/typescript-index/examples/README.md)
 uses the same Rust CLI executable for both arms. Only the analysis components
 in the temporary candidate directory differ. The native producer keeps its
 own identity, so a matching graph cannot grant a capability or waive a refusal.
@@ -76,6 +76,18 @@ Sharing the retained program made the volume case complete. The last local
 development sample measured 6.38 s median for native indexing versus 4.51 s
 for 0.5.3. All eight runs produced the same graph and report. This comparison
 does not establish an indexing speedup or a qualification result.
+
+The next public comparison links the Rust adapter into an opt-in CLI,
+pins the compiler and checks ordinary v2 reproduction under the private
+[ADR 0034 amendment](../../adr/0034-javascript-static-esm.md). Measure
+the nine original cases and four alternating volume pairs locally on
+Windows and on the four release targets. Allow one read-only job per
+target, each with a 60-minute ceiling. Check the two public example
+repositories separately with their default and TS-only configurations.
+Preserve the historical syntax mismatch, previous index contents and all
+scope refusals. Only the private comparison accepts an explicit parse
+refusal as the intended outcome. Qualification and economic criteria
+remain unchanged.
 
 ## Preregistration
 

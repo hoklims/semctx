@@ -72,8 +72,7 @@ fn freshness_reasons(status: &Value, codes: &mut Vec<Value>) {
     }
 }
 
-fn binding(snapshot: &IndexHealthSnapshot, plane: &Value) -> Result<bool, Failure> {
-    let rows = decode_repository_facts(snapshot.clone())?;
+fn binding(snapshot: &IndexHealthSnapshot, plane: &Value, rows: &Value) -> Result<bool, Failure> {
     let control: Value = serde_json::from_str(
         snapshot
             .control_index_snapshot
@@ -104,7 +103,7 @@ fn binding(snapshot: &IndexHealthSnapshot, plane: &Value) -> Result<bool, Failur
         plane["sidecarDigest"] == digest_canonical(&plane["sidecar"])?
             && plane["workspaceDigest"] == digest_canonical(&plane["workspace"])?
             && plane["repositoryGraphHash"]
-                == semctx_index_publication::repository_facts_hash(&rows)?
+                == semctx_index_publication::repository_facts_hash(rows)?
             && shape::control(&control)
             && control["schemaVersion"] == 2
             && control["planeAIndexSnapshotHash"] == digest_canonical(plane)?
@@ -128,9 +127,9 @@ fn report(
         Ok(plane) if shape::plane(&plane) => plane,
         _ => return Ok(unavailable(status, None, "invalid")),
     };
-    if decode_repository_facts(snapshot.clone()).is_err() {
+    let Ok(rows) = decode_repository_facts(snapshot.clone()) else {
         return Ok(unavailable(status, Some(&plane), "invalid"));
-    }
+    };
     if snapshot
         .control_index_snapshot
         .as_deref()
@@ -140,7 +139,13 @@ fn report(
     {
         return Ok(unavailable(status, Some(&plane), "invalid"));
     }
-    let valid = binding(snapshot, &plane).unwrap_or(false);
+    let valid = binding(snapshot, &plane, &rows).unwrap_or(false);
+    let evidence = policy::Evidence::for_snapshot(valid, &plane, status, config);
+    // A changed or empty ledger cannot grant its own exclusions.
+    #[cfg(feature = "native-analysis-preview")]
+    if config["version"] == 2 && !evidence.reproduced() {
+        return Ok(unavailable(status, Some(&plane), "invalid"));
+    }
     let profiles = array(&plane["sidecar"], "capabilityProfiles")?;
     let mut candidates = Vec::new();
     let mut entries: Vec<_> = array(&plane["sidecar"], "discoveryLedger")?
@@ -175,7 +180,7 @@ fn report(
             "negativeEvidenceEligible":!matching.is_empty() && matching.iter().all(|profile| profile["negativeEvidenceEligible"] == true),
         }));
     }
-    let evaluations = evaluation::evaluate_all(&plane, status, config, valid)?;
+    let evaluations = evaluation::evaluate_all(&plane, status, config, &evidence)?;
     let mut codes = Vec::new();
     if !valid {
         codes.push(json!("BINDING_INVALID"));
@@ -260,12 +265,13 @@ fn report(
 }
 
 pub(crate) fn observe(root: &Path) -> Result<Value, Failure> {
-    observe_with_status_mode(root, false)
+    observe_with_status_mode(root, false, None)
 }
 
 pub(super) fn observe_with_status_mode(
     root: &Path,
     ignore_stale_baseline: bool,
+    prior: Option<(&Value, &str)>,
 ) -> Result<Value, Failure> {
     let root = semctx_index_publication::canonical_repository_path(root)?;
     let config = match load_config(&root) {
@@ -285,8 +291,23 @@ pub(super) fn observe_with_status_mode(
     };
     let snapshot =
         read_checkpointed_index_health_snapshot(&root).map_err(|error| format!("{error:?}"))?;
-    let status = status::observe_with_stale_gate(&root, ignore_stale_baseline)?;
-    let health = report(&snapshot, &status, &config)?;
+    let observed;
+    let (before, semantic) = match prior {
+        Some(pair) => pair,
+        None => {
+            observed = status::observe_detailed(&root, ignore_stale_baseline)?;
+            (
+                &observed.report,
+                observed.semantic_input_hash.as_deref().unwrap_or_default(),
+            )
+        }
+    };
+    let health = report(&snapshot, before, &config)?;
+    if cfg!(feature = "native-analysis-preview") && config["version"] == 2 {
+        // A commit, edit or semantic change during a compiler replay must
+        // invalidate the observation, even if the database did not change.
+        status::require_unchanged(&root, ignore_stale_baseline, before, semantic)?;
+    }
     if read_checkpointed_index_health_snapshot(&root).map_err(|error| {
         coded(
             "GIT_ERROR",

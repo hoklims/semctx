@@ -42,7 +42,8 @@ pub(crate) fn retain_discovery(
         } else if candidate["selectionDecision"] != "selected"
             || candidate["reason"] != "SELECTED"
             || candidate.get("analysisOutcome").is_some()
-            || !matches!(language, "typescript" | "javascript")
+            || !(matches!(language, "typescript" | "javascript")
+                || (config["version"] == 1 && language == "markdown" && path.ends_with(".md")))
             || [".d.ts", ".d.mts", ".d.cts"]
                 .iter()
                 .any(|suffix| path.ends_with(suffix))
@@ -73,16 +74,25 @@ pub(crate) fn retain_discovery(
         if file["content"] != source {
             return Err(format!("source changed during native discovery: {path}"));
         }
+        tree.bytes += source.len();
+        if tree.bytes > MAX_CAPTURE_BYTES {
+            return Err("repository exceeds capture byte limit".into());
+        }
+        // Documents are independently projected by the Markdown reader.
+        // Their bytes stay in discovery and the input manifest. They must
+        // never be passed to the TypeScript compiler as roots.
+        if lang == "markdown" {
+            if file["role"] != "document" {
+                return Err(format!("invalid native document role: {path}"));
+            }
+            continue;
+        }
         match file["role"].as_str() {
             Some("test") => {
                 tree.roles.insert(path.to_owned(), "test");
             }
             Some("source") => {}
             _ => return Err(format!("unsupported native source role: {path}")),
-        }
-        tree.bytes += source.len();
-        if tree.bytes > MAX_CAPTURE_BYTES {
-            return Err("repository exceeds capture byte limit".into());
         }
         tree.files
             .insert(path_text(&root.join(path))?.replace('\\', "/"), source);
@@ -229,7 +239,7 @@ fn safe_mapping(key: &str, targets: &Value) -> bool {
 
 fn retain_config(root: &Path, path: &str, tree: &mut CapturedTree) -> Result<(), String> {
     if path == "package.json" {
-        capture_compiler_input(root, path, tree)?;
+        capture_compiler_input(root, path, tree, true)?;
         let key = path_text(&root.join(path))?.to_owned();
         let text = tree
             .compiler_inputs
@@ -322,6 +332,25 @@ mod protocol_tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn a_declared_test_dependency_never_admits_an_uncaptured_package() {
+        let root = tempfile::tempdir().unwrap();
+        let dependencies = json!({"vitest":"4.1.10"});
+        assert!(uninstalled_dev_dependencies(root.path(), &dependencies));
+        for bad in [
+            json!({"local":"file:./local"}),
+            json!({"local":"workspace:*"}),
+            json!({"test":"1.0.*"}),
+            json!({"../test":"1.0.0"}),
+            json!({"test":true}),
+            json!([]),
+        ] {
+            assert!(!uninstalled_dev_dependencies(root.path(), &bad));
+        }
+        fs::create_dir(root.path().join("node_modules")).unwrap();
+        assert!(!uninstalled_dev_dependencies(root.path(), &dependencies));
     }
 
     #[test]

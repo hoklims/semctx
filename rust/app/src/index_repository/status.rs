@@ -9,7 +9,7 @@ use semctx_index_snapshot::{
 };
 use serde_json::{Value, json};
 
-use super::{EXTRACTOR_TIMEOUT, Failure, extractor, load_config};
+use super::{Failure, backend, load_config};
 use crate::semantic_slice::indexing::{IndexingSemantics, SemanticReadError};
 
 pub(crate) fn run(args: &[OsString]) -> Option<i32> {
@@ -90,6 +90,24 @@ pub(super) fn observe_detailed(
     ignore_stale_baseline: bool,
 ) -> Result<ObservedStatus, Failure> {
     observe_inputs(root, ignore_stale_baseline, |_| {})
+}
+
+pub(super) fn require_unchanged(
+    root: &Path,
+    ignore_stale_baseline: bool,
+    before: &Value,
+    semantic: &str,
+) -> Result<(), Failure> {
+    let after = observe_detailed(root, ignore_stale_baseline)?;
+    if after.report != *before
+        || after.semantic_input_hash.as_deref().unwrap_or_default() != semantic
+    {
+        return Err(super::coded(
+            "GIT_ERROR",
+            "repository changed during native verification",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) struct GraphInputs {
@@ -211,12 +229,8 @@ fn observe_inputs(
     };
     let request =
         json!({"schemaVersion": 1, "operation": "capture", "config": config, "workers": "auto"});
-    let captured = semctx_typescript_index::capture_native_analysis_inputs(
-        &mut extractor()?,
-        &request,
-        EXTRACTOR_TIMEOUT,
-    )
-    .map_err(|error| super::coded("INVALID_TASK_INPUT", error))?;
+    let captured =
+        backend::capture(&request).map_err(|error| super::coded("INVALID_TASK_INPUT", error))?;
     let current = ObservedInputs {
         repository_root: root
             .to_str()
@@ -236,12 +250,8 @@ fn observe_inputs(
         .map_err(|error| format!("invalid control seal: {error:?}"))?;
     let mut request_after = request;
     request_after["config"] = load_config(&root)?;
-    let after = semctx_typescript_index::capture_native_analysis_inputs(
-        &mut extractor()?,
-        &request_after,
-        EXTRACTOR_TIMEOUT,
-    )
-    .map_err(|error| super::coded("GIT_ERROR", error))?;
+    let after =
+        backend::capture(&request_after).map_err(|error| super::coded("GIT_ERROR", error))?;
     semantics
         .require_current(&root)
         .map_err(|error| super::coded("GIT_ERROR", error))?;

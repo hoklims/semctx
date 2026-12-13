@@ -1,8 +1,7 @@
-use super::super::{EXTRACTOR_TIMEOUT, Failure, coded, extractor};
+use super::super::{Failure, backend, coded};
 use semctx_git_observation::{git_object_output, git_object_output_with_stdin};
 use semctx_index_publication::canonical_repository_path;
 use semctx_observed_diff::{DiffStatus, ParsedDiffChanges, UnscopedReason};
-use semctx_typescript_index::{capture_native_analysis_inputs, extract_native_analysis};
 use semctx_verify_diff::compute_range_base;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashSet};
@@ -67,12 +66,10 @@ pub(super) fn apply_lost_guards(
         "config": base_config,
         "workers": 1,
     });
-    let captured = capture_native_analysis_inputs(&mut extractor()?, &request, EXTRACTOR_TIMEOUT)
-        .map_err(|error| coded("ANALYSIS_FAILED", error))?;
+    let captured = backend::capture(&request).map_err(|error| coded("ANALYSIS_FAILED", error))?;
     check_excluded_assets(&names_only, &captured.request, &captured.manifest)?;
     let extracted =
-        extract_native_analysis(&mut extractor()?, &captured.request, EXTRACTOR_TIMEOUT)
-            .map_err(|error| coded("ANALYSIS_FAILED", error))?;
+        backend::extract(&captured.request).map_err(|error| coded("ANALYSIS_FAILED", error))?;
     let base_diff = compute_range_base(changes, &extracted.rows, head_rows, report, config)
         .map_err(|error| coded("INVALID_TASK_INPUT", error))?;
     merge_lost_findings(report, &base_diff, &extracted.rows, head_rows);

@@ -62,9 +62,14 @@ pub fn scope_manifest(request: &Request) -> Result<Value, String> {
 }
 
 pub fn snapshot_manifest(request: &Request, sdk: &Sdk) -> Result<Value, String> {
-    Ok(
-        json!({"domain":"T00-captured-snapshot-v2","input_manifest_id":identity::digest(&input_manifest(request,sdk)?),"capture_id":identity::digest(&capture_manifest(request)?)}),
-    )
+    Ok(snapshot_from_ids(
+        &identity::digest(&input_manifest(request, sdk)?),
+        &identity::digest(&capture_manifest(request)?),
+    ))
+}
+
+fn snapshot_from_ids(input: &str, capture: &str) -> Value {
+    json!({"domain":"T00-captured-snapshot-v2","input_manifest_id":input,"capture_id":capture})
 }
 
 pub fn graph_from_facts(facts: &[wire::Fact]) -> Value {
@@ -374,16 +379,19 @@ pub fn build(request: &Request, sdk: &Sdk, observed: &Value) -> Result<wire::Bat
     } else {
         wire::Terminal::Complete
     };
+    let input_manifest_id = identity::digest(&input_manifest(request, sdk)?);
+    let capture_id = identity::digest(&capture_manifest(request)?);
+    let snapshot_id = identity::digest(&snapshot_from_ids(&input_manifest_id, &capture_id));
     Ok(wire::Batch {
         schema_version: 1,
         case_id: request.id.clone(),
         request_id: request.id.clone(),
-        snapshot_id: identity::digest(&snapshot_manifest(request, sdk)?),
+        snapshot_id,
         scope_id: identity::digest(&scope_manifest(request)?),
         profile: profile(request).into(),
         producer_artifact_id: text(observed, "producer_artifact_id")?.into(),
-        input_manifest_id: identity::digest(&input_manifest(request, sdk)?),
-        capture_id: identity::digest(&capture_manifest(request)?),
+        input_manifest_id,
+        capture_id,
         facts_id,
         graph_id,
         complete: observed["complete"] == true,

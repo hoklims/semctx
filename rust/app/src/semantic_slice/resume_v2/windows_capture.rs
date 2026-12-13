@@ -319,7 +319,7 @@ fn seed_capture_fixture(
     }
     fs::write(
         workspace.join("semantic/goals.sem"),
-        "goal goal.fixture\n  statement: Keep account identity explicit\n  status: declared\n  applies_at_level: 2\n",
+        "goal goal.fixture\n  statement: Keep account identity explicit\n  status: declared\n  appliesAtLevel: 2\n",
     )?;
     fs::write(
         workspace.join("semantic/changes/change.fixture.sem"),
@@ -365,13 +365,15 @@ fn seed_capture_fixture(
 
     let root = semctx_index_publication::canonical_repository_path(&root)?;
     let capture = semctx_sql_index::capture(&root)?;
-    let prepared = semctx_sql_index::prepare_index(
+    let (_, model) = crate::semantic_slice::indexing::IndexingSemantics::read_with_model(&root)?;
+    let prepared = semctx_sql_index::reconstruct_authored_clean_index(
         &root,
         &capture,
         "2026-03-04T05:06:07.000Z",
         crate::index_read::tool_version()
             .ok_or("missing tool version")?
             .as_str(),
+        &model,
     )?;
     let snapshot = semctx_index_write::IndexSnapshot {
         graph: serde_json::from_value(prepared.rows["graph"].clone())?,
@@ -433,7 +435,7 @@ fn seed_capture_fixture(
         }]
     });
     let planning_bundle =
-        crate::semantic_slice::reconciliation::plan_change::report(&root, &command)
+        crate::semantic_slice::verify::reconciliation::plan_change::report(&root, &command)
             .ok_or("planning bundle failed")?;
     assert!(
         planning_bundle["bundleHash"].is_string(),

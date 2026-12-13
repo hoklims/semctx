@@ -1,7 +1,7 @@
 use crate::{CapturedSources, capture_typescript_sources, project_ordinary_value};
 use serde_json::Value;
 use std::fs::File;
-use std::io::{Read, Seek};
+use std::io::{BufWriter, Read, Seek, Write};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -78,7 +78,10 @@ pub(crate) fn run_compiler(
     let temporary = tempfile::tempdir().map_err(|error| error.to_string())?;
     let request = temporary.path().join("sources.json");
     let file = File::create(&request).map_err(|error| error.to_string())?;
-    serde_json::to_writer(file, descriptor).map_err(|error| error.to_string())?;
+    let mut writer = BufWriter::new(file);
+    serde_json::to_writer(&mut writer, descriptor).map_err(|error| error.to_string())?;
+    writer.flush().map_err(|error| error.to_string())?;
+    drop(writer);
     let mut output = tempfile::tempfile().map_err(|error| error.to_string())?;
     let mut diagnostic = tempfile::tempfile().map_err(|error| error.to_string())?;
     let mut process = Command::new(compiler)
@@ -120,5 +123,13 @@ pub(crate) fn run_compiler(
         return Err("native compiler exceeded the output limit".into());
     }
     output.rewind().map_err(|error| error.to_string())?;
-    serde_json::from_reader(output.take(OUTPUT_LIMIT)).map_err(|error| error.to_string())
+    let mut bytes = Vec::new();
+    output
+        .take(OUTPUT_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > OUTPUT_LIMIT {
+        return Err("native compiler exceeded the output limit".into());
+    }
+    serde_json::from_slice(&bytes).map_err(|error| error.to_string())
 }

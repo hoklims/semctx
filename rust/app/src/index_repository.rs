@@ -1,8 +1,6 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::Duration;
 
 use semctx_cli_args::parse_args;
 use semctx_config_projection::{ConfigProjection, project_config};
@@ -14,12 +12,32 @@ use semctx_index_publication::{
 use semctx_index_write::{
     FirstIndexWorkspace, IndexSnapshot, SCHEMA_VERSION, capture_store_generation,
 };
-use semctx_typescript_index::{capture_native_analysis_inputs, extract_native_analysis};
 use serde_json::{Value, json};
 
 use crate::semantic_slice::indexing::IndexingSemantics;
 
 mod attestations;
+mod backend;
+pub(crate) use backend::has_extractor;
+
+#[cfg(feature = "native-analysis-preview")]
+pub(crate) fn inspect_private_analysis() -> Result<(), Failure> {
+    use std::io::{BufWriter, Read, Write};
+    const LIMIT: u64 = 32 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .lock()
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err("preview input exceeds limit".into());
+    }
+    let response = backend::pinned()?.serve(&serde_json::from_slice(&bytes)?)?;
+    let mut target = BufWriter::new(std::io::stdout().lock());
+    serde_json::to_writer(&mut target, &response)?;
+    target.flush()?;
+    Ok(())
+}
 pub(crate) mod health;
 mod record;
 pub(crate) mod status;
@@ -65,7 +83,6 @@ fn coded(code: &'static str, error: impl std::fmt::Display) -> Failure {
         message: error.to_string(),
     })
 }
-const EXTRACTOR_TIMEOUT: Duration = Duration::from_secs(300);
 const ISO_MILLISECONDS: &[time::format_description::BorrowedFormatItem<'static>] = time::macros::format_description!(
     "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
 );
@@ -160,30 +177,6 @@ fn load_config(root: &Path) -> Result<Value, Failure> {
     Ok(config)
 }
 
-pub(crate) fn has_extractor() -> bool {
-    extractor().is_ok_and(|command| Path::new(command.get_program()).is_file())
-}
-
-fn extractor() -> Result<Command, Failure> {
-    let executable = std::env::current_exe()?;
-    let executable = std::fs::canonicalize(&executable).unwrap_or(executable);
-    let directory = executable
-        .parent()
-        .ok_or("cannot locate the TypeScript indexer")?;
-    let mut command = Command::new(directory.join(format!(
-        "semctx-typescript-indexer{}",
-        std::env::consts::EXE_SUFFIX
-    )));
-    command.current_dir(directory);
-    for (name, _) in std::env::vars_os() {
-        let upper = name.to_string_lossy().to_ascii_uppercase();
-        if upper == "NODE_OPTIONS" || upper == "BUN_CONFIG_FILE" || upper.starts_with("BUN_") {
-            command.env_remove(name);
-        }
-    }
-    Ok(command)
-}
-
 fn fallback_language(rel_path: &str) -> &'static str {
     match rel_path.rsplit_once('.').map(|(_, ext)| ext) {
         Some("ts" | "tsx" | "mts" | "cts") => "typescript",
@@ -264,6 +257,13 @@ fn index_with_discovery(
         Ok(_) => Some(capture_store_generation(&database)?),
     };
     let qualified = config["version"] == 2 && config["selectionMode"] == "qualified-static-v1";
+    #[cfg(feature = "native-analysis-preview")]
+    if qualified {
+        return Err(coded(
+            "INVALID_TASK_INPUT",
+            "qualified analysis is unavailable in the native preview",
+        ));
+    }
     let generation = if qualified {
         if generation.is_none() {
             anchor.publish_pristine_if(|| Ok(()))?;
@@ -285,10 +285,10 @@ fn index_with_discovery(
     )?;
     let request =
         json!({"schemaVersion": 1, "operation": "capture", "config": config, "workers": workers});
-    let captured = capture_native_analysis_inputs(&mut extractor()?, &request, EXTRACTOR_TIMEOUT)
-        .map_err(|error| coded("INVALID_TASK_INPUT", error))?;
-    let analysis = extract_native_analysis(&mut extractor()?, &captured.request, EXTRACTOR_TIMEOUT)
-        .map_err(|error| coded("INVALID_TASK_INPUT", error))?;
+    let captured =
+        backend::capture(&request).map_err(|error| coded("INVALID_TASK_INPUT", error))?;
+    let analysis =
+        backend::extract(&captured.request).map_err(|error| coded("INVALID_TASK_INPUT", error))?;
     let captured_at = time::OffsetDateTime::now_utc().format(ISO_MILLISECONDS)?;
     let plane = prepare_plane_a_with_head(
         &analysis.rows,
@@ -350,10 +350,9 @@ fn index_with_discovery(
     snapshot["metadata"] = json!(metadata);
     let snapshot: IndexSnapshot = serde_json::from_value(snapshot)?;
     let validate = |stage: Option<&Path>| -> Result<(), Failure> {
-        let current =
-            capture_native_analysis_inputs(&mut extractor()?, &request, EXTRACTOR_TIMEOUT)
-                .map_err(|error| coded("GIT_ERROR", error))?;
+        let current = backend::capture(&request).map_err(|error| coded("GIT_ERROR", error))?;
         if current.input_hash != captured.input_hash
+            || (cfg!(feature = "native-analysis-preview") && current.request != captured.request)
             || current.request["discovery"]["candidates"]
                 != captured.request["discovery"]["candidates"]
         {
@@ -362,10 +361,9 @@ fn index_with_discovery(
                 "analysis inputs changed while the index was being built",
             ));
         }
-        let checked =
-            extract_native_analysis(&mut extractor()?, &current.request, EXTRACTOR_TIMEOUT)
-                .map_err(|error| coded("GIT_ERROR", error))?;
-        if checked.workspace != analysis.workspace {
+        let checked = backend::workspace(&current, &analysis.rows)
+            .map_err(|error| coded("GIT_ERROR", error))?;
+        if checked != analysis.workspace {
             return Err(coded(
                 "GIT_ERROR",
                 "workspace projection changed while the index was being built",

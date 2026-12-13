@@ -69,6 +69,28 @@ fn occurrence_facts(
         fact.insert("factType".into(), json!(kind));
         fact.insert("ordinal".into(), json!(0));
         let evidence = array(payload, "evidence")?;
+        // The graph intentionally merges repeated declarations. Each file's
+        // observation must retain its own statement and source location.
+        if bound_sources
+            && kind == "node"
+            && let Some(entries) = batch["index_markers"].get(text(payload, "id")?)
+        {
+            for entry in entries.as_array().ok_or("invalid shared marker")? {
+                let path = text(&entry["evidence"], "filePath")?;
+                let mut local = Value::Object(fact.clone());
+                local["evidence"] = json!([entry["evidence"]]);
+                local["tags"]
+                    .as_array_mut()
+                    .ok_or("missing marker tags")?
+                    .retain(|tag| tag != "statement-divergent");
+                local["metadata"] = match entry.get("statement") {
+                    Some(value) => json!({"statement":value}),
+                    None => json!({}),
+                };
+                selected.entry(path.into()).or_default().push(local);
+            }
+            continue;
+        }
         let path = payload["filePath"]
             .as_str()
             .or_else(|| evidence.first()?.get("filePath")?.as_str());
@@ -230,7 +252,7 @@ fn append_batch(
         };
         parts.profiles.push(json!({"profileId": id, "factKind": kind, "scope": scope, "producer": coordinates.producer,
             "producerConfigurationDigest": coordinates.config, "factSchemaDigest": coordinates.schema,
-            "evidenceContract": "source-lines-v1", "resolutionSemantics": if repository { "structural-source-v1" } else if scope["language"] == "javascript" { "javascript-static-r0-v1" } else { "typescript-static-r0-v1" },
+            "evidenceContract": "source-lines-v1", "resolutionSemantics": if repository || scope["language"] == "markdown" { "structural-source-v1" } else if scope["language"] == "javascript" { "javascript-static-r0-v1" } else { "typescript-static-r0-v1" },
             "soundnessClaim": "best-effort-static", "completenessClaim": "producer-declared", "negativeEvidenceEligible": false, "label": "structural"}));
         profiles.push(id);
     }
@@ -323,6 +345,46 @@ pub(crate) fn build_bound_sidecar(
     }
     if !selected.is_empty() {
         return Err("facts outside captured sources".into());
+    }
+    if let Some(discovery) = discovered {
+        let producer = Coordinates {
+            producer: json!({"identity":"@semantic-context/markdown-index/experimental-native","version":env!("CARGO_PKG_VERSION")}),
+            config: coordinates.config.clone(),
+            schema: coordinates.schema.clone(),
+        };
+        for file in array(discovery, "files")?
+            .iter()
+            .filter(|f| f["role"] == "document")
+        {
+            let path = text(file, "relPath")?;
+            let content = text(file, "content")?;
+            let facts = semctx_markdown_index::document_facts(path, content, &repository, 0);
+            if capture.config["version"] != 1
+                || facts.len() != 2
+                || facts[0]["kind"] != "document"
+                || facts[1]["kind"] != "belongs_to"
+                || facts[1]["to"] != repository
+            {
+                return Err(format!("unsupported native document relations: {path}"));
+            }
+            let source = json!({"relPath":path,"role":"document","language":null,"content":content.replace("\r\n","\n")});
+            let mut document_scope = scope(&repository, &[path], &source, "markdown", None)?;
+            if capture.package.is_some() {
+                document_scope["workspaceUnitId"] = json!("workspace:.");
+            }
+            append_batch(
+                &mut parts,
+                &producer,
+                document_scope.clone(),
+                canonical_facts(facts)?,
+            )?;
+            parts.ledger.push(json!({"candidateIdentity":format!("markdown:{path}"),"scope":document_scope,
+                "selectionDecision":"selected","analysisOutcome":"analyzed","selectionReasons":[],"analysisReasons":[],
+                "selectedProducer":producer.producer}));
+            if input.insert(path.to_owned(), source).is_some() {
+                return Err("duplicate native document".into());
+            }
+        }
     }
     let excluded: Vec<Value> = match discovered {
         Some(discovery) => array(discovery,"candidates")?.iter().filter(|row|row["selectionDecision"]=="excluded").cloned().collect(),

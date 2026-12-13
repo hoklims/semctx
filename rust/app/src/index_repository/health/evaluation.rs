@@ -252,7 +252,7 @@ fn evaluate(
     plane: &Value,
     status: &Value,
     config: &Value,
-    binding: bool,
+    evidence: &policy::Evidence,
 ) -> Result<Value, Failure> {
     let mut decision = decision(entry, path, kind);
     let scope = &entry["scope"];
@@ -363,7 +363,7 @@ fn evaluate(
         })
         .collect();
     let profile = (profiles.len() == 1).then(|| profiles[0]);
-    let requirement = policy::requirement(
+    let requirement = evidence.requirement(
         &config["version"],
         &semctx_canonical::digest_canonical(config)?,
         scope,
@@ -371,7 +371,7 @@ fn evaluate(
         profile.map_or(&Value::Null, |profile| &profile["completenessClaim"]),
     );
     let mut failures = capability_failures(profile, batch, requirement.as_ref(), profiles.len());
-    if !binding {
+    if !evidence.binding {
         failures.push((
             "BINDING_INVALID",
             detail("bindingAttestation", json!("valid"), json!("invalid")),
@@ -422,7 +422,7 @@ fn evaluate(
             ),
         ));
     }
-    if !policy::admitted(&config["version"], scope, kind)
+    if !evidence.admitted(&config["version"], scope, kind)
         || kind.is_empty()
         || scope["repositoryIdentity"]
             .as_str()
@@ -449,7 +449,7 @@ pub(super) fn evaluate_all(
     plane: &Value,
     status: &Value,
     config: &Value,
-    binding: bool,
+    evidence: &policy::Evidence,
 ) -> Result<Value, Failure> {
     let mut decisions = Vec::new();
     let sidecar = &plane["sidecar"];
@@ -481,7 +481,7 @@ pub(super) fn evaluate_all(
                 plane,
                 status,
                 config,
-                binding,
+                evidence,
             )?);
         }
     }

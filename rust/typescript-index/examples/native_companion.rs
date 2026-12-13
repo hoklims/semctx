@@ -1,5 +1,5 @@
 //! Private native replacement for the CLI's two-request analysis protocol.
-use std::io::{self, Read};
+use std::io::{self, BufWriter, Read, Write};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     const LIMIT: u64 = 32 * 1024 * 1024;
@@ -14,6 +14,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &input,
         exe.parent().ok_or("missing bundle directory")?,
     )?;
-    serde_json::to_writer(io::stdout().lock(), &response)?;
+    let mut stdout = BufWriter::new(io::stdout().lock());
+    serde_json::to_writer(&mut stdout, &response)?;
+    stdout.flush()?;
     Ok(())
 }

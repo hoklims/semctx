@@ -782,6 +782,7 @@ fn inspect_subject(
             retained,
             qualified,
             shared: None,
+            named: None,
             inputs: Default::default(),
         },
     )
@@ -791,6 +792,7 @@ struct SubjectContext<'a> {
     retained: bool,
     qualified: bool,
     shared: Option<&'a NativeFrontend>,
+    named: Option<&'a [String]>,
     inputs: std::sync::Arc<std::sync::OnceLock<qualified::QualifiedInputs>>,
 }
 
@@ -862,6 +864,7 @@ fn inspect_with_context(
         retained,
         qualified,
         shared,
+        named,
         inputs: subject_inputs,
     } = context;
     let relative = relative_source_path(root, path, fs.sensitive)?;
@@ -894,14 +897,18 @@ fn inspect_with_context(
         .reasons
         .iter()
         .any(|reason| reason == "SOURCE_CONFIGURATION_OUTSIDE_REPOSITORY");
-    let component_named_reasons = if retained {
-        configuration::unconsumed_named(
+    let owned_reasons;
+    let component_named_reasons: &[String] = if let Some(reasons) = named {
+        reasons
+    } else if retained {
+        owned_reasons = configuration::unconsumed_named(
             fs.clone(),
             root,
             &project.keys().cloned().collect::<Vec<_>>(),
-        )?
+        )?;
+        &owned_reasons
     } else {
-        vec![]
+        &[]
     };
     let semantic_fs = if retained {
         fs.clone()
@@ -962,19 +969,25 @@ fn inspect_with_context(
     let case_sensitive = fs.sensitive;
     let repository = root.to_string();
     let root = root.to_string();
-    let retained_files = project
-        .as_ref()
-        .iter()
-        .map(|(path, text)| (fs.key(path), text.clone()))
-        .collect::<BTreeMap<_, _>>();
-    let builtin: serde_json::Value = serde_json::from_str(include_str!("../builtin-modules.json"))
-        .map_err(|error| error.to_string())?;
-    let builtin_modules = builtin["modules"]
-        .as_array()
-        .ok_or("invalid compiled builtin inventory")?
-        .iter()
-        .filter_map(|value| value.as_str().map(str::to_string))
-        .collect();
+    let initial = if subject_inputs.get().is_none() {
+        let retained_files = project
+            .as_ref()
+            .iter()
+            .map(|(path, text)| (fs.key(path), text.clone()))
+            .collect::<BTreeMap<_, _>>();
+        let builtin: serde_json::Value =
+            serde_json::from_str(include_str!("../builtin-modules.json"))
+                .map_err(|error| error.to_string())?;
+        let builtin_modules = builtin["modules"]
+            .as_array()
+            .ok_or("invalid compiled builtin inventory")?
+            .iter()
+            .filter_map(|value| value.as_str().map(str::to_string))
+            .collect();
+        Some((retained_files, builtin_modules))
+    } else {
+        None
+    };
     let coordinate_reasons = if qualified {
         graph["integrityReasons"][&relative]
             .as_array()
@@ -1000,15 +1013,15 @@ fn inspect_with_context(
         move |checker| {
             // These inputs belong to one immutable program. Non-retained and
             // qualified subjects receive their own cell, including graph edits.
-            let inputs = subject_inputs.get_or_init(|| {
+            if let Some((retained_files, builtin_modules)) = initial {
                 let mut inputs = qualified::QualifiedInputs {
                     repository_root: root.clone(),
-                    retained_files: retained_files.clone(),
                     retained_paths: if retained {
                         retained_files.keys().cloned().collect()
                     } else {
                         BTreeSet::from([qualified_span(file, case_sensitive).path])
                     },
+                    retained_files,
                     graph: qualified.then_some(graph),
                     builtin_modules,
                     case_sensitive,
@@ -1017,8 +1030,13 @@ fn inspect_with_context(
                     ..Default::default()
                 };
                 collect_callable_coordinates(&project, checker, &mut inputs);
-                inputs
-            });
+                subject_inputs
+                    .set(inputs)
+                    .map_err(|_| "duplicate retained compiler inputs")?;
+            }
+            let inputs = subject_inputs
+                .get()
+                .ok_or("missing retained compiler inputs")?;
             let semantic = qualified::inspect_semantic_dependencies(file, checker, inputs);
             let javascript = javascript::inspect(file, checker, &relative, retained);
             let callable_initializers = if retained {
@@ -1030,16 +1048,16 @@ fn inspect_with_context(
                         static_module_links: true,
                         retained: true,
                         javascript_enabled: true,
-                        captured_files: Some(&retained_files),
+                        captured_files: Some(&inputs.retained_files),
                         case_sensitive,
                     },
                 )
             } else {
                 serde_json::json!({"executed":false,"unsupported":["COMPONENT_RETAINED_INPUTS_NOT_ENABLED"],"variables":[]})
             };
-            (semantic, javascript, callable_initializers)
+            Ok::<_, &'static str>((semantic, javascript, callable_initializers))
         },
-    );
+    )?;
     let semantic_observation = component_observations::semantic(&semantic);
     let source_parsing_observation = component_observations::source_parsing(&parsing);
     let module_configuration_observations = component_observations::module_configuration(
@@ -1047,7 +1065,7 @@ fn inspect_with_context(
             source: file,
             path,
             retained,
-            named_reasons: &component_named_reasons,
+            named_reasons: component_named_reasons,
             configuration: &configuration,
             ordinary_configuration: &ordinary_configuration,
             ordinary_unsupported: &ordinary_unsupported,
@@ -1751,6 +1769,7 @@ fn analyze_for_output(
                 retained,
                 qualified,
                 shared: shared.as_ref(),
+                named: shared.as_ref().map(|_| named_reasons.as_slice()),
                 inputs: shared_inputs.clone().unwrap_or_default(),
             },
         )?;
@@ -2042,7 +2061,8 @@ fn main() {
         if let Some(observed) = additional_observation(&args)? {
             return Ok(observed);
         }
-        let batch_mode = args.get(1).is_some_and(|value| value == "--batch");
+        let index_mode = args.get(1).is_some_and(|value| value == "--ordinary-index");
+        let batch_mode = index_mode || args.get(1).is_some_and(|value| value == "--batch");
         let declaration_roots = args
             .get(1)
             .is_some_and(|value| value == "--observe-declaration-roots");
@@ -2080,6 +2100,11 @@ fn main() {
         if retained_scope {
             return retained_scope::observe(&request, &sdk);
         }
+        if index_mode
+            && (!request.retained || request.qualified || request.id != "native-ordinary-preview")
+        {
+            return Err("ordinary index requires a retained preview request".into());
+        }
         let observed = if batch_mode {
             analyze_for_output(request.clone(), sdk.clone(), false, false, true)?
         } else if source_components {
@@ -2090,8 +2115,12 @@ fn main() {
             analyze(request.clone(), sdk.clone())?
         };
         if batch_mode {
-            serde_json::to_value(batch::build(&request, &sdk, &observed)?)
-                .map_err(|error| error.to_string())
+            let mut batch = serde_json::to_value(batch::build(&request, &sdk, &observed)?)
+                .map_err(|error| error.to_string())?;
+            if index_mode && batch["terminal"] == "complete" {
+                batch["index_markers"] = assembly::index_markers(&observed["assembly"])?;
+            }
+            Ok(batch)
         } else {
             Ok(observed)
         }

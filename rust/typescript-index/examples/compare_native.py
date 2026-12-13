@@ -107,15 +107,16 @@ def environment(root):
     return {**env, "PATH": path}
 
 
-def stage(directory, cli):
-    """Use exactly the same CLI bytes in both arms. Never change its installed neighbor."""
+def stage(directory, cli, native_cli=None):
+    """Keep the original adapter experiment separate from the integrated private CLI."""
     directory.mkdir()
     assets = ROOT / "tools/rust-ts-r0"
-    shutil.copyfile(cli, directory / cli.name)
+    shutil.copyfile(native_cli or cli, directory / cli.name)
     shutil.copyfile(assets / "target/release" / ("semctx-r0-probe" + SUFFIX),
                     directory / ("semctx-r0-probe" + SUFFIX))
-    shutil.copyfile(ROOT / "rust/typescript-index/target/release/examples" / ("native_companion" + SUFFIX),
-                    directory / ("semctx-typescript-indexer" + SUFFIX))
+    if native_cli is None:
+        shutil.copyfile(ROOT / "rust/typescript-index/target/release/examples" / ("native_companion" + SUFFIX),
+                        directory / ("semctx-typescript-indexer" + SUFFIX))
     for file in directory.iterdir():
         file.chmod(0o755)
     sdk = directory / "typescript-sdk"
@@ -126,15 +127,16 @@ def stage(directory, cli):
     return directory / cli.name
 
 
-def inspect_analysis(cli, root, env, output):
+def inspect_analysis(cli, root, env, output, integrated):
     """Keep the original producer identities. Compare data separately from eligibility."""
     config = json.loads((root / ".semctx/config.json").read_bytes())
     config["repositoryRoot"] = str(root)
     request = {"schemaVersion": 1, "operation": "capture", "config": config, "workers": 1}
-    executable = cli.with_name("semctx-typescript-indexer" + SUFFIX)
+    command = [cli, "--inspect-native-analysis-request"] if integrated else [
+        cli.with_name("semctx-typescript-indexer" + SUFFIX)]
     observed = {}
     for phase in ("capture", "extract"):
-        child = subprocess.run([executable], cwd=cli.parent, env=env, capture_output=True,
+        child = subprocess.run(command, cwd=cli.parent, env=env, capture_output=True,
                                input=json.dumps(request).encode(), timeout=300)
         (output / (phase + ".stdout")).write_bytes(child.stdout)
         (output / (phase + ".stderr")).write_bytes(child.stderr)
@@ -153,7 +155,7 @@ def inspect_analysis(cli, root, env, output):
     return observed
 
 
-def run(cli, root, env, base, head, output):
+def run(cli, root, env, base, head, output, integrated=False):
     result = {}
     for step, args in [
         ("index", ["index", "--json", "--workers", "1"]),
@@ -170,7 +172,7 @@ def run(cli, root, env, base, head, output):
                         "report": json.loads(child.stdout) if child.stdout.strip() else None}
         if child.returncode != 0:
             break
-    result["observed"] = inspect_analysis(cli, root, env, output)
+    result["observed"] = inspect_analysis(cli, root, env, output, integrated)
     return result
 
 
@@ -208,8 +210,9 @@ def compare(name, path, base, head, reference, native):
             and a["status"] == b["status"] == "FRESH"}
 
 
-def main():
+def measure():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--native-cli", type=Path, help="pinned private CLI, without an external indexer")
     parser.add_argument("--volume", action="store_true", help="also measure four alternating 150-file pairs")
     parser.add_argument("reference", type=Path, help="published semctx executable, with its normal assets")
     parser.add_argument("output", type=Path, help="new directory outside the checkout")
@@ -221,13 +224,17 @@ def main():
     output.mkdir(parents=True)
     with tempfile.TemporaryDirectory(dir=output) as temp:
         sandbox = Path(temp)
-        candidate = stage(sandbox / "native", cli)
+        integrated = args.native_cli is not None
+        candidate = stage(sandbox / "native", cli, args.native_cli)
         baseline = cli.with_name("semctx-typescript-indexer" + SUFFIX)
-        if digest(candidate) != digest(cli) or digest(baseline) == digest(candidate.with_name(baseline.name)):
+        if integrated:
+            if candidate.with_name(baseline.name).exists() or digest(candidate) == digest(cli):
+                raise RuntimeError("expected an independent Rust CLI without the analysis companion")
+        elif digest(candidate) != digest(cli) or digest(baseline) == digest(candidate.with_name(baseline.name)):
             raise RuntimeError("the arms must share only the CLI")
         env = environment(sandbox)
         report = {"source": git(ROOT, "rev-parse", "HEAD"), "dirty": bool(git(ROOT, "status", "--porcelain")),
-                  "referenceCli": digest(cli),
+                  "referenceCli": digest(cli), "integrated": integrated,
                   "referenceIndexer": digest(baseline),
                   "candidateArtifacts": {p.relative_to(candidate.parent).as_posix(): digest(p)
                                          for p in candidate.parent.rglob("*") if p.is_file()},
@@ -248,7 +255,7 @@ def main():
             for label, executable in arms:
                 destination = output / name / label
                 destination.mkdir(parents=True)
-                responses[label] = run(executable, root, env, base, head, destination)
+                responses[label] = run(executable, root, env, base, head, destination, integrated and label == "native")
                 if git(root, "diff", "--stat", "HEAD"):
                     raise RuntimeError("tracked fixture changed during analysis")
                 # Each run gets an empty index at the same absolute path.
@@ -258,8 +265,9 @@ def main():
             report["cases"].append(row)
             write(output / "comparison.json", report)
             print(name, row["match"], row["reference"]["verdict"], row["candidate"]["verdict"], flush=True)
-    return 0 if all(case["match"] for case in report["cases"]) else 1
+    return report, output, args.native_cli, cli
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    report, _, _, _ = measure()
+    raise SystemExit(0 if all(case["match"] for case in report["cases"]) else 1)

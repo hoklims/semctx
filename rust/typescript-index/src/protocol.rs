@@ -159,7 +159,7 @@ fn capture(
     }
     // Binding the full compiler request covers manifest text and resolution
     // inputs in addition to the selected source contents.
-    let identity = json!({"compiler":artifact,"input":digest_canonical(&json!(retained))?});
+    let identity = json!({"compiler":artifact,"input":digest_canonical(&json!(retained))?,"package":retained.package});
     let roots = retained.roots.iter().collect::<BTreeSet<_>>();
     let mut settings = Vec::new();
     for (path, content) in &retained.files {
@@ -182,17 +182,25 @@ fn capture(
 /// Serve one request from a private bundle with an explicitly selected
 /// filesystem case mode. There is no fallback to another analyzer.
 pub fn preview_protocol(input: &Value, bundle: &Path) -> Result<Value> {
+    process(input, bundle, None)
+}
+
+pub(crate) fn process(input: &Value, bundle: &Path, pin: Option<&str>) -> Result<Value> {
     let capturing = validate_request(input)?;
     let assets = preview_assets(bundle)?;
-    let sensitive = match std::fs::read_to_string(bundle.join("case-mode"))
-        .as_deref()
-        .map(str::trim)
-    {
+    let mode = bundle.join("case-mode");
+    if !std::fs::symlink_metadata(&mode).is_ok_and(|m| m.is_file() && m.len() <= 24) {
+        return Err("explicit case-mode file required".into());
+    }
+    let sensitive = match std::fs::read_to_string(mode).as_deref().map(str::trim) {
         Ok("case-sensitive") => true,
         Ok("case-insensitive") => false,
         _ => return Err("explicit case-mode file required".into()),
     };
     let artifact = compiler_digest(&assets.compiler)?;
+    if pin.is_some_and(|expected| expected != artifact) {
+        return Err("native compiler does not match the CLI build".into());
+    }
     let (retained, observed) = capture(
         input,
         &assets.compiler,
@@ -201,6 +209,9 @@ pub fn preview_protocol(input: &Value, bundle: &Path) -> Result<Value> {
         input.get("discovery"),
     )?;
     if capturing {
+        if pin.is_some() && compiler_digest(&assets.compiler)? != artifact {
+            return Err("compiler changed during native capture".into());
+        }
         return Ok(observed);
     }
     if observed["request"] != *input {
@@ -209,7 +220,11 @@ pub fn preview_protocol(input: &Value, bundle: &Path) -> Result<Value> {
     let batch = run_compiler(
         &assets.compiler,
         retained.root(),
-        "--batch",
+        if pin.is_some() {
+            "--ordinary-index"
+        } else {
+            "--batch"
+        },
         &retained,
         Some(&assets.sdk),
     )?;
@@ -217,7 +232,7 @@ pub fn preview_protocol(input: &Value, bundle: &Path) -> Result<Value> {
         serde_json::from_slice(&std::fs::read(&assets.sdk).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
     binding::validate(&batch, &retained, &artifact, &sdk)?;
-    let rows = project_batch(
+    let mut rows = project_batch(
         crate::CapturedBatch::deserialize(&batch).map_err(|e| e.to_string())?,
         true,
     )?;
@@ -229,9 +244,11 @@ pub fn preview_protocol(input: &Value, bundle: &Path) -> Result<Value> {
         Some(&input["discovery"]),
     )?;
     let repository = text(&sidecar["scope"], "repositoryIdentity")?;
+    merge_documents(&mut rows, &input["discovery"], retained.root(), repository)?;
     let workspace = workspace_projection(repository, retained.package.as_deref(), &rows)?;
     if compiler_digest(&assets.compiler)? != artifact
         || capture(input, &assets.compiler, &artifact, sensitive, None)?.1 != observed
+        || compiler_digest(&assets.compiler)? != artifact
     {
         return Err("CAPTURE_CHANGED_DURING_ANALYSIS".into());
     }
@@ -240,4 +257,69 @@ pub fn preview_protocol(input: &Value, bundle: &Path) -> Result<Value> {
         "discoveryLedger":sidecar["discoveryLedger"], "sidecar":sidecar,"workspaceProjection":workspace,
         "parallelism":{"requested":input["workers"],"used":1,"mode":"single"}}),
     )
+}
+
+// Keep compiler observations unmodified. Only merge ordinary document
+// rows once the separate Markdown projection agrees with this repository
+// and accounts for every selected document and its membership edge.
+fn merge_documents(
+    rows: &mut Value,
+    discovery: &Value,
+    root: &Path,
+    repository: &str,
+) -> Result<()> {
+    let documents = discovery["files"]
+        .as_array()
+        .ok_or("missing discovered files")?
+        .iter()
+        .filter(|file| file["role"] == "document")
+        .map(|file| Ok((text(file, "relPath")?, text(file, "content")?)))
+        .collect::<Result<Vec<_>>>()?;
+    if documents.is_empty() {
+        return Ok(());
+    }
+    let projected = semctx_markdown_index::project_documents(
+        root.to_str().ok_or("invalid document root")?,
+        &documents,
+    )
+    .map_err(|e| e.to_string())?;
+    if projected["unresolvedReferences"] != json!([])
+        || projected["graph"]["edges"].as_array().map(Vec::len) != Some(documents.len())
+        || projected["graph"]["nodes"].as_array().map(Vec::len) != Some(documents.len() + 1)
+        || projected["evidence"].as_array().map(Vec::len) != Some(documents.len())
+    {
+        return Err("unsupported document relations or duplicate identity".into());
+    }
+    for path in ["/graph/nodes", "/graph/edges", "/evidence"] {
+        let target = rows
+            .pointer_mut(path)
+            .and_then(Value::as_array_mut)
+            .ok_or("missing native rows")?;
+        for item in projected
+            .pointer(path)
+            .and_then(Value::as_array)
+            .ok_or("missing document rows")?
+        {
+            if item["kind"] == "repository" {
+                if item["id"] != repository || !target.contains(item) {
+                    return Err("document repository mismatch".into());
+                }
+                continue;
+            }
+            text(item, "id")?;
+            target.push(item.clone());
+        }
+        target.sort_by(|a, b| {
+            a["id"]
+                .as_str()
+                .unwrap_or_default()
+                .encode_utf16()
+                .cmp(b["id"].as_str().unwrap_or_default().encode_utf16())
+        });
+        if target.windows(2).any(|p| p[0]["id"] == p[1]["id"]) {
+            return Err("duplicate document graph identity".into());
+        }
+    }
+    rows["claims"] = Value::Array(crate::build_claims(&rows["graph"])?);
+    Ok(())
 }

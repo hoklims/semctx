@@ -1,0 +1,97 @@
+name: Native analysis comparison
+
+on:
+  push:
+    branches:
+      - "codex/semctx-native-analysis-*"
+
+permissions: {}
+
+concurrency:
+  group: native-analysis-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    name: Compare ordinary analysis (${{ matrix.target }})
+    if: github.repository == 'hoklims/semctx'
+    permissions:
+      contents: read
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x64
+            extension: tar.gz
+            sha: 77b42e59755c9817e323e50f6d6ff82e351707141e0cc1a0d8c1141ab58cdcda
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+            extension: tar.gz
+            sha: 95feedbba4542b804856d3cc24d595bba3a4293906f586e5e9d2765e52da1f90
+          - os: macos-15
+            target: darwin-arm64
+            extension: tar.gz
+            sha: c3f82dbedfaf46ef359c3c1ae08ecb91c00c24bfdf91278141c04fc901b73a84
+          - os: windows-latest
+            target: win32-x64
+            extension: zip
+            sha: e1caeb4bb3864fe6a52e6f07a623c867d1541518965727c36d4970612ae0dc50
+    runs-on: ${{ matrix.os }}
+    env:
+      GOPORT_LIB_PARSE_SNAPSHOT: "0"
+      GOPORT_LIB_SNAPSHOT: "0"
+      TARGET: ${{ matrix.target }}
+      EXTENSION: ${{ matrix.extension }}
+      EXPECTED_SHA: ${{ matrix.sha }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: "3.13"
+      - name: Fetch and check the frozen 0.5.3 reference
+        run: |
+          set -euo pipefail
+          archive="semctx-v0.5.3-$TARGET.$EXTENSION"
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 "https://github.com/hoklims/semctx/releases/download/v0.5.3/$archive" -o "$archive"
+          python -c 'import hashlib, os, pathlib, sys
+          if hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest() != os.environ["EXPECTED_SHA"]:
+              raise SystemExit("reference digest mismatch")' "$archive"
+          mkdir reference
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            "$SYSTEMROOT/System32/tar.exe" -xf "$archive" -C reference
+          else
+            /usr/bin/tar -xzf "$archive" -C reference
+          fi
+      - name: Build the Rust compiler and pin its bytes into the private CLI
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.95.0 --profile minimal
+          cargo +1.95.0 build --release --locked --manifest-path tools/rust-ts-r0/Cargo.toml --bin semctx-r0-probe
+          ext=""
+          if [[ "$RUNNER_OS" == Windows ]]; then ext=".exe"; fi
+          SEMCTX_NATIVE_COMPILER_SHA256="$(python -c 'import hashlib,pathlib,sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "tools/rust-ts-r0/target/release/semctx-r0-probe$ext")"
+          export SEMCTX_NATIVE_COMPILER_SHA256
+          cargo +1.95.0 build --release --locked --manifest-path rust/app/Cargo.toml --features native-analysis-preview --bin semctx
+      - name: Compare ordinary inputs, syntax errors, changed assets and 150-file workloads
+        run: |
+          set -euo pipefail
+          ext=""
+          if [[ "$RUNNER_OS" == Windows ]]; then ext=".exe"; fi
+          python -B rust/typescript-index/examples/check_ordinary.py --volume \
+            --native-cli "rust/app/target/release/semctx$ext" \
+            "$RUNNER_TEMP/reference/bin/semctx$ext" "$RUNNER_TEMP/observations"
+      - name: Preserve the measured differences
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-comparison-${{ matrix.target }}
+          path: ${{ runner.temp }}/observations/*.json
+          if-no-files-found: error

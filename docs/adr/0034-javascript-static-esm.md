@@ -4,6 +4,39 @@
 - Date: 2026-10-09
 - Related: [ADR 0010](0010-multilanguage-plane-a-capability-and-authority.md)
 
+## Private native comparison amendment (accepted 2026-12-13)
+
+The maintainer approved a separate identity for the native implementation
+and explicit refusal of malformed source. Keep the 0.5.3 behavior and its
+original comparison results visible. Do not recover a successful index from
+the compiler's refused terminal, even for v1. A syntax error must explain
+the affected source, leave any previous index intact and create no new index.
+
+The private build links the Rust adapter into the CLI and pins the native
+compiler's SHA-256 at build time. It checks the program before executing it
+and after capture, and verifies the SDK against its checked-in descriptor.
+There is no selection by repository settings, environment at runtime or a
+producer's own declarations. No fallback to the bundled Bun analyzer.
+
+Only a current, fully reproduced ordinary v2 glob snapshot may qualify for
+the private compiler's own TypeScript or JavaScript requirements. Reconstruct
+the facts, scope, capability profiles, discovery, workspace and source
+binding with the pinned producer. Require the exact stored snapshot, matching
+configuration and fresh Git identity. Reject missing, stale or inconsistent
+evidence. Retain the warning for missing negative completeness. No partial
+JavaScript producer gains a capability. Qualified selection remains outside
+the experiment.
+
+For index publication, the ordinary private implementation can reproject
+workspace membership from the verified graph and freshly captured package
+identity, provided the complete captured inputs match. Keep the second
+physical capture, Git, semantic model, configuration and generation checks.
+Test replacement of the compiler, source and manifest drift, unsupported
+syntax, altered profiles, the unchanged public policy and both transports.
+This amendment does not qualify the compiler, change the public build or
+authorize a package release. A production switch still needs R0, the
+cross-platform evidence and the remaining product acceptance work.
+
 ## Decision
 
 Version 2 selection can explicitly enable `languages.javascript: "on"` and select

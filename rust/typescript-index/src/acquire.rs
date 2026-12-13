@@ -193,10 +193,41 @@ fn compiler_configuration(name: &str) -> bool {
         || name.ends_with(".json") && (name.starts_with("tsconfig") || name.starts_with("jsconfig"))
 }
 
+fn uninstalled_dev_dependencies(root: &Path, declarations: &Value) -> bool {
+    let Some(deps) = declarations.as_object() else {
+        return false;
+    };
+    if !root
+        .join("node_modules")
+        .symlink_metadata()
+        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+    {
+        return false;
+    }
+    deps.iter().all(|(name, version)| {
+        let Some(version) = version.as_str() else {
+            return false;
+        };
+        let mut parts = version.split('.');
+        !name.is_empty()
+            && !name.starts_with('.')
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+            && (0..3).all(|_| {
+                parts
+                    .next()
+                    .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+            })
+            && parts.next().is_none()
+    })
+}
+
 fn capture_compiler_input(
     root: &Path,
     relative: &str,
     capture: &mut CapturedTree,
+    retained: bool,
 ) -> Result<(), String> {
     let path = root.join(relative);
     let source = regular_file(root, &path)?;
@@ -205,6 +236,11 @@ fn capture_compiler_input(
     let value = parsed.as_object().ok_or_else(refused)?;
     if relative == "package.json" {
         if value.keys().any(|key| {
+            if retained && key == "devDependencies" {
+                // A plain version declaration is part of the captured manifest.
+                // Refuse installed packages or local links outside the capture.
+                return !uninstalled_dev_dependencies(root, &value[key]);
+            }
             !matches!(
                 key.as_str(),
                 "name" | "private" | "type" | "version" | "description"
@@ -348,7 +384,7 @@ fn discover(
             return Err(format!("linked source or directory: {relative}"));
         }
         if special {
-            capture_compiler_input(root, &relative, capture)?;
+            capture_compiler_input(root, &relative, capture, false)?;
             continue;
         }
         if name == "pyproject.toml"

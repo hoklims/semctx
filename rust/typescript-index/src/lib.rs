@@ -10,7 +10,7 @@ pub use acquire::{CapturedSources, capture_typescript_sources};
 pub use analyze::analyze_typescript_root;
 pub use claims::build_claims;
 pub use native_analysis::{
-    CapturedAnalysisInputs, ExtractedAnalysis, capture_native_analysis_inputs,
+    CapturedAnalysisInputs, ExtractedAnalysis, PinnedPreview, capture_native_analysis_inputs,
     extract_native_analysis,
 };
 pub use preview::{

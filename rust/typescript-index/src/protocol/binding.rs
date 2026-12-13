@@ -148,11 +148,59 @@ fn check_inputs(
     Ok(())
 }
 
+fn shared_marker(node: &Value, entries: &Value, owner: &str, subjects: &Value) -> Result<()> {
+    let rows = entries.as_array().ok_or("invalid marker occurrences")?;
+    let evidence = node["evidence"]
+        .as_array()
+        .ok_or("missing marker evidence")?;
+    if !matches!(
+        text(node, "kind")?,
+        "bounded_context" | "invariant" | "risk" | "contract" | "capability"
+    ) || node.get("filePath").is_some()
+        || rows.len() < 2
+        || rows.len() != evidence.len()
+        || evidence[0]["filePath"] != owner
+    {
+        return Err("unbound shared marker".into());
+    }
+    let mut files = BTreeSet::new();
+    let mut statements = BTreeSet::new();
+    for row in rows {
+        let source = &row["evidence"];
+        let path = text(source, "filePath")?;
+        if row["kind"] != node["kind"]
+            || row["name"] != node["name"]
+            || !files.insert(path)
+            || subjects.get(path).is_none()
+            || source["sourceKind"] != "code"
+            || source["startLine"].as_u64().unwrap_or_default() == 0
+            || !evidence.contains(source)
+        {
+            return Err("inconsistent shared marker evidence".into());
+        }
+        if let Some(statement) = row.get("statement") {
+            statements.insert(statement.as_str().ok_or("invalid marker statement")?);
+        }
+    }
+    let divergent = node["tags"]
+        .as_array()
+        .is_some_and(|tags| tags.iter().any(|tag| tag == "statement-divergent"));
+    let merged = node["metadata"].get("statement");
+    if divergent != (statements.len() > 1)
+        || (statements.len() == 1 && merged.and_then(Value::as_str) != statements.first().copied())
+        || (statements.len() != 1 && merged.is_some())
+    {
+        return Err("shared marker statements do not match the merged graph".into());
+    }
+    Ok(())
+}
+
 fn check_facts(batch: &Value, subjects: &Value) -> Result<()> {
     let facts = batch["facts"].as_array().ok_or("missing native facts")?;
     let mut nodes = Vec::new();
     let mut edges = Vec::new();
     let mut modules = BTreeSet::new();
+    let mut markers = BTreeSet::new();
     for fact in facts {
         let owner = text(fact, "subject_id")?;
         let source = subjects.get(owner).ok_or("foreign native fact owner")?;
@@ -163,7 +211,14 @@ fn check_facts(batch: &Value, subjects: &Value) -> Result<()> {
         if fact["fact_kind"] != key || !KINDS.contains(&key.as_str()) {
             return Err("unrecognized native fact".into());
         }
-        if kind != "repository"
+        if record == "node"
+            && let Some(entries) = batch["index_markers"].get(text(payload, "id")?)
+        {
+            if fact["path"] != owner || !markers.insert(text(payload, "id")?) {
+                return Err("ambiguous shared marker owner".into());
+            }
+            shared_marker(payload, entries, owner, subjects)?;
+        } else if kind != "repository"
             && (fact["path"] != owner
                 || payload["evidence"].as_array().is_none_or(|entries| {
                     entries.is_empty() || entries.iter().any(|entry| entry["filePath"] != owner)
@@ -191,7 +246,10 @@ fn check_facts(batch: &Value, subjects: &Value) -> Result<()> {
             _ => return Err("inconsistent native fact record".into()),
         }
     }
-    if modules.len() != subjects.as_object().ok_or("invalid subject set")?.len()
+    if batch
+        .get("index_markers")
+        .is_some_and(|m| m.as_object().is_none_or(|obj| obj.len() != markers.len()))
+        || modules.len() != subjects.as_object().ok_or("invalid subject set")?.len()
         || batch["facts_id"] != digest_canonical(&batch["facts"])?
         || batch["graph_id"] != digest_canonical(&json!({"nodes":nodes,"edges":edges}))?
     {
@@ -206,6 +264,25 @@ pub(super) fn validate(
     artifact: &str,
     sdk: &Value,
 ) -> Result<()> {
+    // A recovered partial syntax tree cannot support a completed index.
+    // Preserve the compiler's diagnostic and identify the affected file.
+    if batch["terminal"] == "refused"
+        && let Some(diagnostics) = batch["diagnostics"].as_array()
+    {
+        for diagnostic in diagnostics {
+            let Some(code) = diagnostic["code"].as_str() else {
+                continue;
+            };
+            if code.starts_with("SOURCE_PARSE_ERROR:")
+                || code.starts_with("JAVASCRIPT_PARSE_ERROR:")
+            {
+                let path = text(diagnostic, "subject_id")?;
+                return Err(format!(
+                    "invalid source syntax in {path} ({code}). Correct the source and reindex."
+                ));
+            }
+        }
+    }
     if batch["schema_version"] != 1
         || batch["case_id"] != "native-ordinary-preview"
         || batch["request_id"] != batch["case_id"]
@@ -301,6 +378,32 @@ mod tests {
             "input_observations":[{"context":"captured-filesystem","operation":"read_file","path":capture.roots[0],"found":true,"content_id":bytes_id("export const a=1;")},
             {"context":"captured-filesystem","operation":"read_file","path":"/sdk/lib/lib.d.ts","found":true,"content_id":bytes_id("declare const x: number;")}]});
         (capture, sdk, batch)
+    }
+
+    #[test]
+    fn shared_statements_require_distinct_selected_evidence_and_preserve_disagreement() {
+        let subjects = json!({"a.ts":{}, "b.ts":{}});
+        let a = json!({"sourceKind":"code","filePath":"a.ts","startLine":1});
+        let b = json!({"sourceKind":"code","filePath":"b.ts","startLine":3});
+        let node = json!({"kind":"invariant","id":"inv:limit","name":"limit","evidence":[a,b],
+            "tags":["from-code","statement-divergent"],"metadata":{}});
+        let entries = json!([{"kind":"invariant","name":"limit","statement":"first","evidence":a},
+            {"kind":"invariant","name":"limit","statement":"second","evidence":b}]);
+        let check = |items: &Value| shared_marker(&node, items, "a.ts", &subjects);
+        check(&entries).unwrap();
+        assert!(shared_marker(&node, &entries, "a.ts", &json!({"a.ts":{}})).is_err());
+        assert!(shared_marker(&node, &entries, "b.ts", &subjects).is_err());
+        for (pointer, value) in [
+            ("/1/evidence/filePath", json!("a.ts")),
+            ("/1/evidence/startLine", json!(4)),
+            ("/1/name", json!("other")),
+            ("/1/statement", json!("first")),
+            ("/0/kind", json!("module")),
+        ] {
+            let mut altered = entries.clone();
+            *altered.pointer_mut(pointer).unwrap() = value;
+            assert!(check(&altered).is_err(), "{pointer}");
+        }
     }
 
     #[test]

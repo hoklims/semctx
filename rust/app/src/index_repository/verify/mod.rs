@@ -4,7 +4,7 @@ mod qualified;
 mod record;
 mod source;
 
-use super::{EXTRACTOR_TIMEOUT, Failure, coded, extractor, health, load_config, status};
+use super::{Failure, backend, coded, health, load_config, status};
 use crate::verify_clean::{
     Format, format_and_failure_threshold, render_github_source, render_text_source,
     verification_exit,
@@ -17,7 +17,6 @@ use semctx_index_snapshot::{
     ReadinessError, decode_repository_facts, read_checkpointed_index_health_snapshot,
 };
 use semctx_observed_diff::{ParsedDiffChanges, parse_unified_diff_changes};
-use semctx_typescript_index::capture_native_analysis_inputs;
 use semctx_verify_diff::{NodeRangeSide, compute_diff};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -287,6 +286,8 @@ fn execute_verify_inner(
     let analyzed_facts_hash = semctx_index_publication::repository_facts_hash(&rows)
         .map_err(|error| coded("INTERNAL_ERROR", error))?;
     let is_qualified_profile = qualified::is_qualified(&config);
+    #[cfg(feature = "native-analysis-preview")]
+    let staged = matches!(spec, source::SourceSpec::Staged);
     let is_staged_or_range = matches!(
         spec,
         source::SourceSpec::Staged | source::SourceSpec::Range { .. }
@@ -326,8 +327,75 @@ fn execute_verify_inner(
     let analyzed_semantic_hash = observed_status.semantic_input_hash.unwrap_or_default();
     disclose_unresolved_unknowns(report, &unresolved_info);
     let extra_breaks = apply_binding_gate(report, &status_report, &resolved, &unresolved_info);
+    #[cfg(feature = "native-analysis-preview")]
+    if staged {
+        let same = semctx_git_observation::git_output(
+            &root,
+            &[
+                "diff",
+                "--quiet",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--",
+                ".",
+            ],
+            4096,
+        )
+        .is_ok_and(|o| o.status.success() && o.stderr.is_empty());
+        if !same {
+            append_finding(
+                report,
+                json!({
+                    "rule":"index_binding_stale","tier":"strict","severity":"block",
+                    "message":"Staged sources differ from the working files used by the native analyzer.",
+                    "nodeIds":[],"locations":[]
+                }),
+            );
+        }
+    }
+    #[cfg(feature = "native-analysis-preview")]
+    if config["version"] == 1
+        && extra_breaks.is_empty()
+        && (status_report["freshnessSeal"]["analysisInputHash"]
+            .as_str()
+            .is_none()
+            || status_report["reasons"]
+                .as_array()
+                .is_some_and(|reasons| reasons.iter().any(|r| r == "ANALYSIS_INPUT_MISMATCH")))
+    {
+        // A failed indexing attempt preserves the previous good database.
+        // Validate the edited sources before using that preimage for impact.
+        let current = backend::capture(
+            &json!({"schemaVersion":1,"operation":"capture","config":config,"workers":"auto"}),
+        )
+        .and_then(|capture| {
+            if status_report["freshnessSeal"]["analysisInputHash"] != capture.input_hash {
+                return Err("analysis inputs changed during verification".into());
+            }
+            backend::extract(&capture.request)
+        });
+        if current.is_ok() {
+            status::require_unchanged(
+                &root,
+                recovery_mode,
+                &status_report,
+                &analyzed_semantic_hash,
+            )?;
+        } else {
+            append_finding(
+                report,
+                json!({
+                    "rule":"analysis_scope_incomplete","tier":"strict","severity":"block",
+                    "message":"The current sources could not be analyzed. Correct the source and reindex before verification.",
+                    "nodeIds":[],"locations":[]
+                }),
+            );
+        }
+    }
     if config["version"] == 2 {
-        let health_report = health::observe_with_status_mode(&root, recovery_mode)?;
+        let prior = cfg!(feature = "native-analysis-preview")
+            .then_some((&status_report, analyzed_semantic_hash.as_str()));
+        let health_report = health::observe_with_status_mode(&root, recovery_mode, prior)?;
         let bound_range = (extra_breaks.is_empty()
             && status_report["verdict"] == "FRESH"
             && status_report["canRunHighRiskControl"] == true
@@ -459,6 +527,10 @@ fn apply_binding_gate(
     unresolved: &UnresolvedStatus,
 ) -> Vec<String> {
     let mut breaks = Vec::new();
+    #[cfg(feature = "native-analysis-preview")]
+    if resolved.range.is_some() && status["verdict"] != "FRESH" {
+        breaks.push("CURRENT_STATE_STALE".to_owned());
+    }
     match resolved.provenance {
         source::Provenance::Absent => breaks.push("SOURCE_IDENTITY_ABSENT".to_owned()),
         source::Provenance::Unproven => breaks.push("SOURCE_IDENTITY_UNPROVEN".to_owned()),
@@ -546,6 +618,18 @@ fn apply_health_preflight(
     parsed: &ParsedDiffChanges,
     bound_range: Option<&source::ResolvedSource>,
 ) -> Result<(), Failure> {
+    #[cfg(feature = "native-analysis-preview")]
+    if health["binding"]["status"] != "valid" {
+        append_finding(
+            report,
+            json!({
+                "rule":"analysis_scope_incomplete","tier":"strict","severity":"block",
+                "message":"The stored native analysis could not be reproduced on the current repository. Reindex before verification.",
+                "nodeIds":[],"locations":[]
+            }),
+        );
+        return Ok(());
+    }
     let Some(candidates) = health["candidates"].as_array() else {
         return Ok(());
     };
@@ -662,8 +746,7 @@ fn discover_live_candidates(root: &Path, config: &Value) -> Result<Vec<Value>, F
         "config": live_config,
         "workers": 1,
     });
-    let captured = capture_native_analysis_inputs(&mut extractor()?, &request, EXTRACTOR_TIMEOUT)
-        .map_err(|error| coded("ANALYSIS_FAILED", error))?;
+    let captured = backend::capture(&request).map_err(|error| coded("ANALYSIS_FAILED", error))?;
     Ok(captured.request["discovery"]["candidates"]
         .as_array()
         .cloned()

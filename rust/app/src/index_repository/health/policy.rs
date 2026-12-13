@@ -77,82 +77,268 @@ const MARKDOWN: &[&str] = &[
 ];
 const SQL: &[&str] = &["migration", "invariant", "belongs_to", "related_to"];
 
-pub(super) fn admitted(version: &Value, scope: &Value, kind: &str) -> bool {
-    let dialect = &scope["dialectVersion"];
-    if version != 1 && version != 2 {
-        return false;
-    }
-    match scope["language"].as_str() {
-        Some("typescript") => dialect == "5.9.3" && TYPESCRIPT.contains(&kind),
-        Some("javascript") => version == 2 && dialect == "5.9.3" && TYPESCRIPT.contains(&kind),
-        Some("python") => version == 2 && dialect == "<=3.12" && PYTHON.contains(&kind),
-        Some("rust") => {
-            version == 2
-                && matches!(dialect.as_str(), Some("2018" | "2021" | "2024"))
-                && RUST.contains(&kind)
+pub(super) struct Evidence {
+    pub(super) binding: bool,
+    #[cfg(feature = "native-analysis-preview")]
+    native: Option<NativeReplay>,
+}
+
+#[cfg(feature = "native-analysis-preview")]
+struct NativeReplay {
+    version: String,
+}
+
+#[cfg(feature = "native-analysis-preview")]
+impl NativeReplay {
+    // Nothing claimed by a stored producer suffices. Regenerate the whole
+    // snapshot from this build's pinned compiler, including the read ledger.
+    fn reproduce(plane: &Value, status: &Value, config: &Value) -> Option<Self> {
+        use semctx_canonical::digest_canonical;
+        if config["version"] != 2
+            || config["selectionMode"] != "globs-v1"
+            || config.get("analysisProfile").is_some()
+            || status["verdict"] != "FRESH"
+            || status["canRunHighRiskControl"] != true
+        {
+            return None;
         }
-        Some("markdown") => dialect.is_null() && MARKDOWN.contains(&kind),
-        Some("sql") => dialect.is_null() && SQL.contains(&kind),
-        _ => false,
+        let seal = &status["freshnessSeal"];
+        let head = seal["indexedHeadCommit"].as_str()?;
+        if seal["headAtCapture"] != head || seal["indexedAt"] != plane["capturedAt"] {
+            return None;
+        }
+        let engine = super::super::backend::pinned().ok()?;
+        let captured = engine
+            .capture(
+                &json!({"schemaVersion":1,"operation":"capture","config":config,"workers":"auto"}),
+            )
+            .ok()?;
+        if seal["analysisInputHash"] != captured.input_hash
+            || seal["indexedAnalysisInputHash"] != captured.input_hash
+            || captured.request["nativePreview"] != captured.manifest["nativePreview"]
+            || captured.manifest["nativePreview"]["compiler"] != engine.identity()
+        {
+            return None;
+        }
+        let current = engine.extract(&captured.request).ok()?;
+        let reproduced = semctx_index_publication::prepare_plane_a_with_head(
+            &current.rows,
+            &current.sidecar,
+            &current.workspace,
+            &json!(current.references),
+            plane["capturedAt"].as_str()?,
+            Some(head),
+        )
+        .ok()?;
+        if reproduced.snapshot_hash != digest_canonical(plane).ok()?
+            || seal["planeAIndexSnapshotHash"] != reproduced.snapshot_hash
+            || seal["indexedPlaneAIndexSnapshotHash"] != reproduced.snapshot_hash
+            || seal["repositoryGraphHash"] != reproduced.graph_hash
+            || seal["indexedRepositoryGraphHash"] != reproduced.graph_hash
+        {
+            return None;
+        }
+        Some(Self {
+            version: format!("7.1.0-dev/{}", engine.identity()),
+        })
     }
 }
 
-pub(super) fn requirement(
-    version: &Value,
-    config_digest: &str,
-    scope: &Value,
-    kind: &str,
-    completeness: &Value,
-) -> Option<Value> {
-    if !admitted(version, scope, kind) {
-        return None;
+impl Evidence {
+    #[cfg(feature = "native-analysis-preview")]
+    pub(super) fn reproduced(&self) -> bool {
+        self.binding && self.native.is_some()
     }
-    let (identity, resolution, claims): (&str, &str, &[&str]) = match scope["language"].as_str()? {
-        "typescript" => (
-            "@semantic-context/ts-analyzer",
-            "typescript-static-v1",
-            &["producer-declared"],
-        ),
-        "javascript" => (
-            "@semantic-context/ts-analyzer/javascript",
-            "javascript-static-esm-v1",
-            &["producer-declared"],
-        ),
-        "python" => (
-            "@semantic-context/python-analyzer",
-            "python-static-local-imports-v1",
-            &["producer-declared", "partial"],
-        ),
-        "rust" => (
-            "@semantic-context/rust-analyzer",
-            match kind {
-                "imports" => "rust-module-imports-partial-v1",
-                "references" | "calls" | "tested_by" | "covers" => "rust-navigation-test-v1",
-                _ => "rust-source-structure-v1",
+
+    pub(super) fn for_snapshot(
+        binding: bool,
+        _plane: &Value,
+        _status: &Value,
+        _config: &Value,
+    ) -> Self {
+        Self {
+            binding,
+            #[cfg(feature = "native-analysis-preview")]
+            native: if binding {
+                NativeReplay::reproduce(_plane, _status, _config)
+            } else {
+                None
             },
-            &["partial"],
-        ),
-        "markdown" | "sql" => (
-            "@semantic-context/ts-analyzer",
-            "structural-source-v1",
-            &["producer-declared"],
-        ),
-        _ => return None,
-    };
-    if !claims.contains(&completeness.as_str()?) {
-        return None;
+        }
     }
-    let mut schema =
-        json!({"schemaVersion":1, "facts":["node", "edge"], "evidence":"source-lines-v1"});
-    if version == 2 {
-        schema["languages"] = json!(["typescript", "python", "rust", "markdown", "sql"]);
+
+    pub(super) fn admitted(&self, version: &Value, scope: &Value, kind: &str) -> bool {
+        let dialect = &scope["dialectVersion"];
+        #[cfg(feature = "native-analysis-preview")]
+        if version == 2
+            && matches!(
+                scope["language"].as_str(),
+                Some("javascript" | "typescript")
+            )
+        {
+            return self.native.is_some() && dialect == "7.1.0-dev" && TYPESCRIPT.contains(&kind);
+        }
+        if version != 1 && version != 2 {
+            return false;
+        }
+        match scope["language"].as_str() {
+            Some("typescript") => dialect == "5.9.3" && TYPESCRIPT.contains(&kind),
+            Some("javascript") => version == 2 && dialect == "5.9.3" && TYPESCRIPT.contains(&kind),
+            Some("python") => version == 2 && dialect == "<=3.12" && PYTHON.contains(&kind),
+            Some("rust") => {
+                version == 2
+                    && matches!(dialect.as_str(), Some("2018" | "2021" | "2024"))
+                    && RUST.contains(&kind)
+            }
+            Some("markdown") => dialect.is_null() && MARKDOWN.contains(&kind),
+            Some("sql") => dialect.is_null() && SQL.contains(&kind),
+            _ => false,
+        }
     }
-    Some(json!({
-        "language":scope["language"], "dialectVersion":scope["dialectVersion"],
-        "producer":{"identity":identity, "version":"0.1.0"},
-        "producerConfigurationDigest":config_digest,
-        "factSchemaDigest":semctx_canonical::digest_canonical(&schema).ok()?,
-        "evidenceContract":"source-lines-v1", "resolutionSemantics":resolution,
-        "soundnessClaim":"best-effort-static", "completenessClaim":completeness,
-    }))
+
+    pub(super) fn requirement(
+        &self,
+        version: &Value,
+        config_digest: &str,
+        scope: &Value,
+        kind: &str,
+        completeness: &Value,
+    ) -> Option<Value> {
+        if !self.admitted(version, scope, kind) {
+            return None;
+        }
+        #[cfg(feature = "native-analysis-preview")]
+        if let Some(native) = &self.native
+            && version == 2
+            && matches!(
+                scope["language"].as_str(),
+                Some("javascript" | "typescript")
+            )
+        {
+            if completeness != "producer-declared" {
+                return None;
+            }
+            let schema =
+                json!({"schemaVersion":1,"facts":["node","edge"],"evidence":"source-lines-v1"});
+            return Some(json!({
+                "language":scope["language"],"dialectVersion":"7.1.0-dev",
+                "producer":{"identity":"@semantic-context/ts-analyzer/experimental-native-r0","version":native.version},
+                "producerConfigurationDigest":config_digest,
+                "factSchemaDigest":semctx_canonical::digest_canonical(&schema).ok()?,
+                "evidenceContract":"source-lines-v1",
+                "resolutionSemantics":if scope["language"]=="javascript" {"javascript-static-r0-v1"} else {"typescript-static-r0-v1"},
+                "soundnessClaim":"best-effort-static","completenessClaim":"producer-declared"
+            }));
+        }
+        let (identity, resolution, claims): (&str, &str, &[&str]) = match scope["language"]
+            .as_str()?
+        {
+            "typescript" => (
+                "@semantic-context/ts-analyzer",
+                "typescript-static-v1",
+                &["producer-declared"],
+            ),
+            "javascript" => (
+                "@semantic-context/ts-analyzer/javascript",
+                "javascript-static-esm-v1",
+                &["producer-declared"],
+            ),
+            "python" => (
+                "@semantic-context/python-analyzer",
+                "python-static-local-imports-v1",
+                &["producer-declared", "partial"],
+            ),
+            "rust" => (
+                "@semantic-context/rust-analyzer",
+                match kind {
+                    "imports" => "rust-module-imports-partial-v1",
+                    "references" | "calls" | "tested_by" | "covers" => "rust-navigation-test-v1",
+                    _ => "rust-source-structure-v1",
+                },
+                &["partial"],
+            ),
+            "markdown" | "sql" => (
+                "@semantic-context/ts-analyzer",
+                "structural-source-v1",
+                &["producer-declared"],
+            ),
+            _ => return None,
+        };
+        if !claims.contains(&completeness.as_str()?) {
+            return None;
+        }
+        let mut schema =
+            json!({"schemaVersion":1, "facts":["node", "edge"], "evidence":"source-lines-v1"});
+        if version == 2 {
+            schema["languages"] = json!(["typescript", "python", "rust", "markdown", "sql"]);
+        }
+        Some(json!({
+            "language":scope["language"], "dialectVersion":scope["dialectVersion"],
+            "producer":{"identity":identity, "version":"0.1.0"},
+            "producerConfigurationDigest":config_digest,
+            "factSchemaDigest":semctx_canonical::digest_canonical(&schema).ok()?,
+            "evidenceContract":"source-lines-v1", "resolutionSemantics":resolution,
+            "soundnessClaim":"best-effort-static", "completenessClaim":completeness,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stored_native_identity_never_grants_a_capability_by_itself() {
+        let scope = json!({"language":"javascript","dialectVersion":"7.1.0-dev"});
+        let plane = json!({"scope":scope,"producer":{"identity":"@semantic-context/ts-analyzer/experimental-native-r0"}});
+        for (binding, status, mode) in [
+            (false, "FRESH", "globs-v1"),
+            (true, "STALE", "globs-v1"),
+            (true, "FRESH", "qualified-static-v1"),
+            (true, "FRESH", "globs-v1"),
+        ] {
+            let evidence = Evidence::for_snapshot(
+                binding,
+                &plane,
+                &json!({"verdict":status,"canRunHighRiskControl":true}),
+                &json!({"version":2,"selectionMode":mode}),
+            );
+            assert!(!evidence.admitted(&json!(2), &scope, "function"));
+        }
+    }
+
+    #[cfg(feature = "native-analysis-preview")]
+    #[test]
+    fn replay_uses_a_distinct_dialect_and_preserves_partial_coverage() {
+        let version = format!("7.1.0-dev/sha256:{}", "a".repeat(64));
+        let evidence = Evidence {
+            binding: true,
+            native: Some(NativeReplay {
+                version: version.clone(),
+            }),
+        };
+        for language in ["javascript", "typescript"] {
+            let scope = json!({"language":language,"dialectVersion":"7.1.0-dev"});
+            let requirement = |claim: &str| {
+                evidence.requirement(&json!(2), "config", &scope, "function", &json!(claim))
+            };
+            let actual = requirement("producer-declared").unwrap();
+            assert_eq!(actual["producer"]["version"], version);
+            assert_eq!(
+                actual["producer"]["identity"],
+                "@semantic-context/ts-analyzer/experimental-native-r0"
+            );
+            assert_eq!(
+                actual["resolutionSemantics"],
+                format!("{language}-static-r0-v1")
+            );
+            assert_eq!(actual["soundnessClaim"], "best-effort-static");
+            assert!(requirement("complete").is_none());
+            assert!(requirement("partial").is_none());
+            assert!(!evidence.admitted(&json!(1), &scope, "function"));
+            assert!(!evidence.admitted(&json!(2), &scope, "unknown"));
+            let old = json!({"language":language,"dialectVersion":"5.9.3"});
+            assert!(!evidence.admitted(&json!(2), &old, "function"));
+        }
+    }
 }

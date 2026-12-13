@@ -62,6 +62,8 @@ tempfile = "=3.27.0"
 
 [features]
 default = ["native-only"]
+# Private development build only. A matching compiler pin is required.
+native-analysis-preview = ["native-only"]
 rust-index-preview = ["dep:semctx-rust-markdown-observe"]
 rust-ordinary-record-preview = ["rust-index-preview", "native-only"]
 windows-rust-ordinary-first-record-preview = ["rust-index-preview", "native-only"]

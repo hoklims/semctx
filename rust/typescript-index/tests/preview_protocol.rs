@@ -1,4 +1,4 @@
-use semctx_typescript_index::preview_protocol;
+use semctx_typescript_index::{CapturedAnalysisInputs, PinnedPreview, preview_protocol};
 use serde_json::{Value, json};
 use std::fs;
 
@@ -17,6 +17,35 @@ fn private_protocol_never_uses_the_legacy_runtime_on_missing_assets() {
     let result = preview_protocol(&request(dir.path()), dir.path());
     assert!(result.unwrap_err().contains("preview compiler unavailable"));
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn private_workspace_projection_requires_the_same_build_and_package_capture() {
+    let dir = tempfile::tempdir().unwrap();
+    let make = |sha: &str| PinnedPreview::new(dir.path().into(), sha);
+    for bad in ["", "abcd", &"G".repeat(64)] {
+        assert!(make(bad).is_err());
+    }
+    let engine = make(&"A".repeat(64)).unwrap();
+    assert_eq!(engine.identity(), format!("sha256:{}", "a".repeat(64)));
+    assert!(!engine.available());
+    let binding = json!({"compiler":engine.identity(),"package":null});
+    let mut inputs = CapturedAnalysisInputs {
+        request: json!({"nativePreview":binding}),
+        input_hash: String::new(),
+        manifest: json!({"nativePreview":binding}),
+    };
+    let rows = json!({"graph":{"nodes":[{"kind":"repository","id":"repo"}]}});
+    let projection = engine.reproject_workspace(&inputs, &rows).unwrap();
+    assert_eq!(projection["repositoryId"], "repo");
+    assert_eq!(projection["nodes"], json!([]));
+    let other = make(&"b".repeat(64)).unwrap();
+    assert!(other.reproject_workspace(&inputs, &rows).is_err());
+    inputs.request["nativePreview"]["package"] = json!("renamed");
+    assert!(engine.reproject_workspace(&inputs, &rows).is_err());
+    inputs.request["nativePreview"] = json!({"compiler":engine.identity()});
+    inputs.manifest = inputs.request.clone();
+    assert!(engine.reproject_workspace(&inputs, &rows).is_err());
 }
 
 #[test]
