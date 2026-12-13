@@ -74,12 +74,21 @@ jobs:
         run: |
           set -euo pipefail
           rustup toolchain install 1.95.0 --profile minimal
-          cargo +1.95.0 build --release --locked --manifest-path tools/rust-ts-r0/Cargo.toml --bin semctx-r0-probe
+          app_features="native-analysis-preview"
+          compiler_features=""
+          case "$TARGET" in
+            linux-arm64|darwin-arm64)
+              test "$(uname -m)" = aarch64 || test "$(uname -m)" = arm64
+              app_features="native-analysis-arm-sha2"
+              compiler_features="native-analysis-arm-sha2"
+              ;;
+          esac
+          cargo +1.95.0 build --release --locked --manifest-path tools/rust-ts-r0/Cargo.toml --bin semctx-r0-probe --features="$compiler_features"
           ext=""
           if [[ "$RUNNER_OS" == Windows ]]; then ext=".exe"; fi
           SEMCTX_NATIVE_COMPILER_SHA256="$(python -c 'import hashlib,pathlib,sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "tools/rust-ts-r0/target/release/semctx-r0-probe$ext")"
           export SEMCTX_NATIVE_COMPILER_SHA256
-          cargo +1.95.0 build --release --locked --manifest-path rust/app/Cargo.toml --features native-analysis-preview --bin semctx
+          cargo +1.95.0 build --release --locked --manifest-path rust/app/Cargo.toml --features "$app_features" --bin semctx
       - name: Compare ordinary inputs, syntax errors, changed assets and 150-file workloads
         run: |
           set -euo pipefail

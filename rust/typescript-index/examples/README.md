@@ -28,6 +28,11 @@ On Linux and macOS, set both snapshot variables to zero and export the
 SHA-256 of the locally built compiler before building the CLI. Omit the
 Windows suffix. The [comparison workflow](../../../.github/workflows/native-analysis-comparison.yml)
 uses the native binaries for each host and checks the published archive.
+For the AArch64 comparison only, add `--features native-analysis-arm-sha2`
+to the compiler build and use that feature instead of
+`native-analysis-preview` for the CLI. This preserves the same SHA-256
+inputs and outputs with runtime detection of ARM SHA-2 instructions.
+Both private features are disabled in release builds of the product.
 
 Inspect `comparison.json` and the per-case output. The eight valid cases
 must match the reference on graph, discovery, analysis, workspace, ledger

@@ -89,6 +89,17 @@ scope refusals. Only the private comparison accepts an explicit parse
 refusal as the intended outcome. Qualification and economic criteria
 remain unchanged.
 
+The first four-host comparison on `d57b16e5` matched all eight valid
+cases and retained the historical syntax mismatch. For 150 files the
+median indexing times in seconds (reference / candidate) were 1.544 /
+0.812 on Linux x64, 1.867 / 1.821 on Linux ARM64, 1.948 / 2.349 on macOS
+ARM64 and 2.500 / 1.557 on Windows x64. macOS verification took 1.711 /
+2.838 seconds. For one further four-host comparison with the same cases
+and limits, enable RustCrypto's ARM SHA-256 backend in the private CLI
+and compiler on the two AArch64 hosts. Keep all byte checks, digests and
+the default distribution build unchanged. Results belong to each separate
+build and cannot establish the economic qualification.
+
 ## Preregistration
 
 [experiment.json](experiment.json) records the baseline, approved envelope,
