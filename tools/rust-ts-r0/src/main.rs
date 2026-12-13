@@ -103,7 +103,7 @@ struct CaptureFs {
     captured: Captured,
     workspace: Option<captured_system_observations::Workspace>,
     sdk_keys: BTreeSet<String>,
-    files: BTreeMap<String, String>,
+    files: std::sync::Arc<BTreeMap<String, String>>,
     dirs: BTreeSet<String>,
     spelling: BTreeMap<String, String>,
     sensitive: bool,
@@ -142,7 +142,7 @@ impl CaptureFs {
             captured: Captured::new(BTreeMap::new()),
             workspace: None,
             sdk_keys: BTreeSet::new(),
-            files: BTreeMap::new(),
+            files: Default::default(),
             dirs: BTreeSet::from(["/".into()]),
             spelling: BTreeMap::from([("/".into(), "/".into())]),
             sensitive,
@@ -166,7 +166,7 @@ impl CaptureFs {
                 }
                 parent = dir;
             }
-            result.files.insert(key, text);
+            std::sync::Arc::make_mut(&mut result.files).insert(key, text);
         }
         result.captured = Captured::new(result.files.clone());
         result
@@ -226,22 +226,18 @@ impl CaptureFs {
         Ok(self)
     }
     fn workspace_profile(&self, root: &str, sdk_directory: Option<&str>) -> Result<Self, String> {
-        let files = self
-            .files
-            .iter()
-            .map(|(key, text)| {
-                (
-                    self.spelling
-                        .get(key)
-                        .cloned()
-                        .unwrap_or_else(|| key.clone()),
-                    text.clone(),
-                )
-            })
-            .collect();
-        let mut profile = Self::new(files, self.sensitive);
-        profile.dirs = self.dirs.clone();
-        profile.spelling = self.spelling.clone();
+        // Share only the immutable snapshot bytes. Workspace aliases, errors
+        // and lookup caches must be built afresh for each observation.
+        let mut profile = Self {
+            captured: self.captured.clone(),
+            workspace: None,
+            sdk_keys: BTreeSet::new(),
+            files: self.files.clone(),
+            dirs: self.dirs.clone(),
+            spelling: self.spelling.clone(),
+            sensitive: self.sensitive,
+            log: Default::default(),
+        };
         profile.workspace = Some(captured_system_observations::Workspace::build(
             &profile,
             root,
@@ -775,6 +771,99 @@ fn inspect_subject(
     retained: bool,
     qualified: bool,
 ) -> Result<serde_json::Value, String> {
+    inspect_with_context(
+        fs,
+        path,
+        root,
+        sdk,
+        project,
+        graph,
+        SubjectContext {
+            retained,
+            qualified,
+            shared: None,
+            inputs: Default::default(),
+        },
+    )
+}
+
+struct SubjectContext<'a> {
+    retained: bool,
+    qualified: bool,
+    shared: Option<&'a NativeFrontend>,
+    inputs: std::sync::Arc<std::sync::OnceLock<qualified::QualifiedInputs>>,
+}
+
+fn semantic_source_roots(project: &BTreeMap<String, String>) -> Vec<String> {
+    project
+        .keys()
+        .filter(|path| {
+            [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]
+                .iter()
+                .any(|suffix| path.ends_with(suffix))
+        })
+        .cloned()
+        .collect()
+}
+
+fn collect_callable_coordinates(
+    project: &BTreeMap<String, String>,
+    checker: &mut ts_goport::checker::Checker,
+    inputs: &mut qualified::QualifiedInputs,
+) {
+    let root = &inputs.repository_root;
+    let retained_files = &inputs.retained_files;
+    let case_sensitive = inputs.case_sensitive;
+    for captured_path in project.keys() {
+        let source = program::get_source_file(captured_path);
+        if source.is_nil() {
+            continue;
+        }
+        let mut nodes = vec![];
+        all_nodes(source, &mut nodes);
+        for node in nodes {
+            if matches!(
+                node.kind(),
+                SyntaxKind::Identifier
+                    | SyntaxKind::PropertyAccessExpression
+                    | SyntaxKind::ElementAccessExpression
+            ) && ordinary::retained_callable_coordinate(
+                node,
+                checker,
+                &ordinary::ExtractionContext {
+                    repository_root: root,
+                    static_module_links: true,
+                    retained: true,
+                    javascript_enabled: true,
+                    captured_files: Some(retained_files),
+                    case_sensitive,
+                },
+            )
+            .is_some()
+            {
+                inputs
+                    .retained_callable_coordinates
+                    .insert(qualified_span(node, case_sensitive));
+            }
+        }
+    }
+}
+
+fn inspect_with_context(
+    fs: Rc<CaptureFs>,
+    path: &str,
+    root: &str,
+    sdk: &str,
+    project: std::sync::Arc<BTreeMap<String, String>>,
+    graph: serde_json::Value,
+    context: SubjectContext<'_>,
+) -> Result<serde_json::Value, String> {
+    let SubjectContext {
+        retained,
+        qualified,
+        shared,
+        inputs: subject_inputs,
+    } = context;
     let relative = relative_source_path(root, path, fs.sensitive)?;
     let configuration = configuration::inspect(fs.clone(), path, root)?;
     let ordinary_fs = if retained {
@@ -814,19 +903,6 @@ fn inspect_subject(
     } else {
         vec![]
     };
-    let semantic_roots = if retained {
-        project
-            .keys()
-            .filter(|path| {
-                [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]
-                    .iter()
-                    .any(|suffix| path.ends_with(suffix))
-            })
-            .cloned()
-            .collect()
-    } else {
-        vec![path.to_string()]
-    };
     let semantic_fs = if retained {
         fs.clone()
     } else {
@@ -855,13 +931,27 @@ fn inspect_subject(
     let is_js = [".js", ".jsx", ".mjs", ".cjs"]
         .iter()
         .any(|suffix| path.ends_with(suffix));
-    let frontend = native_frontend(semantic_fs.clone(), root, sdk, semantic_roots, true);
+    let owned;
+    let frontend = if let Some(frontend) = shared {
+        frontend
+    } else {
+        let semantic_roots = if retained {
+            semantic_source_roots(&project)
+        } else {
+            vec![path.to_owned()]
+        };
+        owned = native_frontend(semantic_fs.clone(), root, sdk, semantic_roots, true);
+        &owned
+    };
     let link_frontend = (!retained && is_js)
         .then(|| ordinary_javascript_frontend(fs.clone(), root, sdk, path))
         .transpose()?;
-    let module_frontend = link_frontend.as_ref().unwrap_or(&frontend);
-    let _semantic = native_program::NativeProgram::enter(&frontend.program);
-    program::bind_all();
+    let module_frontend = link_frontend.as_ref().unwrap_or(frontend);
+    let _semantic = shared.is_none().then(|| {
+        let scope = native_program::NativeProgram::enter(&frontend.program);
+        program::bind_all();
+        scope
+    });
     let file = program::get_source_file(path);
     if file.is_nil() {
         return Err(format!("semantic source not loaded: {path}"));
@@ -908,55 +998,28 @@ fn inspect_subject(
     let (semantic, javascript, mut callable_initializers) = program::with_type_checker_for_file(
         file,
         move |checker| {
-            let mut inputs = qualified::QualifiedInputs {
-                repository_root: root.clone(),
-                retained_files: retained_files.clone(),
-                retained_paths: if retained {
-                    retained_files.keys().cloned().collect()
-                } else {
-                    BTreeSet::from([qualified_span(file, case_sensitive).path])
-                },
-                graph: qualified.then_some(graph),
-                builtin_modules,
-                case_sensitive,
-                retained_callable_coordinates_observed: true,
-                inline_callback_ownership_observed: true,
-                ..Default::default()
-            };
-            for captured_path in project.keys() {
-                let source = program::get_source_file(captured_path);
-                if source.is_nil() {
-                    continue;
-                }
-                let mut nodes = vec![];
-                all_nodes(source, &mut nodes);
-                for node in nodes {
-                    if matches!(
-                        node.kind(),
-                        SyntaxKind::Identifier
-                            | SyntaxKind::PropertyAccessExpression
-                            | SyntaxKind::ElementAccessExpression
-                    ) && ordinary::retained_callable_coordinate(
-                        node,
-                        checker,
-                        &ordinary::ExtractionContext {
-                            repository_root: &root,
-                            static_module_links: true,
-                            retained: true,
-                            javascript_enabled: true,
-                            captured_files: Some(&retained_files),
-                            case_sensitive,
-                        },
-                    )
-                    .is_some()
-                    {
-                        inputs
-                            .retained_callable_coordinates
-                            .insert(qualified_span(node, case_sensitive));
-                    }
-                }
-            }
-            let semantic = qualified::inspect_semantic_dependencies(file, checker, &inputs);
+            // These inputs belong to one immutable program. Non-retained and
+            // qualified subjects receive their own cell, including graph edits.
+            let inputs = subject_inputs.get_or_init(|| {
+                let mut inputs = qualified::QualifiedInputs {
+                    repository_root: root.clone(),
+                    retained_files: retained_files.clone(),
+                    retained_paths: if retained {
+                        retained_files.keys().cloned().collect()
+                    } else {
+                        BTreeSet::from([qualified_span(file, case_sensitive).path])
+                    },
+                    graph: qualified.then_some(graph),
+                    builtin_modules,
+                    case_sensitive,
+                    retained_callable_coordinates_observed: true,
+                    inline_callback_ownership_observed: true,
+                    ..Default::default()
+                };
+                collect_callable_coordinates(&project, checker, &mut inputs);
+                inputs
+            });
+            let semantic = qualified::inspect_semantic_dependencies(file, checker, inputs);
             let javascript = javascript::inspect(file, checker, &relative, retained);
             let callable_initializers = if retained {
                 component_observations::retained_callable_initializers(
@@ -1175,20 +1238,38 @@ fn inspect_subject(
         "unsupported": [],
     });
     let capability_scope = serde_json::json!({"language":if ast::is_in_js_file(file){"javascript"}else{"typescript"},"dialectVersion":core::version()});
+    // The batch reader takes the union of per-subject and global probes.
+    // The shared consumer writes to the global log directly, so avoid
+    // copying a growing prefix of that same log for every subject.
+    let semantic_probes = if shared.is_some() {
+        Vec::new()
+    } else {
+        semantic_fs.log.borrow().clone()
+    };
     Ok(
-        serde_json::json!({"path":path,"outcome":outcome,"reasons":reasons,"unimplemented":unimplemented,"parseDiagnostics":parsing,"sourceFileObservation":source_file_observation,"capabilityScope":capability_scope,"retainedScopeSyntaxObservation":retained_scope_syntax,"retainedCallableInitializers":callable_initializers,"semanticObservation":semantic_observation,"callProvenanceObservation":semantic.call_provenance_observation,"sourceParsingObservation":source_parsing_observation,"moduleConfigurationObservations":module_configuration_observations,"javascriptObservation":javascript_observation,"javascript":javascript,"graphMetadata":graph_metadata,"runtimeConfiguration":runtime,"configurationConsumed":configuration.consumed,"admission":"not_evaluated","semanticContextProbes":semantic_fs.log.borrow().clone(),"resolutionObservations":resolution}),
+        serde_json::json!({"path":path,"outcome":outcome,"reasons":reasons,"unimplemented":unimplemented,"parseDiagnostics":parsing,"sourceFileObservation":source_file_observation,"capabilityScope":capability_scope,"retainedScopeSyntaxObservation":retained_scope_syntax,"retainedCallableInitializers":callable_initializers,"semanticObservation":semantic_observation,"callProvenanceObservation":semantic.call_provenance_observation,"sourceParsingObservation":source_parsing_observation,"moduleConfigurationObservations":module_configuration_observations,"javascriptObservation":javascript_observation,"javascript":javascript,"graphMetadata":graph_metadata,"runtimeConfiguration":runtime,"configurationConsumed":configuration.consumed,"admission":"not_evaluated","semanticContextProbes":semantic_probes,"resolutionObservations":resolution}),
     )
+}
+
+fn analyze_internal(
+    request: Request,
+    sdk: Sdk,
+    declaration_roots: bool,
+    source_components: bool,
+) -> Result<serde_json::Value, String> {
+    analyze_for_output(request, sdk, declaration_roots, source_components, false)
 }
 
 #[expect(
     clippy::excessive_nesting,
     reason = "The feasibility probe retains explicit captured request and fact assembly branches."
 )]
-fn analyze_internal(
+fn analyze_for_output(
     request: Request,
     sdk: Sdk,
     declaration_roots: bool,
     source_components: bool,
+    batch_output: bool,
 ) -> Result<serde_json::Value, String> {
     if declaration_roots {
         validate_declaration_roots(&request)?;
@@ -1469,7 +1550,7 @@ fn analyze_internal(
     let mut extraction = ordinary::Extraction::default();
     let mut dynamic_imports = BTreeSet::new();
     let mut outlines = BTreeMap::new();
-    let captured_files = std::sync::Arc::new(fs.files.clone());
+    let captured_files = fs.files.clone();
     let case_sensitive = fs.sensitive;
     for path in &roots {
         if [".d.ts", ".d.mts", ".d.cts"]
@@ -1618,6 +1699,26 @@ fn analyze_internal(
     } else {
         BTreeMap::new()
     };
+    // Every ordinary retained subject inspects the same immutable project.
+    // Keep this program separate from extraction, whose root set can differ.
+    // Raw observations and qualified ownership checks keep fresh contexts.
+    let shared = (batch_output && retained && !qualified && !roles.is_empty()).then(|| {
+        native_frontend(
+            fs.clone(),
+            &repository_root,
+            &request.sdk_directory,
+            semantic_source_roots(&project_files),
+            true,
+        )
+    });
+    let shared_scope = shared.as_ref().map(|frontend| {
+        let scope = native_program::NativeProgram::enter(&frontend.program);
+        program::bind_all();
+        scope
+    });
+    let shared_inputs = shared
+        .as_ref()
+        .map(|_| std::sync::Arc::new(std::sync::OnceLock::new()));
     let mut subjects = vec![];
     for path in &roots {
         if [".d.ts", ".d.mts", ".d.cts"]
@@ -1635,15 +1736,23 @@ fn analyze_internal(
             subjects.push(serde_json::json!({"path":relative,"role":all_roles[&relative],"selection":"selected","outcome":"disabled","reasons":["LANGUAGE_DISABLED"],"unimplemented":[],"admission":"not_evaluated"}));
             continue;
         }
-        let mut subject = inspect_subject(
+        let mut subject = inspect_with_context(
             fs.clone(),
             path,
             &repository_root,
             &request.sdk_directory,
             project_files.clone(),
-            assembly.clone(),
-            retained,
-            qualified,
+            if qualified {
+                assembly.clone()
+            } else {
+                serde_json::Value::Null
+            },
+            SubjectContext {
+                retained,
+                qualified,
+                shared: shared.as_ref(),
+                inputs: shared_inputs.clone().unwrap_or_default(),
+            },
         )?;
         subject["opaqueCallbackOwnership"] = if retained && qualified {
             let mut removed_graph = assembly.clone();
@@ -1708,6 +1817,7 @@ fn analyze_internal(
         subject["selection"] = serde_json::json!("selected");
         subjects.push(subject);
     }
+    drop(shared_scope);
     for node in assembly["nodes"]
         .as_array_mut()
         .ok_or("missing assembled nodes")?
@@ -1970,7 +2080,9 @@ fn main() {
         if retained_scope {
             return retained_scope::observe(&request, &sdk);
         }
-        let observed = if source_components {
+        let observed = if batch_mode {
+            analyze_for_output(request.clone(), sdk.clone(), false, false, true)?
+        } else if source_components {
             analyze_internal(request.clone(), sdk.clone(), false, true)?
         } else if declaration_roots {
             analyze_internal(request.clone(), sdk.clone(), true, false)?

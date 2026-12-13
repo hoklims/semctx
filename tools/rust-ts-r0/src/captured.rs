@@ -1,12 +1,16 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+#[derive(Clone)]
 pub struct Captured {
-    files: BTreeMap<String, String>,
+    files: Arc<BTreeMap<String, String>>,
 }
 
 impl Captured {
-    pub fn new(files: BTreeMap<String, String>) -> Self {
-        Self { files }
+    pub fn new(files: impl Into<Arc<BTreeMap<String, String>>>) -> Self {
+        Self {
+            files: files.into(),
+        }
     }
     pub fn read(&self, path: &str) -> Option<&str> {
         self.files.get(path).map(String::as_str)

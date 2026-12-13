@@ -40,6 +40,18 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def volume_case():
+    files = {}
+    for i in range(120):
+        name, prior = f"m{i:03d}", f"m{i - 1:03d}"
+        prefix = "" if i % 10 == 0 else f'import {{ {prior} }} from "./{prior}";\n'
+        arg = "value" if i % 10 == 0 else prior + "(value)"
+        files[f"src/{name}.ts"] = prefix + f"export function {name}(value:number) {{ return {arg} + {i}; }}\n"
+        if i % 4 == 0:
+            files[f"test/{name}.test.ts"] = f'import {{ {name} }} from "../src/{name}";\n{name}(10);\n'
+    return 1, "src/m040.ts", files
+
+
 def write(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(data if isinstance(data, str) else json.dumps(data, indent=2), encoding="utf-8", newline="\n")
@@ -69,6 +81,8 @@ def fixture(root, version, path, files):
     source = files[path]
     edit = source.replace("amount: number", "amount: number; tax: number")
     edit = edit.replace("return 1;", "return 2;").replace("return value();", "return value()+1;")
+    if path == "src/m040.ts":
+        edit = source.replace("value + 40;", "value + 400;")
     write(root / path, edit if source != edit else source + "\n")
     git(root, "add", ".")
     git(root, "commit", "-qm", "one edit")
@@ -168,6 +182,9 @@ def compare(name, path, base, head, reference, native):
         if report and (report.get("base") != base or report.get("head") != head
                        or report.get("mergeBase") != base or report.get("changedFiles") != [path]):
             raise RuntimeError("unexpected Git range or paths in " + name)
+        if name.startswith("volume-") and not any(
+                symbol.get("name") == "m040" for symbol in report.get("changedSymbols", [])):
+            raise RuntimeError("volume change was not located")
         return {
             "graph": index.get("freshnessSeal", {}).get("repositoryGraphHash"),
             "status": status.get("verdict"), "verdict": report.get("verdict"),
@@ -193,6 +210,7 @@ def compare(name, path, base, head, reference, native):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--volume", action="store_true", help="also measure four alternating 150-file pairs")
     parser.add_argument("reference", type=Path, help="published semctx executable, with its normal assets")
     parser.add_argument("output", type=Path, help="new directory outside the checkout")
     args = parser.parse_args()
@@ -214,20 +232,29 @@ def main():
                   "candidateArtifacts": {p.relative_to(candidate.parent).as_posix(): digest(p)
                                          for p in candidate.parent.rglob("*") if p.is_file()},
                   "cases": []}
-        for name, inputs in CASES.items():
-            root = sandbox / name
-            base, head = fixture(root, *inputs)
-            responses = []
-            for label, executable in (("reference", cli), ("native", candidate)):
+        experiments = list(CASES.items())
+        if args.volume:
+            experiments.extend((f"volume-{index}", volume_case()) for index in range(1, 5))
+        for name, inputs in experiments:
+            root = sandbox / ("library" if name.startswith("volume-") else name)
+            if not root.exists():
+                base, head = fixture(root, *inputs)
+            else:
+                base, head = git(root, "rev-parse", "HEAD^"), git(root, "rev-parse", "HEAD")
+            responses = {}
+            arms = [("reference", cli), ("native", candidate)]
+            if name in ("volume-2", "volume-4"):
+                arms.reverse()
+            for label, executable in arms:
                 destination = output / name / label
                 destination.mkdir(parents=True)
-                responses.append(run(executable, root, env, base, head, destination))
+                responses[label] = run(executable, root, env, base, head, destination)
                 if git(root, "diff", "--stat", "HEAD"):
                     raise RuntimeError("tracked fixture changed during analysis")
                 # Each run gets an empty index at the same absolute path.
                 (root / ".semctx").rename(destination / "state")
                 write(root / ".semctx/config.json", (destination / "state/config.json").read_text(encoding="utf-8"))
-            row = compare(name, inputs[1], base, head, *responses)
+            row = compare(name, inputs[1], base, head, **responses)
             report["cases"].append(row)
             write(output / "comparison.json", report)
             print(name, row["match"], row["reference"]["verdict"], row["candidate"]["verdict"], flush=True)

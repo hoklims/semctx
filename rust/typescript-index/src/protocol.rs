@@ -130,6 +130,7 @@ fn capture(
     compiler: &Path,
     artifact: &str,
     sensitive: bool,
+    previous: Option<&Value>,
 ) -> Result<(CapturedSources, Value)> {
     let config = &input["config"];
     let path = Path::new(text(config, "repositoryRoot")?);
@@ -137,7 +138,13 @@ fn capture(
     if root != path || !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
         return Err("expected canonical preview root".into());
     }
-    let discovery = discover(&root, config, compiler, artifact)?;
+    // The request already carries discovery. Before extraction, re-read each
+    // physical source and configuration and independently check the layout.
+    // Re-run the compiler's full discovery before returning any result.
+    let discovery = match previous {
+        Some(discovery) => discovery.clone(),
+        None => discover(&root, config, compiler, artifact)?,
+    };
     let retained = retain_discovery(&root, config, &discovery, sensitive)?;
     let mut files = Vec::new();
     for file in discovery["files"]
@@ -186,7 +193,13 @@ pub fn preview_protocol(input: &Value, bundle: &Path) -> Result<Value> {
         _ => return Err("explicit case-mode file required".into()),
     };
     let artifact = compiler_digest(&assets.compiler)?;
-    let (retained, observed) = capture(input, &assets.compiler, &artifact, sensitive)?;
+    let (retained, observed) = capture(
+        input,
+        &assets.compiler,
+        &artifact,
+        sensitive,
+        input.get("discovery"),
+    )?;
     if capturing {
         return Ok(observed);
     }
@@ -218,7 +231,7 @@ pub fn preview_protocol(input: &Value, bundle: &Path) -> Result<Value> {
     let repository = text(&sidecar["scope"], "repositoryIdentity")?;
     let workspace = workspace_projection(repository, retained.package.as_deref(), &rows)?;
     if compiler_digest(&assets.compiler)? != artifact
-        || capture(input, &assets.compiler, &artifact, sensitive)?.1 != observed
+        || capture(input, &assets.compiler, &artifact, sensitive, None)?.1 != observed
     {
         return Err("CAPTURE_CHANGED_DURING_ANALYSIS".into());
     }

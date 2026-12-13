@@ -62,6 +62,21 @@ uses the same Rust CLI executable for both arms. Only the analysis components
 in the temporary candidate directory differ. The native producer keeps its
 own identity, so a matching graph cannot grant a capability or waive a refusal.
 
+The initial Windows comparison at `0569c36d` matched eight out of eight
+valid input graphs and five out of nine complete reports. Three v2 cases
+remained blocked by the experimental producer identity. The native compiler
+refused one malformed TypeScript source accepted by the v1 reference.
+The comparator returned 1. This is a parity gap.
+
+An additional public development case with 120 TypeScript modules and 30
+test files hit the existing 30-second compiler deadline. The follow-up scope
+is four alternating pairs on this input, the same nine cases and ordinary
+batch equivalence checks. Keep the deadline and qualification inputs fixed.
+Sharing the retained program made the volume case complete. The last local
+development sample measured 6.38 s median for native indexing versus 4.51 s
+for 0.5.3. All eight runs produced the same graph and report. This comparison
+does not establish an indexing speedup or a qualification result.
+
 ## Preregistration
 
 [experiment.json](experiment.json) records the baseline, approved envelope,

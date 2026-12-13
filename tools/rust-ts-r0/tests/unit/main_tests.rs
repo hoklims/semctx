@@ -15,6 +15,75 @@ fn component_sdk() -> Sdk {
     .unwrap()
 }
 
+#[test]
+fn shared_retained_program_preserves_the_complete_ordinary_batch() {
+    let sdk = component_sdk();
+    for (name, entry) in [
+        (
+            "typed.ts",
+            "import {helper} from './helper'; export function call(){return helper();}",
+        ),
+        (
+            "mixed.js",
+            "import {helper} from './helper'; export function call(){return helper();}",
+        ),
+        ("broken.ts", "export function invalid( {"),
+        (
+            "unresolved.js",
+            "import {missing} from './absent.js'; export function call(){return missing();}",
+        ),
+    ] {
+        let path = format!("/repo/src/{name}");
+        let mut request = component_request("shared-program", &path, entry);
+        request.retained = true;
+        request.roots.push("/repo/src/helper.ts".into());
+        if name != "typed.ts" {
+            request.roots.reverse();
+        }
+        request.files.insert(
+            "/repo/src/helper.ts".into(),
+            "export function helper(){return 13;}".into(),
+        );
+        // A retained compiler input can participate without being a selected root.
+        request.files.insert(
+            "/repo/src/context.d.ts".into(),
+            "declare const context: number;".into(),
+        );
+        request.files.insert(
+            "/repo/tsconfig.json".into(),
+            r#"{"compilerOptions":{"moduleResolution":"bundler","module":"esnext"}}"#.into(),
+        );
+        let fresh = analyze(request.clone(), sdk.clone()).unwrap();
+        let shared = analyze_for_output(request.clone(), sdk.clone(), false, false, true).unwrap();
+        let projected = |raw: &serde_json::Value| {
+            serde_json::to_value(batch::build(&request, &sdk, raw).unwrap()).unwrap()
+        };
+        let expected = projected(&fresh);
+        let actual = projected(&shared);
+        assert_eq!(expected["subjects"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            expected["terminal"],
+            if matches!(name, "broken.ts" | "unresolved.js") {
+                "refused"
+            } else {
+                "complete"
+            }
+        );
+        if name == "unresolved.js" {
+            assert_eq!(actual["subjects"][1]["subject_id"], "src/unresolved.js");
+            assert!(
+                actual["diagnostics"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|d| d["subject_id"] == "src/unresolved.js"
+                        && d["code"].as_str().unwrap_or("").contains("UNRESOLVED"))
+            );
+        }
+        assert_eq!(actual, expected, "ordinary retained batch drift: {name}");
+    }
+}
+
 fn dynamic_import_request(text: &str) -> Request {
     let mut request = component_request("dynamicImportDev", "/repo/src/target.test.ts", text);
     request.qualified = true;

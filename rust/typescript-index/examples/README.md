@@ -30,6 +30,11 @@ code 1 if any graph, report, freshness verdict or exit sequence differs.
 Inspect `comparison.json` and the per-case output. Time measurements are
 single runs with an empty index, with the reference first.
 
+Pass `--volume` to append four pairs on a 150-file synthetic project.
+Every pair uses a fresh index for each arm. The order alternates and each
+report must identify the edit to `m040`. Compare the median times for
+index and verify separately. All nine small cases still run.
+
 ## What this exercises
 
 The private example occupies the existing analysis executable slot in the
