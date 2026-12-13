@@ -209,6 +209,13 @@ def check_booking(reference, cli, sandbox, env):
     git(root, "commit", "-qm", "booking example")
     base = git(root, "rev-parse", "HEAD")
     scenarios = booking_tasks(cli, root, env)
+    alternate = command(cli, root, env, "task", "create", "--text",
+                        "Fix overbooking when reservations are confirmed concurrently", "--mode", "bugfix", "--json")
+    require(alternate.returncode == 0, "alternate booking task failed")
+    alternate_pack = command(cli, root, env, "context", "prepare", json.loads(alternate.stdout)["id"], "--json")
+    require(alternate_pack.returncode == 0 and any(
+        "handleConfirmReservation" in p["description"] and "remainingCapacity" in p["description"]
+        for p in json.loads(alternate_pack.stdout)["impactPaths"]), "the direct caller was lost")
     original = root / "src/domain/capacity.ts"
     clean = original.read_bytes()
     try:

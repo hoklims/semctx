@@ -103,6 +103,15 @@ pub fn build_mixed_context_pack(rows: &Value, frame: &Value, now: &str) -> Resul
     if seeds.is_empty() {
         return Err(PackError::UnsupportedTask);
     }
+    // A task can name a risk without using the exact capability label
+    // attached to the caller. Include only direct function callers of a
+    // matched operation. Test modules are handled separately below.
+    let callers = calls
+        .iter()
+        .filter(|(_, targets)| !targets.is_disjoint(&seeds))
+        .map(|(&caller, _)| caller)
+        .collect::<Vec<_>>();
+    seeds.extend(callers);
     let routes = paths(&calls, &seeds, &nodes);
     let mut primary = seeds.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
     for route in &routes {
