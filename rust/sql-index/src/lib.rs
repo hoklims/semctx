@@ -22,6 +22,7 @@ pub use acquire::{
     capture_sql_v2_first, capture_staged_sql_reconciliation, project_legacy_head_sql_files,
     project_sql_v2_config, reconstruct_sql_v2_preimage, revalidate_ordinary_local,
 };
+pub use facts::legacy_sql_excluded_by_typescript;
 pub use prototype::run_prototype;
 pub use semctx_index_publication::repository_facts_hash;
 pub use semctx_markdown_index::DocumentProjectionError;

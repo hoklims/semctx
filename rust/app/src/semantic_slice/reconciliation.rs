@@ -50,7 +50,12 @@ pub(in crate::semantic_slice) fn capture_with_inputs(
         }
     }
     let model = json!({"nodes":[goal?],"changes":[change?],"refinementRelations":[]});
-    if let Some(binding) = AuthoredSqlBinding::read(root, &inputs, &model) {
+    // The SQL-only reader would repeat the full Git observation before
+    // rejecting TypeScript. Never use this hint to admit a capture. The
+    // general reader still checks the current seal and every input.
+    let has_typescript = cfg!(feature = "native-only")
+        && semctx_sql_index::legacy_sql_excluded_by_typescript(&canonical);
+    if !has_typescript && let Some(binding) = AuthoredSqlBinding::read(root, &inputs, &model) {
         let raw = binding
             .reconstructed
             .metadata
