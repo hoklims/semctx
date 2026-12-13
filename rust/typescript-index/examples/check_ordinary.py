@@ -12,6 +12,7 @@ import tempfile
 from contextlib import closing
 from pathlib import Path
 
+from check_mixed_regressions import run_cases
 from compare_native import CASES, ROOT, SUFFIX, compare, digest, environment, git, measure, run, stage, write
 
 
@@ -523,6 +524,7 @@ def main():
         require(all(digest(cli.parent / k) == v for k, v in report["candidateArtifacts"].items()),
                 "the application or compiler changed between checks")
         env = environment(sandbox)
+        run_cases(cli, sandbox, env, command, require)
         consumer = check_consumer(reference, cli, sandbox, env)
         write(output / "consumer.json", consumer)
         booking, complete, scenarios = check_booking(reference, cli, sandbox, env)

@@ -10,6 +10,7 @@ pub(super) struct Membership {
     pub test: bool,
     pub ambiguous: bool,
     pub edition: String,
+    pub hidden: bool,
     pub links: Vec<Value>,
 }
 
@@ -102,23 +103,23 @@ fn targets(capture: &CapturedSources, paths: &BTreeSet<&str>) -> Vec<(String, bo
             ("example", "examples/", "autoexamples"),
             ("bench", "benches/", "autobenches"),
         ] {
-            if let Some(entries) = manifest.get(kind).and_then(toml::Value::as_array) {
-                for item in entries {
-                    if let Some(path) = item.get("path").and_then(toml::Value::as_str) {
-                        target(path, kind == "test");
-                    }
-                }
+            let explicit = manifest
+                .get(kind)
+                .and_then(toml::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|item| item.get("path").and_then(toml::Value::as_str));
+            for path in explicit {
+                target(path, kind == "test");
             }
-            if enabled(flag) {
-                for path in paths {
-                    let Some(rel) = path.strip_prefix(&prefix) else {
-                        continue;
-                    };
-                    if rel.strip_prefix(dir).is_some_and(|tail| {
-                        !tail.strip_suffix("/main.rs").unwrap_or(tail).contains('/')
-                    }) {
-                        target(rel, kind == "test");
-                    }
+            if !enabled(flag) {
+                continue;
+            }
+            for rel in paths.iter().filter_map(|path| path.strip_prefix(&prefix)) {
+                if rel.strip_prefix(dir).is_some_and(|tail| {
+                    !tail.strip_suffix("/main.rs").unwrap_or(tail).contains('/')
+                }) {
+                    target(rel, kind == "test");
                 }
             }
         }
@@ -128,56 +129,127 @@ fn targets(capture: &CapturedSources, paths: &BTreeSet<&str>) -> Vec<(String, bo
     result
 }
 
+// The existing structural profile reports the written visibility of a symbol.
+// Before extending it through an inline namespace, keep the full visibility
+// chain. A private segment cannot confer a new public export on a child.
+#[derive(Clone, Copy, Default)]
+struct Route {
+    private: bool,
+    inline: bool,
+}
+
+struct Child {
+    path: String,
+    evidence: Value,
+    route: Route,
+}
+
+struct Module<'a> {
+    symbol: &'a Value,
+    start: usize,
+    end: usize,
+    eligible: bool,
+}
+
+fn identifier(name: &str) -> &str {
+    name.strip_prefix("r#").unwrap_or(name)
+}
+
+fn modules(observed: &Observations) -> Result<BTreeMap<Vec<&str>, Module<'_>>> {
+    let mut modules = BTreeMap::new();
+    for symbol in &observed.symbols {
+        if symbol["rustKind"] != "mod_item" {
+            continue;
+        }
+        let mut scope = array(symbol, "scope")?
+            .iter()
+            .map(|s| s.as_str().map(identifier).ok_or("invalid Rust scope"))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        scope.push(identifier(text(symbol, "name")?));
+        let range = &symbol["range"];
+        let item = Module {
+            symbol,
+            start: range["startOffset"]
+                .as_u64()
+                .ok_or("missing Rust module start")? as usize,
+            end: range["endOffset"]
+                .as_u64()
+                .ok_or("missing Rust module end")? as usize,
+            eligible: !conditional(symbol)
+                && !attribute(symbol, "cfg(")
+                && !attribute(symbol, "path="),
+        };
+        // A repeated declaration cannot identify one unambiguous module.
+        modules
+            .entry(scope)
+            .and_modify(|prior: &mut Module<'_>| prior.eligible = false)
+            .or_insert(item);
+    }
+    Ok(modules)
+}
+
 fn children(
     file: &RustSource,
     observed: &Observations,
-    paths: &BTreeSet<&str>,
-) -> Result<Vec<(String, Value)>> {
+    sources: &BTreeMap<&str, &RustSource>,
+    parent_route: Option<Route>,
+) -> Result<Vec<Child>> {
     let path = &file.rel_path;
     let (parent, leaf) = path
         .rsplit_once('/')
         .map_or((String::new(), path.as_str()), |(dir, leaf)| {
             (format!("{dir}/"), leaf)
         });
-    let dir = if matches!(leaf, "lib.rs" | "main.rs" | "mod.rs") {
+    let dir = if parent_route.is_none() || leaf == "mod.rs" {
         parent
     } else {
         format!("{parent}{}/", leaf.trim_end_matches(".rs"))
     };
+    let modules = modules(observed)?;
     let mut children = Vec::new();
     let mut units = Vec::new();
-    for symbol in &observed.symbols {
-        if symbol["rustKind"] != "mod_item"
-            || !array(symbol, "scope")?.is_empty()
-            || conditional(symbol)
-            || attribute(symbol, "cfg(")
-            || attribute(symbol, "path=")
-        {
+    'module: for (parts, module) in &modules {
+        if !module.eligible {
             continue;
         }
-        let range = &symbol["range"];
-        let start = range["startOffset"]
-            .as_u64()
-            .ok_or("missing Rust module start")? as usize;
-        let end = range["endOffset"]
-            .as_u64()
-            .ok_or("missing Rust module end")? as usize;
         if units.is_empty() {
             units.extend(file.source.encode_utf16());
         }
-        let excerpt = String::from_utf16(units.get(start..end).ok_or("invalid Rust module range")?)
-            .map_err(|e| e.to_string())?;
-        if !excerpt.trim_end().ends_with(';') {
+        let span = units
+            .get(module.start..module.end)
+            .ok_or("invalid Rust module range")?;
+        if span.last() != Some(&u16::from(b';')) {
             continue;
         }
-        let name = text(symbol, "name")?;
-        let candidates = [format!("{dir}{name}.rs"), format!("{dir}{name}/mod.rs")];
-        let found = candidates
-            .iter()
-            .filter(|p| paths.contains(p.as_str()))
-            .collect::<Vec<_>>();
-        if let [child] = found.as_slice() {
-            children.push(((*child).clone(),json!({"filePath":path,"startLine":range["startLine"],"endLine":range["endLine"],"sourceKind":"code","excerpt":excerpt})));
+        // Scope also contains functions, traits and impls. Require a unique,
+        // enclosing mod_item for every prefix, not just matching names.
+        let mut route = parent_route.unwrap_or_default();
+        route.inline |= parts.len() > 1;
+        route.private |= module.symbol["visibility"] != "pub";
+        let mut inner = module;
+        for depth in (1..parts.len()).rev() {
+            let Some(outer) = modules.get(&parts[..depth]) else {
+                continue 'module;
+            };
+            if !outer.eligible || outer.start >= inner.start || outer.end <= inner.end {
+                continue 'module;
+            }
+            route.private |= outer.symbol["visibility"] != "pub";
+            inner = outer;
+        }
+        let base = format!("{dir}{}", parts.join("/"));
+        let mut found = [format!("{base}.rs"), format!("{base}/mod.rs")]
+            .into_iter()
+            .filter(|candidate| sources.contains_key(candidate.as_str()));
+        if let (Some(child), None) = (found.next(), found.next()) {
+            let range = &module.symbol["range"];
+            let excerpt = String::from_utf16(span).map_err(|e| e.to_string())?;
+            children.push(Child {
+                path: child,
+                evidence: json!({"filePath":path,"startLine":range["startLine"],
+                    "endLine":range["endLine"],"sourceKind":"code","excerpt":excerpt}),
+                route,
+            });
         }
     }
     Ok(children)
@@ -199,8 +271,11 @@ pub(super) fn resolve(
         .collect::<BTreeMap<_, _>>();
     let mut owners = BTreeMap::<String, Membership>::new();
     let mut links = Vec::new();
-    let mut pending = targets(capture, &paths);
-    while let Some((path, test, edition)) = pending.pop() {
+    let mut pending = targets(capture, &paths)
+        .into_iter()
+        .map(|(path, test, edition)| (path, test, edition, None::<Route>))
+        .collect::<Vec<_>>();
+    while let Some((path, test, edition, route)) = pending.pop() {
         if let Some(prior) = owners.get_mut(&path) {
             prior.ambiguous = true;
             continue;
@@ -210,12 +285,23 @@ pub(super) fn resolve(
             Membership {
                 test,
                 edition: edition.clone(),
+                hidden: route.is_some_and(|r| r.inline && r.private),
                 ..Default::default()
             },
         );
-        for (child, evidence) in children(sources[path.as_str()], &observations[&path], &paths)? {
-            links.push((path.clone(), child.clone(), evidence));
-            pending.push((child, test, edition.clone()));
+        for child in children(
+            sources[path.as_str()],
+            &observations[&path],
+            &sources,
+            route,
+        )? {
+            // Resolve ambiguity against all selected sources before dropping
+            // malformed files. A parse error cannot select its sibling.
+            if !paths.contains(child.path.as_str()) {
+                continue;
+            }
+            links.push((path.clone(), child.path.clone(), child.evidence));
+            pending.push((child.path, test, edition.clone(), Some(child.route)));
         }
     }
     // A module reached through several targets cannot establish the crate
@@ -255,4 +341,76 @@ pub(super) fn resolve(
             .push(edge);
     }
     Ok(owners)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inline_children_require_an_unambiguous_chain_of_unconditional_modules() {
+        let file = RustSource {
+            rel_path: "src/parent.rs".into(),
+            source: r#"
+                // UTF-16 offsets after 🦀
+                pub mod outer { pub mod r#type { pub mod child; } }
+                mod hidden { pub mod child; }
+                pub mod restricted { pub(crate) mod child; }
+                #[cfg(test)] mod tests { pub mod child; }
+                #[cfg(feature = "x")] mod flag { pub mod child; }
+                #[cfg_attr(test, path = "other")] mod choice { pub mod child; }
+                #[path = "other"] mod redirect { pub mod child; }
+                mod redirected { #[path = "other.rs"] pub mod child; }
+                mod both { pub mod child; }
+                mod duplicate { pub mod child; }
+                mod duplicate {}
+                fn local() { mod child; }
+            "#
+            .into(),
+        };
+        let observed = super::super::extract(std::slice::from_ref(&file)).expect("extract modules");
+        let facts = &observed[&file.rel_path];
+        assert!(!facts.limits.contains_key("parse-error"));
+        let sources = [
+            "src/parent/outer/type/child/mod.rs",
+            "src/parent/hidden/child.rs",
+            "src/parent/restricted/child.rs",
+            "src/parent/tests/child.rs",
+            "src/parent/flag/child.rs",
+            "src/parent/choice/child.rs",
+            "src/parent/redirect/child.rs",
+            "src/parent/redirected/child.rs",
+            "src/parent/both/child.rs",
+            "src/parent/both/child/mod.rs",
+            "src/parent/duplicate/child.rs",
+            "src/parent/local/child.rs",
+            "src/parent/child.rs",
+        ]
+        .into_iter()
+        .map(|name| (name, &file))
+        .collect();
+        let children =
+            children(&file, facts, &sources, Some(Route::default())).expect("resolve modules");
+        let paths = children
+            .iter()
+            .map(|c| (c.path.as_str(), c.route.private))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(
+            paths,
+            BTreeMap::from([
+                ("src/parent/hidden/child.rs", true),
+                ("src/parent/outer/type/child/mod.rs", false),
+                ("src/parent/restricted/child.rs", true)
+            ])
+        );
+        assert!(children.iter().all(|c| c.route.inline));
+        assert_eq!(
+            children
+                .iter()
+                .find(|c| !c.route.private)
+                .expect("public child")
+                .evidence["excerpt"],
+            "pub mod child;"
+        );
+    }
 }

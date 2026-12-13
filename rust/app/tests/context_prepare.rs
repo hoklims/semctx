@@ -104,6 +104,7 @@ struct Fixture {
     _temp: TempDir,
     _git_only_dir: Option<TempDir>,
     _git_config: tempfile::NamedTempFile,
+    #[cfg(unix)]
     temp_root: PathBuf,
     root: PathBuf,
     workspace: PathBuf,
@@ -132,6 +133,7 @@ impl Fixture {
             _temp: temp,
             _git_only_dir,
             _git_config,
+            #[cfg(unix)]
             temp_root,
             root,
             workspace,

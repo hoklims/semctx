@@ -404,12 +404,14 @@ fn execute_verify_inner(
     if config["version"] == 2 {
         let prior = cfg!(feature = "native-analysis-preview")
             .then_some((&status_report, analyzed_semantic_hash.as_str()));
+        #[cfg(feature = "native-analysis-preview")]
+        let allow_working_tree = resolved.range.is_none() || checkout.is_some();
         let health_report = health::observe_with_status_mode(
             &root,
             recovery_mode,
             prior,
             #[cfg(feature = "native-analysis-preview")]
-            checkout.as_ref(),
+            allow_working_tree,
         )?;
         let bound_range = (extra_breaks.is_empty()
             && status_report["verdict"] == "FRESH"
@@ -428,7 +430,7 @@ fn execute_verify_inner(
                 resolved: &resolved,
                 parsed: &parsed,
                 status_before: &status_report,
-                health_report: &health_report,
+                health_report: &health_report.report,
                 extra_breaks: &extra_breaks,
                 ignore_stale_baseline: recovery_mode,
             };
@@ -691,12 +693,14 @@ fn apply_health_preflight(
     report: &mut Value,
     root: &Path,
     config: &Value,
-    health: &Value,
+    observation: &health::Observation,
     parsed: &ParsedDiffChanges,
     bound_range: Option<&source::ResolvedSource>,
 ) -> Result<(), Failure> {
+    let health = &observation.report;
+    // Even a valid historical binding cannot authorize excluded or empty diffs.
     #[cfg(feature = "native-analysis-preview")]
-    if health["binding"]["status"] != "valid" {
+    if !observation.reproduced || health["binding"]["status"] != "valid" {
         append_finding(
             report,
             json!({

@@ -157,8 +157,11 @@ fn facts(
             };
             let evidence=members.iter().map(|(item,_)|json!({"filePath":path,"startLine":item["range"]["startLine"],
                 "endLine":item["range"]["endLine"],"sourceKind":if test_context{"test"}else{"code"}})).collect::<Vec<_>>();
-            let exported =
-                verified && !conditional && !test_context && symbol["visibility"] == "pub";
+            let exported = verified
+                && member.is_some_and(|entry| !entry.hidden)
+                && !conditional
+                && !test_context
+                && symbol["visibility"] == "pub";
             let mut node = json!({"factType":"node","id":id,"kind":role,"name":symbol["name"],"filePath":path,"exported":exported,
                 "evidence":evidence,"tags":[],"metadata":{"language":"rust","scope":scope,"rustKind":symbol["rustKind"],
                 "visibility":symbol["visibility"],"testContext":test_context,"conditional":conditional,"cargoTarget":verified,

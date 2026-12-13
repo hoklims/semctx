@@ -124,21 +124,40 @@ fn binding(snapshot: &IndexHealthSnapshot, plane: &Value, rows: &Value) -> Resul
     )
 }
 
+// This proof is deliberately kept out of the public JSON. Historical
+// diagnostics may be valid even when current verification is inadmissible.
+pub(super) struct Observation {
+    pub(super) report: Value,
+    #[cfg(feature = "native-analysis-preview")]
+    pub(super) reproduced: bool,
+}
+
+impl Observation {
+    fn diagnostic(report: Value) -> Self {
+        Self {
+            report,
+            #[cfg(feature = "native-analysis-preview")]
+            reproduced: false,
+        }
+    }
+}
+
 fn report(
     snapshot: &IndexHealthSnapshot,
     status: &Value,
     config: &Value,
-    #[cfg(feature = "native-analysis-preview")] checkout: Option<&super::verify::RangeCheckout>,
-) -> Result<Value, Failure> {
+    #[cfg(feature = "native-analysis-preview")] allow_working_tree: bool,
+) -> Result<Observation, Failure> {
+    let missing = |plane, binding| Ok(Observation::diagnostic(unavailable(status, plane, binding)));
     let Some(raw) = snapshot.plane_a_index_snapshot.as_deref() else {
-        return Ok(unavailable(status, None, "absent"));
+        return missing(None, "absent");
     };
     let plane = match serde_json::from_str::<Value>(raw) {
         Ok(plane) if shape::plane(&plane) => plane,
-        _ => return Ok(unavailable(status, None, "invalid")),
+        _ => return missing(None, "invalid"),
     };
     let Ok(rows) = decode_repository_facts(snapshot.clone()) else {
-        return Ok(unavailable(status, Some(&plane), "invalid"));
+        return missing(Some(&plane), "invalid");
     };
     if snapshot
         .control_index_snapshot
@@ -147,7 +166,7 @@ fn report(
             serde_json::from_str::<Value>(raw).map_or(true, |control| !shape::control(&control))
         })
     {
-        return Ok(unavailable(status, Some(&plane), "invalid"));
+        return missing(Some(&plane), "invalid");
     }
     #[cfg(feature = "native-analysis-preview")]
     if snapshot.control_index_snapshot.is_none() && plane["sidecar"]["partial"] == true {
@@ -156,11 +175,13 @@ fn report(
         result["partial"] = json!(true);
         result["coverage"] = partial_coverage(entries);
         result["workspace"] = plane["workspace"].clone();
-        result["reasonSummary"] = json!([
-            "BINDING_UNSEALED",
-            "NEGATIVE_COMPLETENESS_MISSING",
-            "POLICY_DENIED"
-        ]);
+        let mut codes = vec![
+            json!("BINDING_UNSEALED"),
+            json!("NEGATIVE_COMPLETENESS_MISSING"),
+            json!("POLICY_DENIED"),
+        ];
+        freshness_reasons(status, &mut codes);
+        result["reasonSummary"] = json!(evaluation::ordered(&codes));
         result["candidates"] = json!(
             entries
                 .iter()
@@ -171,7 +192,7 @@ fn report(
             "negativeEvidenceEligible":false}))
                 .collect::<Vec<_>>()
         );
-        return Ok(result);
+        return Ok(Observation::diagnostic(result));
     }
     let valid = binding(snapshot, &plane, &rows).unwrap_or(false);
     let evidence = policy::Evidence::for_snapshot(
@@ -180,12 +201,26 @@ fn report(
         status,
         config,
         #[cfg(feature = "native-analysis-preview")]
-        checkout,
+        allow_working_tree,
     );
-    // A changed or empty ledger cannot grant its own exclusions.
     #[cfg(feature = "native-analysis-preview")]
-    if config["version"] == 2 && !evidence.reproduced() {
-        return Ok(unavailable(status, Some(&plane), "invalid"));
+    let historical = config["version"] == 2 && !evidence.reproduced();
+    #[cfg(not(feature = "native-analysis-preview"))]
+    let historical = false;
+    if historical {
+        let seal = &status["freshnessSeal"];
+        // A failed replay on current inputs is not historical evidence.
+        // Require an independently observed seal and the full stored binding.
+        let diagnostic = status["verdict"] == "STALE"
+            || config["selectionMode"] == "qualified-static-v1" && status["verdict"] == "FRESH";
+        if !valid
+            || !diagnostic
+            || seal["indexedPlaneAIndexSnapshotHash"] != digest_canonical(&plane)?
+            || seal["indexedRepositoryGraphHash"] != plane["repositoryGraphHash"]
+            || seal["indexedAt"] != plane["capturedAt"]
+        {
+            return missing(Some(&plane), "invalid");
+        }
     }
     let profiles = array(&plane["sidecar"], "capabilityProfiles")?;
     let mut candidates = Vec::new();
@@ -218,7 +253,7 @@ fn report(
             "workspaceUnitId":entry["scope"]["workspaceUnitId"], "selectionDecision":entry["selectionDecision"],
             "analysisOutcome":entry["analysisOutcome"], "selectionReasons":entry["selectionReasons"],
             "analysisReasons":entry["analysisReasons"], "producer":entry["selectedProducer"],
-            "negativeEvidenceEligible":!matching.is_empty() && matching.iter().all(|profile| profile["negativeEvidenceEligible"] == true),
+            "negativeEvidenceEligible":!historical && !matching.is_empty() && matching.iter().all(|profile| profile["negativeEvidenceEligible"] == true),
         }));
     }
     let evaluations = evaluation::evaluate_all(&plane, status, config, &evidence)?;
@@ -246,7 +281,8 @@ fn report(
         .iter()
         .filter(|candidate| candidate["selectionDecision"] == "selected")
         .collect();
-    let insufficient = !valid
+    let insufficient = historical
+        || !valid
         || ambiguous
         || selected
             .iter()
@@ -294,7 +330,7 @@ fn report(
         "producer":profile["producer"], "completenessClaim":profile["completenessClaim"],
         "negativeEvidenceEligible":profile["negativeEvidenceEligible"], "label":profile["label"],
     })).collect();
-    Ok(json!({
+    let report = json!({
         "schemaVersion":1, "kind":"index_health", "capturedAt":plane["capturedAt"],
         "binding":{"status":if valid { "valid" } else { "invalid" }, "sidecarDigest":plane["sidecarDigest"], "workspaceDigest":plane["workspaceDigest"]},
         "freshness":freshness(status), "coverage":{"status":if insufficient { "insufficient" } else if partial { "partial" } else { "complete" },
@@ -302,7 +338,12 @@ fn report(
             "analyzed":count("analyzed"), "disabled":count("disabled"), "unsupported":count("unsupported"), "failed":count("failed")},
         "candidates":candidates, "capabilities":capabilities, "workspace":plane["workspace"],
         "evaluations":evaluations, "reasonSummary":evaluation::ordered(&codes),
-    }))
+    });
+    Ok(Observation {
+        report,
+        #[cfg(feature = "native-analysis-preview")]
+        reproduced: evidence.reproduced(),
+    })
 }
 
 pub(crate) fn observe(root: &Path) -> Result<Value, Failure> {
@@ -311,16 +352,17 @@ pub(crate) fn observe(root: &Path) -> Result<Value, Failure> {
         false,
         None,
         #[cfg(feature = "native-analysis-preview")]
-        None,
+        true,
     )
+    .map(|observation| observation.report)
 }
 
 pub(super) fn observe_with_status_mode(
     root: &Path,
     ignore_stale_baseline: bool,
     prior: Option<(&Value, &str)>,
-    #[cfg(feature = "native-analysis-preview")] checkout: Option<&super::verify::RangeCheckout>,
-) -> Result<Value, Failure> {
+    #[cfg(feature = "native-analysis-preview")] allow_working_tree: bool,
+) -> Result<Observation, Failure> {
     let root = semctx_index_publication::canonical_repository_path(root)?;
     let config = match load_config(&root) {
         Ok(config) => config,
@@ -329,11 +371,11 @@ pub(super) fn observe_with_status_mode(
                 .downcast_ref::<super::CodedFailure>()
                 .is_some_and(|error| error.code == "CONFIG_NOT_FOUND") =>
         {
-            return Ok(unavailable(
+            return Ok(Observation::diagnostic(unavailable(
                 &status::observe_with_stale_gate(&root, ignore_stale_baseline)?,
                 None,
                 "absent",
-            ));
+            )));
         }
         Err(error) => return Err(error),
     };
@@ -355,7 +397,7 @@ pub(super) fn observe_with_status_mode(
         before,
         &config,
         #[cfg(feature = "native-analysis-preview")]
-        checkout,
+        allow_working_tree,
     )?;
     if cfg!(feature = "native-analysis-preview") {
         // A commit, edit or semantic change during a compiler replay must

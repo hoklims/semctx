@@ -28,20 +28,18 @@ pub(crate) fn retain_mixed(
     }
     let mut subjects = BTreeMap::new();
     let mut inputs = BTreeSet::new();
-    let mut known = BTreeSet::new();
+    let mut known = BTreeMap::new();
     for row in candidates {
         let path = crate::text(row, "relPath")?;
         retained::check_relative(path)?;
-        if !known.insert(path) {
+        let excluded = row["reason"] == "EXCLUDE_MATCH";
+        if known.insert(path, excluded).is_some() {
             return Err("duplicate native candidate".into());
         }
         let name = path.rsplit('/').next().unwrap_or(path);
-        if compiler_configuration(name) && name != "node_modules"
+        let configuration = compiler_configuration(name) && name != "node_modules"
             || name == "pyproject.toml" && config["languages"]["python"] == "on"
-            || name == "Cargo.toml" && config["languages"]["rust"] == "on"
-        {
-            inputs.insert(path);
-        }
+            || name == "Cargo.toml" && config["languages"]["rust"] == "on";
         if row["selectionDecision"] == "selected" {
             if row["reason"] != "SELECTED" || row.get("analysisOutcome").is_some() {
                 return Err(format!("unsupported mixed selection: {path}"));
@@ -49,13 +47,19 @@ pub(crate) fn retain_mixed(
             subjects.insert(path, crate::text(row, "language")?);
         } else if row["selectionDecision"] != "excluded"
             || row["analysisOutcome"] != "not_applicable"
+            || !(excluded || row["reason"] == "INCLUDE_MISS")
         {
             return Err(format!("unsupported exclusion: {path}"));
         } else if !partial
             && (matches!(row["language"].as_str(), Some("typescript" | "javascript"))
-                || inputs.contains(path) && row["reason"] == "EXCLUDE_MATCH")
+                || configuration && excluded)
         {
             return Err(format!("outside captured compiler scope: {path}"));
+        }
+        // INCLUDE_MISS may still describe a configuration input. EXCLUDE_MATCH
+        // also excludes the path from workspace and dependency resolution.
+        if configuration && !excluded {
+            inputs.insert(path);
         }
     }
     for p in discovery["dependencies"]
@@ -63,10 +67,14 @@ pub(crate) fn retain_mixed(
         .ok_or("missing resolution inputs")?
     {
         let path = p.as_str().ok_or("invalid dependency path")?;
-        if !known.contains(path) {
-            return Err(format!("dependency outside captured inventory: {path}"));
+        match known.get(path) {
+            Some(false) => {
+                inputs.insert(path);
+            }
+            Some(true) if partial => continue,
+            Some(true) => return Err(format!("explicitly excluded dependency: {path}")),
+            None => return Err(format!("dependency outside captured inventory: {path}")),
         }
-        inputs.insert(path);
     }
     let mut tree = CapturedTree::default();
     let rust_enabled = cfg!(feature = "partial-rust") && config["languages"]["rust"] == "on";
@@ -141,4 +149,55 @@ pub(crate) fn retain_mixed(
         "native-mixed-preview"
     };
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn excluded_inputs_stay_unread_even_when_probed_as_dependencies() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = normal_root(temp.path().canonicalize().unwrap()).unwrap();
+        let config = json!({"repositoryRoot":root, "version":2, "selectionMode":"globs-v1",
+            "languages":{"typescript":"on","python":"on","rust":"on"}});
+        fs::write(root.join("main.ts"), "export const x = 1;").unwrap();
+        fs::write(root.join("package.json"), "{}").unwrap();
+        fs::create_dir(root.join("hidden")).unwrap();
+        let hidden = [
+            "hidden/package.json",
+            "hidden/tsconfig.json",
+            "hidden/Cargo.toml",
+            "hidden/pyproject.toml",
+            "hidden/resolver.json",
+        ];
+        let mut candidates = vec![
+            json!({"relPath":"main.ts","language":"typescript","selectionDecision":"selected","reason":"SELECTED"}),
+            json!({"relPath":"package.json","language":"unknown","selectionDecision":"excluded","analysisOutcome":"not_applicable","reason":"INCLUDE_MISS"}),
+        ];
+        for path in hidden {
+            fs::write(root.join(path), [0xff]).unwrap();
+            candidates.push(json!({"relPath":path,"language":"unknown","selectionDecision":"excluded","analysisOutcome":"not_applicable","reason":"EXCLUDE_MATCH"}));
+        }
+        let mut discovery = json!({"candidates":candidates,"files":[{"relPath":"main.ts","language":"typescript","role":"source","content":"export const x = 1;"}],
+            "dependencies":["hidden/tsconfig.json","hidden/resolver.json"]});
+        let captured = retain_mixed(&root, &config, &discovery, true, true).unwrap();
+        assert_eq!(captured.files.len(), 2);
+        assert!(
+            captured
+                .files
+                .keys()
+                .any(|name| name.ends_with("/package.json"))
+        );
+        assert!(
+            retain_mixed(&root, &config, &discovery, true, false)
+                .is_err_and(|e| e.starts_with("outside captured compiler scope:"))
+        );
+        discovery["dependencies"] = json!(["unlisted.json"]);
+        assert!(
+            retain_mixed(&root, &config, &discovery, true, true)
+                .is_err_and(|e| e.starts_with("dependency outside captured inventory:"))
+        );
+    }
 }

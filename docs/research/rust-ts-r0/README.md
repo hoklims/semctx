@@ -47,6 +47,17 @@ threeOS354, reserved23/26 and R0 remain pending. No global admission, public
 assembly or qualification freeze follows. The [current CI/publication rules](resumption/owner-ci-rules-20261019.json)
 continue to govern milestone pushes; this tranche supplies no full `verify:pr` result.
 
+## Public development scope, 2026-12-14
+
+Correct the five review findings about diagnostic history, navigation
+reasons, declaration eligibility, excluded manifests and inline Rust
+modules. Exercise the exact reindexed working tree separately from committed
+ranges. Estimate one optimized local build per corrected candidate, six
+regression scenarios, four public comparison targets, the four local project
+snapshots, self-indexing, affected PR checks and an external review of the
+aggregate change. Prepare the updated source proposal offline. No reserved
+cases, formal queries, protocol activation or release are part of these tests.
+
 ## Public development scope, 2026-12-13
 
 The next public increment targets ordinary v2 indexing on four local source

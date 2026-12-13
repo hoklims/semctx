@@ -377,6 +377,18 @@ pub(crate) fn build_bound_sidecar(
         {
             return Err("unexpected declaration fact".into());
         }
+        if declaration && capture.mixed() {
+            // The pinned compiler has checked syntax and bound the file bytes.
+            // Keep its file node in the graph, but only navigation may publish
+            // declaration outlines or claim a completed analysis for this scope.
+            parts.ledger.push(json!({
+                "candidateIdentity": format!("{language}:{relative}"), "scope": source_scope,
+                "selectionDecision": "selected", "analysisOutcome": "unsupported",
+                "selectionReasons": [], "analysisReasons": ["SOURCE_DECLARATION_FILE_UNSUPPORTED"]
+            }));
+            input.insert(relative, source);
+            continue;
+        }
         let offset = parts.profiles.len();
         append_batch(
             &mut parts,

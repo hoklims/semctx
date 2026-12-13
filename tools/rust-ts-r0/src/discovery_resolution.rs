@@ -5,6 +5,7 @@ struct ConfinedFs {
     base: Rc<dyn Fs>,
     root: PathBuf,
     logical_root: PathBuf,
+    exclusions: Option<Rc<glob::Globs>>,
     outside: RefCell<BTreeSet<String>>,
     errors: RefCell<Vec<String>>,
     probes: RefCell<Vec<serde_json::Value>>,
@@ -13,14 +14,21 @@ struct ConfinedFs {
 impl ConfinedFs {
     fn admitted(&self, path: &str) -> bool {
         let target = lexical(Path::new(&resolver_path(path)));
-        if !target.starts_with(&self.logical_root) {
+        let Ok(logical) = target.strip_prefix(&self.logical_root) else {
             return false;
-        }
+        };
         match physical(&target) {
-            Ok(actual) if actual.starts_with(&self.root) => true,
-            Ok(_) => {
-                self.outside.borrow_mut().insert(path.into());
-                false
+            Ok(actual) => {
+                let Ok(resolved) = actual.strip_prefix(&self.root) else {
+                    self.outside.borrow_mut().insert(path.into());
+                    return false;
+                };
+                self.exclusions.as_ref().is_none_or(|patterns| {
+                    let visible = |relative: &Path| {
+                        path_text(relative).is_ok_and(|name| !patterns.matches(&name))
+                    };
+                    visible(logical) && (logical == resolved || visible(resolved))
+                })
             }
             Err(error) => {
                 self.errors.borrow_mut().push(error);
@@ -147,11 +155,13 @@ pub(super) fn outside(
     path: &Path,
     specifier: &str,
     probes: &mut Vec<serde_json::Value>,
+    exclusions: Option<&Rc<glob::Globs>>,
 ) -> Result<bool, String> {
     let fs = Rc::new(ConfinedFs {
         base: ts_goport::frontend::vfs::osvfs_fs(),
         root: root.to_path_buf(),
         logical_root: PathBuf::from(resolver_path(&path_text(root)?)),
+        exclusions: exclusions.cloned(),
         outside: RefCell::new(BTreeSet::new()),
         errors: RefCell::new(vec![]),
         probes: RefCell::new(vec![]),

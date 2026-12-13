@@ -148,6 +148,7 @@ fn boundary(
     path: &Path,
     text: &str,
     probes: &mut Vec<serde_json::Value>,
+    exclusions: Option<&Rc<glob::Globs>>,
 ) -> Result<Option<&'static str>, String> {
     let filename = path_text(path)?;
     let kind = match path.extension().and_then(|s| s.to_str()) {
@@ -204,7 +205,9 @@ fn boundary(
         if !target.starts_with(root) || !physical(&target)?.starts_with(root) {
             return Ok(Some(reason));
         }
-        if reason == "IMPORT_OUTSIDE_REPOSITORY" && resolution::outside(root, path, name, probes)? {
+        if reason == "IMPORT_OUTSIDE_REPOSITORY"
+            && resolution::outside(root, path, name, probes, exclusions)?
+        {
             return Ok(Some(reason));
         }
     }
@@ -315,7 +318,14 @@ fn observe_paths(
         return Err("DISCOVERY_LANGUAGE_UNKNOWN".into());
     }
     let included = glob::Globs::new(&config.include)?;
-    let excluded = glob::Globs::new(&config.exclude)?;
+    let excluded = Rc::new(glob::Globs::new(&config.exclude)?);
+    // Keep the qualified and legacy resolvers unchanged. Ordinary v2 must
+    // respect the same exclusions before the resolver opens a package file.
+    let resolver_exclusions = (config.version == 2
+        && !qualified_physical
+        && retained_paths.is_none()
+        && !config.exclude.is_empty())
+    .then_some(&excluded);
     let root = descriptor
         .repository_root
         .canonicalize()
@@ -434,7 +444,13 @@ fn observe_paths(
         reads.push(serde_json::json!({"path":path_text(&path)?,"raw_bytes_sha256":identity::digest_bytes(&bytes)}));
         let content = String::from_utf8_lossy(&bytes).into_owned();
         if ["typescript", "javascript"].contains(&lang)
-            && let Some(reason) = boundary(&root, &path, &content, &mut resolution_probes)?
+            && let Some(reason) = boundary(
+                &root,
+                &path,
+                &content,
+                &mut resolution_probes,
+                resolver_exclusions,
+            )?
         {
             let mut row = candidate;
             row["analysisOutcome"] = serde_json::json!("failed");

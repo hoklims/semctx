@@ -97,20 +97,31 @@ impl NativeReplay {
         plane: &Value,
         status: &Value,
         config: &Value,
-        checkout: Option<&super::super::verify::RangeCheckout>,
+        allow_working_tree: bool,
     ) -> Option<Self> {
         use semctx_canonical::digest_canonical;
         let config_version = config["version"].as_u64()?;
+        let seal = &status["freshnessSeal"];
+        // DIRTY_KNOWN describes the *same* captured working tree, not
+        // arbitrary changes since indexing. Range verification has its own
+        // checkout proof and never inherits working-tree eligibility.
+        let exact_edit = allow_working_tree
+            && config_version == 2
+            && status["verdict"] == "DIRTY_KNOWN"
+            && status["reasons"] == json!(["WORKING_TREE_DIRTY"])
+            && seal["workingDiffHash"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+            && seal["workingDiffHash"] == seal["indexedWorkingDiffHash"];
         if !matches!(config_version, 1 | 2)
             || (config_version == 2 && config["selectionMode"] != "globs-v1")
             || (config_version == 1 && config.get("selectionMode").is_some())
             || config.get("analysisProfile").is_some()
-            || status["verdict"] != "FRESH" && checkout.is_none()
+            || status["verdict"] != "FRESH" && !exact_edit
             || status["canRunHighRiskControl"] != true
         {
             return None;
         }
-        let seal = &status["freshnessSeal"];
         let head = seal["indexedHeadCommit"].as_str()?;
         if seal["headAtCapture"] != head || seal["indexedAt"] != plane["capturedAt"] {
             return None;
@@ -164,15 +175,13 @@ impl Evidence {
         _plane: &Value,
         _status: &Value,
         _config: &Value,
-        #[cfg(feature = "native-analysis-preview")] checkout: Option<
-            &super::super::verify::RangeCheckout,
-        >,
+        #[cfg(feature = "native-analysis-preview")] allow_working_tree: bool,
     ) -> Self {
         Self {
             binding,
             #[cfg(feature = "native-analysis-preview")]
             native: if binding {
-                NativeReplay::reproduce(_plane, _status, _config, checkout)
+                NativeReplay::reproduce(_plane, _status, _config, allow_working_tree)
             } else {
                 None
             },
@@ -180,6 +189,10 @@ impl Evidence {
     }
 
     pub(super) fn admitted(&self, version: &Value, scope: &Value, kind: &str) -> bool {
+        #[cfg(feature = "native-analysis-preview")]
+        if version == 2 && !self.reproduced() {
+            return false;
+        }
         let dialect = &scope["dialectVersion"];
         #[cfg(feature = "native-analysis-preview")]
         if matches!(version.as_u64(), Some(1 | 2))
@@ -391,7 +404,7 @@ mod tests {
                 &json!({"verdict":status,"canRunHighRiskControl":true}),
                 &json!({"version":2,"selectionMode":mode}),
                 #[cfg(feature = "native-analysis-preview")]
-                None,
+                false,
             );
             assert!(!evidence.admitted(&json!(2), &scope, "function"));
         }

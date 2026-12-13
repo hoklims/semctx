@@ -353,20 +353,16 @@ pub(crate) fn process(input: &Value, bundle: &Path, pin: Option<&str>) -> Result
     )?;
     if retained.partial() {
         sidecar["partial"] = json!(true);
-    }
-    if retained.multi_language() {
         if let Some(batch) = batch {
             sidecar["declarationOutlines"] = batch["declarations"].clone();
         }
-        if retained.mixed() {
-            sidecar["ordinaryMixed"] = json!(true);
-            if !sidecar["discoveryLedger"].as_array().is_some_and(|rows| {
-                rows.iter().any(|e| {
-                    e["selectionDecision"] == "selected" && e["analysisOutcome"] == "analyzed"
-                })
-            }) {
-                return Err("ordinary index has no analyzed sources".into());
-            }
+    } else if retained.mixed() {
+        sidecar["ordinaryMixed"] = json!(true);
+        if !sidecar["discoveryLedger"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|e| e["selectionDecision"] == "selected" && e["analysisOutcome"] == "analyzed")
+        }) {
+            return Err("ordinary index has no analyzed sources".into());
         }
     }
     let repository = text(&sidecar["scope"], "repositoryIdentity")?;
