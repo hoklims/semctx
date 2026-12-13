@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
 mod declarations;
+mod mixed;
+pub use mixed::build_mixed_context_pack;
 mod render;
 mod task;
 

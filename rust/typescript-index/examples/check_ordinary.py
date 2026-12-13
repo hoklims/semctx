@@ -155,6 +155,47 @@ def check_consumer(reference, cli, sandbox, env):
     return row
 
 
+def booking_tasks(cli, root, env):
+    index = command(cli, root, env, "index", "--json")
+    require(index.returncode == 0 and json.loads(index.stdout)["indexed"], "initial full booking index failed")
+    results = []
+    for case in json.loads((root / "semctx-bench.json").read_bytes())["cases"]:
+        frame = command(cli, root, env, "task", "create", "--text", case["task"], "--mode", case["mode"], "--json")
+        require(frame.returncode == 0, "native task creation failed " + frame.stderr.decode()[:160])
+        task_id = json.loads(frame.stdout)["id"]
+        packs = []
+        for _ in range(2):
+            prepared = command(cli, root, env, "context", "prepare", task_id, "--json")
+            require(prepared.returncode == 0, "native context preparation failed " + prepared.stderr.decode()[:160])
+            pack = json.loads(prepared.stdout)
+            require(pack["taskFrame"]["id"] == task_id, "stale task frame")
+            del pack["generatedAt"]
+            packs.append(pack)
+        expected = case["expect"]
+        require(not expected["mustBeDeterministic"] or packs[0] == packs[1], "nondeterministic context")
+        pack = packs[0]
+        reads = [r["path"] for r in pack["recommendedReads"]]
+        tests = [t["filePath"] for t in pack["relevantTests"]]
+        statuses = [c["verificationStatus"] for c in pack["authoritativeClaims"] + pack["hardConstraints"]]
+        require(set(expected["requiredReads"]) <= set(reads), "missing required read")
+        require(set(expected["forbiddenReads"]).isdisjoint(reads), "decoy or outdated document recommended")
+        require(set(expected["forbiddenAuthoritativeStatuses"]).isdisjoint(statuses), "disputed authority")
+        require(set(expected.get("requiredTests", [])) <= set(tests), "missing test")
+        impact = expected.get("requiredImpactPathContains", [])
+        require(not impact or any(all(name in route["description"] for name in impact)
+                                  for route in pack["impactPaths"]), "missing call chain")
+        require(all(fragment in json.dumps(pack["contradictions"]).lower()
+                    for fragment in expected.get("requiredContradictions", [])), "missing contradiction")
+        ids = {ev["id"] for ev in pack["evidence"]}
+        require(all(r["evidenceIds"] and set(r["evidenceIds"]) <= ids for r in pack["recommendedReads"]),
+                "read without evidence")
+        results.append({"case": case["id"], "reads": reads, "tests": tests,
+                        "calls": [p["description"] for p in pack["impactPaths"]],
+                        "contradictions": [c["id"] for c in pack["contradictions"]],
+                        "stableIgnoringGenerationTime": True})
+    return results
+
+
 def check_booking(reference, cli, sandbox, env):
     root = sandbox / "booking"
     example = ROOT / "examples/sample-typescript-repo"
@@ -167,6 +208,17 @@ def check_booking(reference, cli, sandbox, env):
     git(root, "add", ".")
     git(root, "commit", "-qm", "booking example")
     base = git(root, "rev-parse", "HEAD")
+    scenarios = booking_tasks(cli, root, env)
+    original = root / "src/domain/capacity.ts"
+    clean = original.read_bytes()
+    try:
+        original.write_bytes(clean + b"\n// stale input\n")
+        stale = command(cli, root, env, "task", "create", "--text", "Audit capacity accounting", "--json")
+        require(stale.returncode != 0 and not stale.stdout, "task creation consumed a stale mixed graph")
+    finally:
+        original.write_bytes(clean)
+    (root / ".semctx").rename(sandbox / "booking-tasks")
+    write(root / ".semctx/config.json", config)
     path = "src/domain/capacity.ts"
     src = root / path
     write(src, src.read_text(encoding="utf-8").replace("sum + r.seats", "sum + 1"))
@@ -211,7 +263,7 @@ def check_booking(reference, cli, sandbox, env):
     original, native = declarations("booking-public"), declarations("booking-native")
     require(original == native and len(native) == 2 and native[0][1] != native[1][1],
             "distinct local booking statements were lost")
-    return row, complete
+    return row, complete, scenarios
 
 
 def check_partial(cli, sandbox, env):
@@ -275,7 +327,8 @@ def main():
         env = environment(sandbox)
         consumer = check_consumer(reference, cli, sandbox, env)
         write(output / "consumer.json", consumer)
-        booking, complete = check_booking(reference, cli, sandbox, env)
+        booking, complete, scenarios = check_booking(reference, cli, sandbox, env)
+        write(output / "booking-tasks.json", scenarios)
         write(output / "booking.json", booking)
         write(output / "booking-full.json", complete)
         write(output / "partial.json", check_partial(cli, sandbox, env))

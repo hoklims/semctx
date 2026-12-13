@@ -127,7 +127,13 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let database = checkpointed_database_path(root).ok()?;
     let index = capture_index_generation(&database).ok()?;
     let rows = index.raw_repository_rows().ok()?;
-    let facts = decode_index_fact_rows(rows.nodes, rows.edges, rows.evidence, rows.claims).ok()?;
+    let facts = match decode_index_fact_rows(rows.nodes, rows.edges, rows.evidence, rows.claims) {
+        Ok(facts) => facts,
+        #[cfg(feature = "native-analysis-preview")]
+        Err(_) => crate::context_prepare::mixed_facts(root, &index)?,
+        #[cfg(not(feature = "native-analysis-preview"))]
+        Err(_) => return None,
+    };
     let invariants: Vec<_> = facts["graph"]["nodes"]
         .as_array()?
         .iter()

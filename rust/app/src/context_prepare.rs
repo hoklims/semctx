@@ -17,6 +17,32 @@ const ISO_MILLISECONDS: &[time::format_description::BorrowedFormatItem<'static>]
     "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
 );
 
+#[cfg(feature = "native-analysis-preview")]
+pub(crate) fn mixed_facts(
+    root: &Path,
+    generation: &semctx_index_write::IndexGeneration,
+) -> Option<Value> {
+    let metadata = generation.metadata();
+    let expected = metadata.get("indexed_repository_graph_hash")?;
+    let (report, observed) = crate::index_repository::status::observe_graph(root).ok()?;
+    if report["verdict"] != "FRESH"
+        || report["canRunHighRiskControl"] != true
+        || report["freshnessSeal"]["repositoryGraphHash"] != expected.as_str()
+    {
+        return None;
+    }
+    let rows = observed?.facts;
+    let nodes = rows["graph"]["nodes"].as_array()?;
+    if !nodes.iter().any(|n| n["kind"] == "function")
+        || !nodes
+            .iter()
+            .any(|n| matches!(n["kind"].as_str(), Some("document" | "migration")))
+    {
+        return None;
+    }
+    Some(rows)
+}
+
 pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let utf8 = args
         .iter()
@@ -85,13 +111,26 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             .iter()
             .any(|node| node.get("kind").is_some_and(|kind| kind == "function"))
     {
-        let facts =
-            decode_index_fact_rows(rows.nodes, rows.edges, rows.evidence, rows.claims).ok()?;
-        let build = match config_version {
-            ConfigVersion::V1 => build_typescript_context_pack,
-            ConfigVersion::V2 => build_python_context_pack,
-        };
-        build(&facts, inputs.task_frame(), &now, "none")
+        let decoded = decode_index_fact_rows(rows.nodes, rows.edges, rows.evidence, rows.claims);
+        match decoded {
+            Ok(facts) => {
+                let build = match config_version {
+                    ConfigVersion::V1 => build_typescript_context_pack,
+                    ConfigVersion::V2 => build_python_context_pack,
+                };
+                build(&facts, inputs.task_frame(), &now, "none")
+            }
+            #[cfg(feature = "native-analysis-preview")]
+            Err(_) if config_version == ConfigVersion::V1 => {
+                let generation = semctx_index_write::capture_index_generation(&database).ok()?;
+                if !inputs.matches_generation(&generation) {
+                    return None;
+                }
+                let facts = mixed_facts(&root, &generation)?;
+                semctx_context_pack::build_mixed_context_pack(&facts, inputs.task_frame(), &now)
+            }
+            Err(_) => return None,
+        }
     } else {
         let facts =
             decode_sql_fact_rows(rows.nodes, rows.edges, rows.evidence, rows.claims).ok()?;

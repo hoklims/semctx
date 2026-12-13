@@ -75,6 +75,15 @@ the default scope including the documentation and migration. It checks
 the two distinct statements and all five sources of a shared invariant. The
 private compiler supplies per-source observations separately from the
 merged graph. The original `--batch` output stays unchanged.
+
+The private mixed-graph reader also runs both tasks from the example's
+`semctx-bench.json`. It links recorded capabilities, invariants, functions,
+tests, documents and migrations. Context preparation requires fresh graph
+evidence. The result is a navigation aid and makes no authoritative claim.
+Compare two preparations of the same task after removing only the generation
+timestamp. Preserve the contradictory notes separately from the recommended
+reads and check every recommended source against its evidence.
+
 Regular indexing refuses qualified selection, other selected languages,
 declarations, multi-package workspaces, unsupported project
 settings, diagnostic-bearing batches and source drift. A single worker is

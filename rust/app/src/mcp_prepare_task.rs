@@ -60,12 +60,21 @@ pub(crate) fn prepare(root: &Path, task: &str, mode: Option<&str>) -> Result<Val
     }
     let declaration_graph =
         version == ConfigVersion::V2 || rows.nodes.iter().any(|node| node["kind"] == "function");
-    let facts = if declaration_graph {
+    let decoded = if declaration_graph {
         decode_index_fact_rows(rows.nodes, rows.edges, rows.evidence, rows.claims)
     } else {
         decode_sql_fact_rows(rows.nodes, rows.edges, rows.evidence, rows.claims)
-    }
-    .map_err(|_| PrepareError::Unsupported)?;
+    };
+    let (facts, mixed) = match decoded {
+        Ok(facts) => (facts, false),
+        #[cfg(feature = "native-analysis-preview")]
+        Err(_) if declaration_graph && version == ConfigVersion::V1 => (
+            crate::context_prepare::mixed_facts(root, &generation)
+                .ok_or(PrepareError::Unsupported)?,
+            true,
+        ),
+        Err(_) => return Err(PrepareError::Unsupported),
+    };
     let invariants = facts["graph"]["nodes"]
         .as_array()
         .ok_or(PrepareError::Internal)?
@@ -78,7 +87,12 @@ pub(crate) fn prepare(root: &Path, task: &str, mode: Option<&str>) -> Result<Val
         .map_err(|_| PrepareError::Internal)?;
     let frame = extract_raw_task(task, mode, &invariants, &now);
     let task_id = frame["id"].as_str().ok_or(PrepareError::Internal)?;
-    let declaration_pack = if declaration_graph {
+    let declaration_pack = if mixed {
+        Some(
+            semctx_context_pack::build_mixed_context_pack(&facts, &frame, &now)
+                .map_err(|_| PrepareError::Unsupported)?,
+        )
+    } else if declaration_graph {
         let build = match version {
             ConfigVersion::V1 => build_typescript_context_pack,
             ConfigVersion::V2 => build_python_context_pack,
