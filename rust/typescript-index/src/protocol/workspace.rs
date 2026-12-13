@@ -7,12 +7,17 @@ use std::path::Path;
 
 pub(super) fn layout(sources: &CapturedSources) -> Result<Value> {
     let mut packages = BTreeMap::new();
+    let mut conflicts = BTreeSet::new();
     let mut patterns = Vec::new();
     let mut candidates = Vec::new();
     let mut diagnostics = Vec::new();
     for (path, contents) in &sources.files {
         let path = Path::new(path);
-        if path.file_name().and_then(|s| s.to_str()) != Some("package.json") {
+        let leaf = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or("invalid captured path")?;
+        if !matches!(leaf, "package.json" | "pyproject.toml" | "Cargo.toml") {
             continue;
         }
         let path = path
@@ -21,14 +26,37 @@ pub(super) fn layout(sources: &CapturedSources) -> Result<Value> {
             .to_str()
             .ok_or("invalid package path")?
             .replace('\\', "/");
-        let root = path.strip_suffix("/package.json").unwrap_or(".");
+        let root = path.rsplit_once('/').map_or(".", |(parent, _)| parent);
+        #[cfg(feature = "partial-index")]
+        if leaf != "package.json" {
+            let Ok(value) = contents.parse::<toml::Table>() else {
+                diagnostics.push(json!({"code":"AMBIGUOUS_LAYOUT","roots":[root],"message":"Unreadable project manifest","evidence":[]}));
+                continue;
+            };
+            let section = if leaf == "Cargo.toml" {
+                "package"
+            } else {
+                "project"
+            };
+            if let Some(name) = value
+                .get(section)
+                .and_then(|t| t.get("name"))
+                .and_then(toml::Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                let evidence =
+                    json!({"manifestPath":path,"field":format!("{section}.name"),"value":name});
+                register(&mut packages, &mut conflicts, root, name, evidence);
+            }
+            continue;
+        }
         let Ok(value) = serde_json::from_str::<Value>(contents) else {
             diagnostics.push(json!({"code":"AMBIGUOUS_LAYOUT","roots":[root],"message":"Unreadable package manifest","evidence":[]}));
             continue;
         };
         if let Some(identity) = value["name"].as_str().filter(|n| !n.trim().is_empty()) {
             let evidence = json!({"manifestPath":path,"field":"name","value":identity});
-            packages.insert(root.to_owned(), (identity.to_owned(), vec![evidence]));
+            register(&mut packages, &mut conflicts, root, identity, evidence);
         }
         let members = &value["workspaces"];
         if members.is_null() {
@@ -61,6 +89,12 @@ pub(super) fn layout(sources: &CapturedSources) -> Result<Value> {
                 p.ends_with("/*"),
                 json!({"manifestPath":path,"field":format!("{key}[{i}]"),"value":p}),
             ));
+        }
+    }
+    for root in conflicts {
+        if let Some((_, evidence)) = packages.remove(&root) {
+            diagnostics.push(json!({"code":"AMBIGUOUS_LAYOUT","roots":[root],
+                "message":"Different package names at one root","evidence":evidence}));
         }
     }
     let mut groups = BTreeMap::<String, Vec<String>>::new();
@@ -117,6 +151,22 @@ pub(super) fn layout(sources: &CapturedSources) -> Result<Value> {
     let nodes=packages.into_iter().filter(|(root,_)|!ignored.contains(root))
         .map(|(root,(name,evidence))|json!({"id":format!("workspace:{root}"),"kind":"package","root":root,"identity":name,"evidence":evidence})).collect::<Vec<_>>();
     Ok(json!({"nodes":nodes,"candidates":candidates,"diagnostics":diagnostics}))
+}
+
+fn register(
+    packages: &mut BTreeMap<String, (String, Vec<Value>)>,
+    conflicts: &mut BTreeSet<String>,
+    root: &str,
+    identity: &str,
+    evidence: Value,
+) {
+    let (name, records) = packages
+        .entry(root.to_owned())
+        .or_insert_with(|| (identity.to_owned(), Vec::new()));
+    if name != identity {
+        conflicts.insert(root.to_owned());
+    }
+    records.push(evidence);
 }
 
 fn parent<'a>(nodes: &'a [Value], path: &str) -> Option<&'a Value> {

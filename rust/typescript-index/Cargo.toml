@@ -6,7 +6,7 @@ rust-version = "1.95"
 publish = false
 
 [features]
-partial-index = ["dep:semctx-python-extract"]
+partial-index = ["dep:semctx-python-extract", "dep:toml"]
 partial-rust = ["partial-index", "dep:semctx-rust-extract"]
 
 [dependencies]
@@ -21,4 +21,5 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "=0.10.9"
 tempfile = "3"
+toml = { version = "=1.2.3", optional = true }
 unicode-normalization = "0.1"

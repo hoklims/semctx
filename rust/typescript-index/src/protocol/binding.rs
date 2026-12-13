@@ -312,6 +312,13 @@ pub(super) fn validate(
             let id = text(issue, "subject_id")?;
             let outcome = match text(issue, "code")? {
                 code if code.starts_with("SOURCE_PARSE_ERROR:") => "failed",
+                code if code.starts_with("SOURCE_CONFIGURATION_")
+                    && [".ts", ".tsx", ".cts", ".mts"]
+                        .iter()
+                        .any(|suffix| id.ends_with(suffix)) =>
+                {
+                    "failed"
+                }
                 _ => return Err("unsupported partial compiler diagnosis".into()),
             };
             if issue["code"] != issue["message"] {

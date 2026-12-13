@@ -207,12 +207,13 @@ def exercise_rust(root, output, native, env, report, original, tracked):
     profiles = current["rustProfiles"]
     require(profiles and all(p["negativeEvidenceEligible"] is False and p["completenessClaim"] == "partial"
             and p["resolutionSemantics"] == "rust-structural-v1" for p in profiles), "Rust scope overclaim")
-    symbols = sum(k.startswith("sym:rust:") for k in current["nodes"])
-    require(symbols and all("mod:" + k.removeprefix("rust:") in current["nodes"]
+    symbols = sum(k.startswith("sym:") and k.split(":", 3)[2].endswith(".rs") for k in current["nodes"])
+    require(symbols and all(any(prefix + k.removeprefix("rust:") in current["nodes"]
+                                for prefix in ("mod:", "test:"))
                             for k, v in rust.items() if v["analysisOutcome"] == "analyzed"),
             "missing Rust source nodes")
-    require(any(k.startswith("sym:rust:function:rust/rust-extract/src/extractor.rs:") and ":extract_rust:" in k
-                for k in current["nodes"]), "missing extract_rust declaration")
+    require("sym:function:rust/rust-extract/src/extractor.rs:extract_rust" in current["nodes"],
+            "missing extract_rust declaration")
     saved = digest(database)
     for name, args in [("status", ["status", "--json"]), ("health", ["index-health", "--json"]),
                        ("verify", ["verify", "diff", "--format", "json"])]:

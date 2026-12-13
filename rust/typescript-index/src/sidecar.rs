@@ -421,7 +421,14 @@ pub(crate) fn build_bound_sidecar(
     if let Some(discovery) = discovered {
         if capture.partial() {
             #[cfg(feature = "partial-index")]
-            partial::append(&mut parts, &mut input, &repository, &coordinates, discovery)?;
+            partial::append(
+                &mut parts,
+                &mut input,
+                &repository,
+                &coordinates,
+                discovery,
+                capture,
+            )?;
             #[cfg(not(feature = "partial-index"))]
             return Err("partial indexing is unavailable in this build".into());
         }

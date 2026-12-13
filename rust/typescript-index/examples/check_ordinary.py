@@ -341,6 +341,55 @@ def check_partial(cli, sandbox, env):
     return summary["coverage"]
 
 
+def check_mixed_navigation(cli, root, env):
+    root.mkdir()
+    git(root, "init", "-q")
+    write(root / ".git/info/exclude", ".semctx/\n")
+    config = json.loads((ROOT / "packages/core/src/config-defaults-v1.json").read_bytes())
+    config.update(version=2, selectionMode="globs-v1", include=["**/*.{ts,mjs,rs,py}"], exclude=[],
+                  languages={"typescript": "on", "javascript": "on", "rust": "on", "python": "on"})
+    write(root / ".semctx/config.json", config)
+    write(root / "src/value.ts", "export function value() { return 1; }\n")
+    write(root / "src/index.ts", "export {value} from './value';\n")
+    write(root / "test/check.test.ts", "import {value} from '../src/index';\nvalue();\n")
+    write(root / "extra.mjs", "export const valid = true;\n")
+    write(root / "bad/tsconfig.json", {"extends": "./absent.json"})
+    write(root / "bad/helper.ts", "export const other = 1;\n")
+    write(root / "lib/pyproject.toml", '[project]\nname = "tool"\n')
+    write(root / "lib/source.py", "from inputs import *\n")
+    write(root / "crate/Cargo.toml", '[package]\nname="sample"\nversion="1.0.0"\nedition="2021"\n')
+    write(root / "crate/src/lib.rs", "pub mod child;\npub struct Item;\nimpl Item {}\nimpl Item {}\n")
+    write(root / "crate/src/child.rs", "pub struct Child;\n#[cfg(test)]\nmod tests { pub struct Hidden; }\n")
+    write(root / "crate/orphan.rs", "pub struct Detached;\n")
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "mixed navigation")
+    outcome = command(cli, root, env, "index", "--allow-partial", "--json")
+    require(outcome.returncode == 0, "mixed navigation failed " + outcome.stderr.decode()[:250])
+    summary = json.loads(outcome.stdout)
+    require(summary["partial"] and summary["canRunHighRiskControl"] is False, "mixed control overclaim")
+    database = root / ".semctx/semctx.db"
+    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        nodes = {k: (exported, json.loads(refs)) for k, exported, refs in
+                 conn.execute("select id, exported, evidence from nodes")}
+        edges = set(conn.execute("select kind, from_id, to_id from edges"))
+        plane = json.loads(conn.execute("select value from meta where key='plane_a_index_snapshot_v1'").fetchone()[0])
+    require(("imports", "mod:src/index.ts", "mod:src/value.ts") in edges, "re-export lost")
+    require(("covers", "test:test/check.test.ts", "sym:function:src/value.ts:value") in edges,
+            "test through re-export lost")
+    require(("imports", "mod:crate/src/lib.rs", "mod:crate/src/child.rs") in edges, "Cargo module lost")
+    require(nodes["sym:type:crate/src/child.rs:Child"][0] == 1
+            and nodes["sym:type:crate/src/child.rs:tests.Hidden"][0] == 0
+            and nodes["sym:type:crate/orphan.rs:Detached"][0] == 0, "unproven Rust export")
+    require(len(nodes["sym:symbol:crate/src/lib.rs:impl Item"][1]) == 2, "split impl evidence lost")
+    require({n["identity"] for n in plane["workspace"]["nodes"]} == {"tool", "sample"}, "TOML packages lost")
+    limits = {r["subject"]: r for r in summary["limitations"]}
+    require(limits["typescript:bad/helper.ts"]["outcome"] == "failed"
+            and any(s.startswith("SOURCE_CONFIGURATION_INVALID:") for s in limits["typescript:bad/helper.ts"]["reasons"]),
+            "unavailable inherited configuration was hidden")
+    require(any(s.startswith("star-import:") for s in limits["python:lib/source.py"]["reasons"]),
+            "Python wildcard was treated as a complete binding")
+
+
 def check_windows_checkout(cli, root, env, version):
     root.mkdir()
     git(root, "init", "-q")
@@ -412,6 +461,7 @@ def main():
         write(output / "booking.json", booking)
         write(output / "booking-full.json", complete)
         write(output / "partial.json", check_partial(cli, sandbox, env))
+        check_mixed_navigation(cli, sandbox / "mixed-navigation", env)
         if SUFFIX == ".exe":
             for version in [1, 2]:
                 check_windows_checkout(cli, sandbox / f"checkout-v{version}", env, version)

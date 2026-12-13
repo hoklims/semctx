@@ -32,7 +32,10 @@ pub(crate) fn retain_partial(
             return Err("duplicate native candidate".into());
         }
         let name = path.rsplit('/').next().unwrap_or(path);
-        if compiler_configuration(name) && name != "node_modules" {
+        if compiler_configuration(name) && name != "node_modules"
+            || name == "pyproject.toml" && config["languages"]["python"] == "on"
+            || name == "Cargo.toml" && config["languages"]["rust"] == "on"
+        {
             inputs.insert(path);
         }
         if row["selectionDecision"] == "selected" {

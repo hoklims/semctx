@@ -1,4 +1,5 @@
 //! Structural observations only. Imports and calls need a separate resolver.
+mod layout;
 use super::{Coordinates, Result, SidecarParts, append_batch, array, canonical_facts, scope, text};
 use semctx_rust_extract::{RustSource, extract_rust};
 use serde_json::{Value, json};
@@ -41,42 +42,126 @@ fn extract(files: &[RustSource]) -> Result<BTreeMap<String, Observations>> {
     Ok(by_path)
 }
 
-fn facts(path: &str, repository: &str, test: bool, symbols: &[Value]) -> Result<Vec<Value>> {
-    let module = format!("mod:{path}");
+fn in_context(symbol: &Value, containers: &[(u64, u64)]) -> bool {
+    let range = &symbol["range"];
+    containers.iter().any(|&(start, end)| {
+        range["startOffset"].as_u64().is_some_and(|p| p >= start)
+            && range["endOffset"].as_u64().is_some_and(|p| p <= end)
+    })
+}
+
+fn facts(
+    path: &str,
+    repository: &str,
+    member: Option<&layout::Membership>,
+    symbols: &[Value],
+) -> Result<Vec<Value>> {
+    let verified = member.is_some_and(|entry| !entry.ambiguous);
+    let test = member.is_some_and(|entry| entry.test && !entry.ambiguous);
+    let (kind, prefix, source_kind) = if test {
+        ("test", "test", "test")
+    } else {
+        ("module", "mod", "code")
+    };
+    let module = format!("{prefix}:{path}");
     let leaf = path.rsplit('/').next().ok_or("empty Rust file name")?;
-    let kind = if test { "test" } else { "code" };
-    let at = json!([{"filePath":path,"startLine":1,"sourceKind":kind}]);
+    let at = json!([{"filePath":path,"startLine":1,"sourceKind":source_kind}]);
     let mut result = vec![
-        json!({"factType":"node","id":module,"kind":"module","name":leaf,"filePath":path,
-            "evidence":at,"tags":[],"metadata":{"language":"rust"}}),
+        json!({"factType":"node","id":module,"kind":kind,"name":leaf,"filePath":path,
+            "evidence":at,"tags":[],"metadata":{"language":"rust","cargoTarget":verified}}),
         json!({"factType":"edge","from":module,"to":repository,"kind":"belongs_to","evidence":at,"metadata":{}}),
     ];
-    let mut keys = BTreeSet::new();
+    if let Some(entry) = member {
+        result.extend(entry.links.iter().cloned());
+    }
+    let mut conditions = Vec::new();
+    let mut tests = Vec::new();
     for symbol in symbols {
-        let start = symbol["range"]["startLine"]
+        let start = symbol["range"]["startOffset"]
             .as_u64()
             .ok_or("missing Rust start")?;
-        let end = symbol["range"]["endLine"]
+        let end = symbol["range"]["endOffset"]
             .as_u64()
             .ok_or("missing Rust end")?;
-        let offset = symbol["range"]["startOffset"]
-            .as_u64()
-            .ok_or("missing Rust offset")?;
+        if layout::conditional(symbol) {
+            conditions.push((start, end));
+        }
+        if layout::attribute(symbol, "cfg(test)]") || symbol["kind"] == "test" {
+            tests.push((start, end));
+        }
+    }
+    let test_id = format!("test:{path}");
+    if !test && !tests.is_empty() {
+        result.push(json!({"factType":"node","id":test_id,"kind":"test","name":format!("{leaf} inline tests"),"filePath":path,
+            "evidence":[{"filePath":path,"startLine":1,"sourceKind":"test"}],"tags":[],"metadata":{"language":"rust","testKind":"inline"}}));
+        result.push(json!({"factType":"edge","from":test_id,"to":module,"kind":"belongs_to","evidence":at,"metadata":{}}));
+    }
+    let mut groups = BTreeMap::<String, Vec<_>>::new();
+    for symbol in symbols {
         let scope = array(symbol, "scope")?
             .iter()
             .map(|part| part.as_str().ok_or("invalid Rust scope"))
             .collect::<std::result::Result<Vec<_>, _>>()?
-            .join("::");
+            .join(".");
         let name = text(symbol, "name")?;
         let role = text(symbol, "kind")?;
-        let id = format!("sym:rust:{role}:{path}:{scope}:{name}:{offset}");
-        if !keys.insert(id.clone()) {
-            return Err("duplicate Rust symbol identity".into());
+        let qualified = if scope.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{scope}.{name}")
+        };
+        let base = format!("sym:{role}:{path}:{qualified}");
+        groups.entry(base).or_default().push((symbol, scope));
+    }
+    let mut keys = BTreeSet::new();
+    for (base, group) in groups {
+        // Distinct impl blocks for the same type share the public symbol.
+        // Keep all of their evidence. Never merge across test or cfg scopes.
+        let merge_impls = group.len() > 1
+            && group.iter().all(|(item, _)| {
+                item["rustKind"] == "impl_item"
+                    && !in_context(item, &conditions)
+                    && in_context(item, &tests) == in_context(group[0].0, &tests)
+            });
+        for (i, (symbol, scope)) in group.iter().enumerate() {
+            if merge_impls && i > 0 {
+                break;
+            }
+            let id = if group.len() == 1 || merge_impls {
+                base.clone()
+            } else {
+                format!("{base}#{}", i + 1)
+            };
+            if !keys.insert(id.clone()) {
+                return Err("duplicate Rust symbol identity".into());
+            }
+            let test_context = test || in_context(symbol, &tests);
+            let conditional = in_context(symbol, &conditions);
+            let role = text(symbol, "kind")?;
+            let range = &symbol["range"];
+            let members = if merge_impls {
+                &group[..]
+            } else {
+                &group[i..=i]
+            };
+            let evidence=members.iter().map(|(item,_)|json!({"filePath":path,"startLine":item["range"]["startLine"],
+                "endLine":item["range"]["endLine"],"sourceKind":if test_context{"test"}else{"code"}})).collect::<Vec<_>>();
+            let exported =
+                verified && !conditional && !test_context && symbol["visibility"] == "pub";
+            let mut node = json!({"factType":"node","id":id,"kind":role,"name":symbol["name"],"filePath":path,"exported":exported,
+                "evidence":evidence,"tags":[],"metadata":{"language":"rust","scope":scope,"rustKind":symbol["rustKind"],
+                "visibility":symbol["visibility"],"testContext":test_context,"conditional":conditional,"cargoTarget":verified,
+                "startOffset":range["startOffset"],"endOffset":range["endOffset"]}});
+            if merge_impls {
+                let fields = node["metadata"]
+                    .as_object_mut()
+                    .ok_or("missing Rust metadata")?;
+                fields.remove("startOffset");
+                fields.remove("endOffset");
+            }
+            result.push(node);
+            result.push(json!({"factType":"edge","kind":"declares","from":if test_context{&test_id}else{&module},"to":id,"metadata":{},"evidence":evidence}));
         }
-        let evidence = json!([{"filePath":path,"startLine":start,"endLine":end,"sourceKind":if role=="test"{"test"}else{kind}}]);
-        result.push(json!({"factType":"node","id":id,"kind":role,"name":name,"filePath":path,
-            "evidence":evidence,"tags":[],"metadata":{"language":"rust","scope":scope,"syntax":symbol["rustKind"],"visibility":symbol["visibility"]}}));
-        result.push(json!({"factType":"edge","kind":"declares","from":module,"to":id,"metadata":{},"evidence":evidence}));
     }
     Ok(result)
 }
@@ -87,6 +172,7 @@ pub(super) fn append(
     repository: &str,
     coords: &Coordinates,
     discovery: &Value,
+    capture: &crate::CapturedSources,
 ) -> Result<()> {
     let selected = array(discovery, "files")?
         .iter()
@@ -105,6 +191,7 @@ pub(super) fn append(
         })
         .collect::<Result<Vec<_>>>()?;
     let mut observations = extract(&files)?;
+    let membership = layout::resolve(capture, &files, &observations)?;
     let producer = Coordinates {
         config: coords.config.clone(),
         schema: coords.schema.clone(),
@@ -117,6 +204,9 @@ pub(super) fn append(
         let file_scope = scope(repository, &[path], &source, "rust", None)?;
         let failed = item.limits.contains_key("parse-error");
         let mut reasons = vec!["RUST_STRUCTURE_ONLY".to_owned()];
+        if membership.get(path).is_none_or(|m| m.ambiguous) {
+            reasons.push("RUST_CRATE_MEMBERSHIP_UNPROVEN".into());
+        }
         reasons.extend(
             item.limits
                 .iter()
@@ -131,7 +221,7 @@ pub(super) fn append(
                 canonical_facts(facts(
                     path,
                     repository,
-                    record["role"] == "test",
+                    membership.get(path),
                     &item.symbols,
                 )?)?,
             )?;

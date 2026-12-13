@@ -103,7 +103,14 @@ JavaScript, Markdown, SQL, Python and Rust under v2 glob selection. TypeScript
 declaration outlines bind top-level syntax and explicit export names to
 source digests. They do not prove executable behavior. Rust uses the existing
 pinned Tree-sitter grammar via Wasmtime. Its structural observations retain
-unresolved import and call counts and macro limits. Python star imports
+unresolved import and call counts and macro limits. Conventional Cargo
+targets and unambiguous `mod` declarations establish local ownership. Files
+without a proven target retain structural observations with an explicit
+limitation. Public type claims exclude test and conditional sources. Multiple
+implementation blocks retain their joint identity and source ranges.
+Mixed JavaScript and TypeScript projects follow re-exports for test edges.
+Invalid inherited configuration is reported even when syntax is available.
+Python star imports
 retain a limitation on imported names. Parse failures remain visible.
 
 The partial source and configuration limit is 32 MiB, or 40 MiB for a Rust

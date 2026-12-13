@@ -1608,6 +1608,7 @@ fn analyze_for_output(
     let mut dynamic_imports = BTreeSet::new();
     let mut partial_subjects = Vec::new();
     let mut declarations = BTreeMap::new();
+    let mut partial_configs = BTreeMap::new();
 
     let mut outlines = BTreeMap::new();
     let captured_files = fs.files.clone();
@@ -1654,12 +1655,23 @@ fn analyze_for_output(
             return Err(format!("source not loaded: {path}"));
         }
         if partial {
-            partial_subjects.push(partial_subject(
-                file,
-                &relative,
-                &roles[&relative],
-                &frontend,
-            ));
+            let mut subject = partial_subject(file, &relative, &roles[&relative], &frontend);
+            // A mixed capture can retain useful syntax even when the nearest
+            // tsconfig inherits from a missing file. Never count that source
+            // as successfully configured. Resolution is directory-specific.
+            if javascript_enabled && subject["outcome"] == "analyzed" && !ast::is_in_js_file(file) {
+                let directory = ts_goport::frontend::tspath::get_directory_path(path);
+                if !partial_configs.contains_key(&directory) {
+                    let config = configuration::inspect(fs.clone(), path, &repository_root)?;
+                    partial_configs.insert(directory.clone(), config.reasons);
+                }
+                let issues = &partial_configs[&directory];
+                if !issues.is_empty() {
+                    subject["outcome"] = serde_json::json!("failed");
+                    subject["reasons"] = serde_json::json!(issues);
+                }
+            }
+            partial_subjects.push(subject);
         } else {
             outlines.insert(relative.clone(),serde_json::json!({"outline":outline::outline(file,&ast::source_file_text(file),&relative),"moduleLinks":outline::module_links(file,&ast::source_file_text(file))}));
         }
@@ -1684,9 +1696,9 @@ fn analyze_for_output(
         let mut raw = program::with_type_checker_for_file(file, move |checker| {
             let context = ordinary::ExtractionContext {
                 repository_root: &root,
-                // Preserve the published ordinary TS-only import and
-                // coverage rules while still using the captured resolver.
-                static_module_links: static_module_links && !partial,
+                // Mixed projects include re-exports and follow test bindings
+                // through barrels. Preserve the TS-only import rules.
+                static_module_links: static_module_links && (!partial || javascript_enabled),
                 retained: retained && !partial,
                 javascript_enabled,
                 captured_files: Some(&captured),

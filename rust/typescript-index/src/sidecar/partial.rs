@@ -11,6 +11,7 @@ pub(super) fn append(
     repository: &str,
     coords: &Coordinates,
     discovery: &Value,
+    _capture: &crate::CapturedSources,
 ) -> Result<()> {
     let mut files = Vec::new();
     for file in array(discovery, "files")? {
@@ -28,7 +29,7 @@ pub(super) fn append(
         }
     }
     #[cfg(feature = "partial-rust")]
-    super::rust::append(parts, input, repository, coords, discovery)?;
+    super::rust::append(parts, input, repository, coords, discovery, _capture)?;
     if files.is_empty() {
         return Ok(());
     }
