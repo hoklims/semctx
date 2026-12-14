@@ -629,7 +629,120 @@ def run_cases(cli, sandbox, env, command, require, cases=None):
         blocked_recording(root, db, "ambiguous Cargo layout")
 
 
-    for case in (history, dirty, navigation, declarations, excluded, inline_rust, cjs, node_next,
+    def config_parent():
+        files = {**mixed, "tsconfig.json": {"extends": "./base.json"},
+                 "base.json": {"compilerOptions": {"target": "ES2022"}}}
+        for partial in (False, True):
+            root = setup("inheritance-" + str(partial), files)
+            db = index(root, partial)
+            ledger = snapshot(db)["sidecar"]["discoveryLedger"]
+            require(any(e["candidateIdentity"] == "typescript:src/value.ts" and e["analysisOutcome"] == "analyzed"
+                        for e in ledger), "valid JSON parent lost")
+            with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+                require(conn.execute("select 1 from nodes where id='sym:function:src/value.ts:value'").fetchone(),
+                        "valid inherited configuration lost symbols")
+            write(root / "base.json", {"compilerOptions": {"target": "broken"}})
+            if not partial:
+                health = observe(root, "index-health", "--json", expected=3)
+                require(health["freshness"]["verdict"] == "STALE", "change to parent missed")
+            ledger = snapshot(index(root, partial))["sidecar"]["discoveryLedger"]
+            require(any(e["candidateIdentity"] == "typescript:src/value.ts" and e["analysisOutcome"] == "failed"
+                        and any(s.startswith("SOURCE_CONFIGURATION_INVALID:6046") for s in e["analysisReasons"])
+                        for e in ledger), "invalid inherited configuration was ignored")
+
+    def package_patterns():
+        for i, pattern in enumerate((["./packages/*"], ["../escape"], "invalid", ["!packages/fixtures"], ["packages/**"])):
+            files = {**mixed, "package.json": {"name": "app", "workspaces": pattern},
+                     "packages/lib/package.json": {"name": "lib"}, "packages/lib/index.ts": value}
+            for partial in (False, True):
+                root = setup(f"patterns-{i}-{partial}", files)
+                db = index(root, partial)
+                workspace = snapshot(db)["workspace"]
+                identities = {item["identity"] for item in workspace["nodes"]}
+                require(identities == ({"lib"} if i == 2 else {"app", "lib"}),
+                        "package pattern hid a valid package or admitted a malformed one")
+                if i == 0:
+                    require(not workspace["diagnostics"], "relative package glob refused")
+                    child = next(e for e in workspace["nodes"] if e["identity"] == "lib")
+                    require({"field": "workspaces[0]", "value": "./packages/*", "manifestPath": "package.json"}
+                            in child["evidence"], "workspace declaration was not bound")
+                else:
+                    require(any(item["code"] == "AMBIGUOUS_LAYOUT" for item in workspace["diagnostics"]),
+                            "unsupported package pattern not disclosed")
+                    if not partial:
+                        blocked_recording(root, db, "unsafe package pattern")
+
+    def missing_reference_data():
+        for name, query in (("absent", "delete from meta"), ("invalid", "update meta set value='{}'")):
+            root = setup("references-" + name, mixed)
+            db = index(root, partial=True)
+            initial = observe(root, "index-health", "--json", expected=3)
+            require(initial["binding"]["status"] == "absent" and initial["coverage"]["analyzed"] == 2,
+                    "intact navigation data was not exposed")
+            with closing(sqlite3.connect(db)) as conn:
+                changed = conn.execute(query + " where key='plane_a_unresolved_reference_index_v1'").rowcount
+                require(changed == 1, "missing reference metadata fixture")
+                conn.commit()
+            saved = digest(db)
+            health = observe(root, "index-health", "--json", expected=3)
+            require(health["binding"]["status"] == "invalid" and "BINDING_INVALID" in health["reasonSummary"]
+                    and not health["candidates"] and health["coverage"]["analyzed"] == 0
+                    and digest(db) == saved, "trusted missing or invalid references")
+
+    def incomplete_members():
+        for i, pattern in enumerate(("packages/**", "{apps,packages}/*", "packages/@(a|b)")):
+            files = {**mixed, "package.json": {"name": "app", "workspaces": ["packages/*", pattern]},
+                     "packages/a/package.json": {"name": "shared"}, "packages/a/value.ts": value,
+                     "packages/nested/b/package.json": {"name": "shared"}, "packages/nested/b/copy.ts": value}
+            for partial in (False, True):
+                root = setup(f"incomplete-members-{i}-{partial}", files)
+                db = index(root, partial)
+                workspace = snapshot(db)["workspace"]
+                require({e["identity"] for e in workspace["nodes"]} == {"app"},
+                        "a partially understood list decided a conflict")
+                problems = [d for d in workspace["diagnostics"] if d["code"] == "AMBIGUOUS_LAYOUT"]
+                require(any(set(d["roots"]) == {"packages/a", "packages/nested/b"} for d in problems)
+                        and any(d["roots"] == [pattern] for d in problems), "missing pattern or collision warning")
+                if not partial:
+                    blocked_recording(root, db, "incomplete members")
+
+    def negated_member():
+        for i, patterns in enumerate((["packages/*", "!packages/fixtures"], ["!packages/fixtures", "packages/*"])):
+            files = {**mixed, "package.json": {"name": "app", "workspaces": patterns},
+                     "packages/fixtures/package.json": {"name": "shared"},
+                     "packages/fixtures/value.ts": value, "other/package.json": {"name": "shared"},
+                     "other/copy.ts": value}
+            for partial in (False, True):
+                root = setup(f"negation-{i}-{partial}", files)
+                db = index(root, partial)
+                workspace = snapshot(db)["workspace"]
+                require({e["identity"] for e in workspace["nodes"]} == {"app"},
+                        "a negated root won a duplicate identity")
+                problems = [d for d in workspace["diagnostics"] if d["code"] == "AMBIGUOUS_LAYOUT"]
+                require(any(set(d["roots"]) == {"packages/fixtures", "other"} for d in problems),
+                        "duplicate identity was not reported")
+                if not partial:
+                    blocked_recording(root, db, "negated package")
+
+    def config_chain():
+        files = {**mixed, "tsconfig.json": {"extends": "./settings/intermediate.json"},
+                 "settings/intermediate.json": '{"extends":"../base.json", /* comment */}\n',
+                 "base.json": {"compilerOptions": {"target": "ES2022"}}}
+        for partial in (False, True):
+            for exclude in ([], ["base.json"]):
+                root = setup(f"parents-{partial}-{len(exclude)}", files, exclude)
+                plane = snapshot(index(root, partial))
+                item = next(e for e in plane["sidecar"]["discoveryLedger"]
+                            if e["candidateIdentity"] == "typescript:src/value.ts")
+                if exclude:
+                    require(item["analysisOutcome"] == "failed"
+                            and any(s.startswith("SOURCE_CONFIGURATION_INVALID:5083") for s in item["analysisReasons"]),
+                            "excluded parent was accepted")
+                else:
+                    require(item["analysisOutcome"] == "analyzed", "valid inherited parent was lost")
+
+    for case in (incomplete_members, negated_member, config_chain, config_parent, package_patterns, missing_reference_data,
+                 history, dirty, navigation, declarations, excluded, inline_rust, cjs, node_next,
                  stale_baseline, failed_files, workspace, unsupported_rust, task_scope,
                  divergent, javascript_config, rust_off, ambiguous_record, semantic_history, recovered_import,
                  ts_only_config, historical_v1, damaged_navigation, overlapping_targets,

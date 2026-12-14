@@ -97,6 +97,14 @@ fn binding(snapshot: &IndexHealthSnapshot, plane: &Value, rows: &Value) -> Resul
             .as_deref()
             .ok_or("missing control snapshot")?,
     )?;
+    Ok(stored_digests_match(plane, rows)?
+        && shape::control(&control)
+        && control["schemaVersion"] == 2
+        && control["planeAIndexSnapshotHash"] == digest_canonical(plane)?
+        && references_match(snapshot, plane)?)
+}
+
+fn references_match(snapshot: &IndexHealthSnapshot, plane: &Value) -> Result<bool, Failure> {
     let references: Value = serde_json::from_str(
         snapshot
             .unresolved_reference_index
@@ -117,13 +125,8 @@ fn binding(snapshot: &IndexHealthSnapshot, plane: &Value, rows: &Value) -> Resul
             .encode_utf16()
             .cmp(right["edgeId"].as_str().unwrap_or_default().encode_utf16())
     });
-    Ok(stored_digests_match(plane, rows)?
-        && shape::control(&control)
-        && control["schemaVersion"] == 2
-        && control["planeAIndexSnapshotHash"] == digest_canonical(plane)?
-        && references["schemaVersion"] == 1
+    Ok(references["schemaVersion"] == 1
         && references["kind"] == "plane_a_unresolved_reference_index"
-        && references["references"].is_array()
         && references["indexHash"] == digest_canonical(&json!(ordered_references))?
         && plane["unresolvedReferenceIndexHash"] == references["indexHash"])
 }
@@ -260,7 +263,9 @@ fn report(
     if snapshot.control_index_snapshot.is_none() && plane["sidecar"]["partial"] == true {
         // A navigation index has no control seal. Check its local digests
         // before projecting any stored diagnostics, without granting authority.
-        if !stored_digests_match(&plane, &rows).unwrap_or(false) {
+        if !stored_digests_match(&plane, &rows).unwrap_or(false)
+            || !references_match(snapshot, &plane).unwrap_or(false)
+        {
             return missing(Some(&plane), "invalid");
         }
         let entries = array(&plane["sidecar"], "discoveryLedger")?;
@@ -621,6 +626,79 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
 #[cfg(all(test, feature = "native-analysis-preview"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn navigation_requires_the_published_reference_index_before_projection() {
+        let rows = json!({"graph":{"nodes":[],"edges":[]},"claims":[],"evidence":[]});
+        let digest = digest_canonical(&rows).unwrap();
+        let scope = json!({"repositoryIdentity":"repo:example","language":"typescript",
+            "sourceStateDigest":digest,"selectedPathSetDigest":digest,"selectedPaths":["api.d.ts"]});
+        let sidecar = json!({"schemaVersion":1,"partial":true,"scope":scope,
+            "producerConfigurationDigest":digest,"factSchemaDigest":digest,"sourceDigest":digest,
+            "capabilityProfiles":[],"producerResults":[],"factBatches":[],
+            "discoveryLedger":[{"candidateIdentity":"typescript:api.d.ts","scope":scope,
+                "selectionDecision":"selected","analysisOutcome":"unsupported",
+                "selectionReasons":[],"analysisReasons":[]}]});
+        let workspace = json!({"schemaVersion":1,"repositoryId":"repo:example","nodes":[],
+            "edges":[],"candidates":[],"diagnostics":[]});
+        let references = json!([{"edgeId":"edge:documents:6ad26b4d","kind":"documents",
+            "from":"doc:README.md","to":"cap:missing","missing":"cap:missing"}]);
+        let metadata = semctx_index_publication::prepare_plane_a_with_head(
+            &rows,
+            &sidecar,
+            &workspace,
+            &references,
+            "2026-01-01T00:00:00.000Z",
+            None,
+        )
+        .unwrap()
+        .metadata;
+        let mut snapshot = IndexHealthSnapshot {
+            plane_a_index_snapshot: metadata.get("plane_a_index_snapshot_v1").cloned(),
+            unresolved_reference_index: metadata
+                .get("plane_a_unresolved_reference_index_v1")
+                .cloned(),
+            control_index_snapshot: None,
+            observed_hunk_index: None,
+            attestation_index: None,
+            schema_version: None,
+            nodes: vec![],
+            edges: vec![],
+            evidence: vec![],
+            claims: vec![],
+        };
+        let status = json!({"verdict":"UNSEALED","canRunHighRiskControl":false,"reasons":["INDEX_SNAPSHOT_MISSING"]});
+        let inspect = |snapshot: &IndexHealthSnapshot| {
+            let observation = report(snapshot, &status, &json!({"version":2}), true).unwrap();
+            assert!(!observation.reproduced);
+            observation.report
+        };
+        let good = inspect(&snapshot);
+        assert_eq!(good["binding"]["status"], "absent");
+        assert_eq!(good["coverage"]["candidates"], 1);
+        let mut altered: Value =
+            serde_json::from_str(snapshot.unresolved_reference_index.as_deref().unwrap()).unwrap();
+        altered["references"] = json!([]);
+        let stale_hash = altered.to_string();
+        altered["indexHash"] = json!(digest_canonical(&altered["references"]).unwrap());
+        for raw in [
+            None,
+            Some("{".into()),
+            Some(stale_hash),
+            Some(altered.to_string()),
+        ] {
+            snapshot.unresolved_reference_index = raw;
+            let invalid = inspect(&snapshot);
+            assert_eq!(invalid["binding"]["status"], "invalid");
+            assert_eq!(
+                invalid["reasonSummary"],
+                json!(["BINDING_INVALID", "CURRENT_STATE_UNSEALED"])
+            );
+            assert_eq!(invalid["candidates"], json!([]));
+            assert_eq!(invalid["coverage"]["analyzed"], 0);
+            assert!(invalid["workspace"].is_null());
+        }
+    }
 
     #[test]
     fn navigation_requires_matching_sidecar_workspace_and_graph_digests() {

@@ -3,6 +3,8 @@
 use super::*;
 use std::collections::BTreeSet;
 
+mod inheritance;
+
 const BYTES: usize = 32 * 1024 * 1024;
 pub(crate) fn retain_mixed(
     root: &Path,
@@ -144,16 +146,7 @@ pub(crate) fn retain_mixed(
     if !subjects.is_empty() {
         return Err("incomplete mixed discovery".into());
     }
-    for path in inputs {
-        let full = root.join(path);
-        let source = limited_file(root, &full, MAX_FILE_BYTES)?;
-        tree.bytes += source.len();
-        if tree.bytes > limit {
-            return Err("mixed compiler capture exceeds configured size limit".into());
-        }
-        tree.compiler_inputs
-            .insert(path_text(&full)?.replace('\\', "/"), source);
-    }
+    inheritance::capture(root, inputs, &known, sensitive, &mut tree, limit)?;
     let mut result = finish_capture(root.into(), config.clone(), sensitive, tree, true)?;
     result.id = if partial {
         "native-partial-preview"

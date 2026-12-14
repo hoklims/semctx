@@ -14,9 +14,17 @@ fn member_pattern(
     index: usize,
     pattern: &str,
 ) -> Result<(String, bool, Value)> {
-    let base = pattern.strip_suffix("/*").unwrap_or(pattern);
-    if base.contains(['*', '!', '?', '[', ']', '\\', ':', '\0', '\r', '\n'])
-        || base.split('/').any(|s| matches!(s, "" | "." | ".."))
+    // Resolve package.json's relative prefix without rewriting the evidence
+    // or accepting parent traversal, absolute paths or unsupported globs.
+    let relative = if matches!(field, "workspaces" | "workspaces.packages") {
+        pattern.strip_prefix("./").unwrap_or(pattern)
+    } else {
+        pattern
+    };
+    let base = relative.strip_suffix("/*").unwrap_or(relative);
+    if base.contains([
+        '*', '!', '?', '[', ']', '{', '}', '(', ')', '|', '\\', ':', '\0', '\r', '\n',
+    ]) || base.split('/').any(|s| matches!(s, "" | "." | ".."))
     {
         return Err(format!("unsupported workspace pattern: {pattern}"));
     }
@@ -58,8 +66,25 @@ fn cargo_members<'a>(value: &'a toml::Table, identity: Option<&str>) -> Result<&
         .ok_or_else(|| "Invalid Cargo workspace members".into())
 }
 
+// Validate the full list before using any declaration or package identity.
+// A malformed list invalidates its root. Unsupported patterns can affect
+// every sibling declaration, so the caller checks the list as a whole.
+fn package_members(value: Option<&Value>) -> Option<(&'static str, Vec<&str>)> {
+    let Some(value) = value else {
+        return Some(("workspaces", Vec::new()));
+    };
+    let (field, list) = if let Some(list) = value.as_array() {
+        ("workspaces", list)
+    } else {
+        ("workspaces.packages", value.get("packages")?.as_array()?)
+    };
+    let patterns = list.iter().map(Value::as_str).collect::<Option<Vec<_>>>()?;
+    Some((field, patterns))
+}
+
 pub(super) fn layout(sources: &CapturedSources) -> Result<Value> {
     let mut packages = BTreeMap::new();
+    let mut malformed = BTreeSet::new();
     let mut conflicts = BTreeSet::new();
     let mut patterns = Vec::new();
     let mut candidates = Vec::new();
@@ -104,6 +129,8 @@ pub(super) fn layout(sources: &CapturedSources) -> Result<Value> {
                         continue;
                     }
                 };
+                let prior = patterns.len();
+                let expected = prior + members.len();
                 for (i, item) in members.iter().enumerate() {
                     let pattern = item.as_str().ok_or("invalid Cargo workspace member")?;
                     match member_pattern(root, &path, "workspace.members", i, pattern) {
@@ -111,6 +138,9 @@ pub(super) fn layout(sources: &CapturedSources) -> Result<Value> {
                         Err(message) => diagnostics.push(json!({"code":"AMBIGUOUS_LAYOUT","roots":[pattern],"message":message,
                             "evidence":[{"manifestPath":path,"field":format!("workspace.members[{i}]"),"value":pattern}]})),
                     }
+                }
+                if patterns.len() != expected {
+                    patterns.truncate(prior);
                 }
             }
             if let Some(name) = identity {
@@ -140,31 +170,48 @@ pub(super) fn layout(sources: &CapturedSources) -> Result<Value> {
             }
             continue;
         }
-        let Ok(value) = serde_json::from_str::<Value>(contents) else {
+        let Ok(value) = serde_json::from_str::<serde_json::Map<String, Value>>(contents) else {
+            malformed.insert(root.to_owned());
             diagnostics.push(json!({"code":"AMBIGUOUS_LAYOUT","roots":[root],"message":"Unreadable package manifest","evidence":[]}));
             continue;
         };
-        if let Some(identity) = value["name"].as_str().filter(|n| !n.trim().is_empty()) {
+        let Some((field, list)) = package_members(value.get("workspaces")) else {
+            malformed.insert(root.to_owned());
+            diagnostics.push(json!({"code":"AMBIGUOUS_LAYOUT","roots":[root],
+                "message":"Invalid package workspace list",
+                "evidence":[{"manifestPath":path,"field":"workspaces","value":"expected an array of strings"}]}));
+            continue;
+        };
+        if let Some(name) = value.get("name") {
+            let Some(identity) = name.as_str().filter(|n| !n.trim().is_empty()) else {
+                malformed.insert(root.to_owned());
+                diagnostics.push(json!({"code":"AMBIGUOUS_LAYOUT","roots":[root],
+                    "message":"Invalid package identity",
+                    "evidence":[{"manifestPath":path,"field":"name","value":"expected a non-empty string"}]}));
+                continue;
+            };
             let evidence = json!({"manifestPath":path,"field":"name","value":identity});
             register(&mut packages, &mut conflicts, root, identity, evidence);
         }
-        let members = &value["workspaces"];
-        if members.is_null() {
-            continue;
+        // A partial list could select one of several equally named roots.
+        // Retain every diagnostic, but only use a fully understood list.
+        let start = patterns.len();
+        let expected = start + list.len();
+        for (i, pattern) in list.into_iter().enumerate() {
+            match member_pattern(root, &path, field, i, pattern) {
+                Ok(record) => patterns.push(record),
+                Err(message) => {
+                    diagnostics.push(json!({"code":"AMBIGUOUS_LAYOUT","roots":[pattern],"message":message,
+                        "evidence":[{"manifestPath":path,"field":format!("{field}[{i}]"),"value":pattern}]}));
+                }
+            }
         }
-        let list = members
-            .as_array()
-            .or_else(|| members["packages"].as_array())
-            .ok_or("unsupported workspace list")?;
-        let field = if members.is_array() {
-            "workspaces"
-        } else {
-            "workspaces.packages"
-        };
-        for (i, item) in list.iter().enumerate() {
-            let pattern = item.as_str().ok_or("unsupported workspace pattern")?;
-            patterns.push(member_pattern(root, &path, field, i, pattern)?);
+        if patterns.len() != expected {
+            patterns.truncate(start);
         }
+    }
+    for root in malformed {
+        packages.remove(&root);
     }
     for root in conflicts {
         if let Some((_, evidence)) = packages.remove(&root) {
@@ -333,6 +380,235 @@ mod tests {
             "language":"python","role":"source","content":"pass\n"}],"dependencies":[]});
         let captured = retain_mixed(&root, &config, &discovery, true, excluded.is_some())?;
         layout(&captured)
+    }
+
+    #[test]
+    fn package_patterns_do_not_bind_a_partially_refused_list() -> Result<()> {
+        for (members, field) in [
+            (json!(["./packages/*", "../escape"]), "workspaces"),
+            (
+                json!({"packages":["./packages/*", "../escape"]}),
+                "workspaces.packages",
+            ),
+        ] {
+            let manifest = json!({"workspaces":members}).to_string();
+            let result = workspace(
+                &[
+                    ("web/package.json", &manifest),
+                    ("web/packages/app/package.json", r#"{"name":"app"}"#),
+                ],
+                None,
+            )?;
+            assert_eq!(result["nodes"].as_array().unwrap().len(), 1);
+            let unit = &result["nodes"][0];
+            assert_eq!(unit["root"], "web/packages/app");
+            assert!(!unit["evidence"].as_array().unwrap().contains(&json!({
+                "manifestPath":"web/package.json","field":format!("{field}[0]"),"value":"./packages/*"})));
+            assert_eq!(result["diagnostics"].as_array().unwrap().len(), 1);
+            let diagnostic = &result["diagnostics"][0];
+            assert_eq!(diagnostic["code"], "AMBIGUOUS_LAYOUT");
+            assert_eq!(diagnostic["roots"], json!(["../escape"]));
+            assert_eq!(
+                diagnostic["evidence"],
+                json!([{
+                "manifestPath":"web/package.json","field":format!("{field}[1]"),"value":"../escape"}])
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn incomplete_patterns_do_not_prioritize_a_duplicate() -> Result<()> {
+        for unsupported in [
+            "packages/**",
+            "{apps,packages}/*",
+            "packages/{a,b}",
+            "packages/@(a|b)",
+            "packages/*(a)",
+        ] {
+            for entries in [
+                json!(["packages/*", unsupported]),
+                json!([unsupported, "packages/*"]),
+            ] {
+                let manifest = json!({"name":"app","workspaces":{"packages":entries}}).to_string();
+                let result = workspace(
+                    &[
+                        ("package.json", &manifest),
+                        ("packages/a/package.json", r#"{"name":"shared"}"#),
+                        ("packages/nested/b/package.json", r#"{"name":"shared"}"#),
+                    ],
+                    None,
+                )?;
+                assert_eq!(result["nodes"].as_array().unwrap().len(), 1);
+                assert_eq!(result["nodes"][0]["identity"], "app");
+                assert_eq!(
+                    result["diagnostics"][0]["evidence"][0]["value"],
+                    unsupported
+                );
+                assert_eq!(
+                    result["diagnostics"][1]["roots"],
+                    json!(["packages/a", "packages/nested/b"])
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cargo_partial_list_does_not_prioritize_a_duplicate() -> Result<()> {
+        let result = workspace(
+            &[
+                (
+                    "Cargo.toml",
+                    "[workspace]\nmembers=['packages/*','packages/**']",
+                ),
+                ("packages/a/Cargo.toml", "[package]\nname='shared'"),
+                ("packages/nested/b/Cargo.toml", "[package]\nname='shared'"),
+            ],
+            None,
+        )?;
+        assert_eq!(result["nodes"], json!([]));
+        assert_eq!(
+            result["diagnostics"][1]["roots"],
+            json!(["packages/a", "packages/nested/b"])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn package_negations_withdraw_the_whole_list_in_either_order() -> Result<()> {
+        for (patterns, negative) in [
+            (["packages/*", "!packages/fixtures"], 1),
+            (["!packages/fixtures", "packages/*"], 0),
+        ] {
+            for (members, field) in [
+                (json!(patterns), "workspaces"),
+                (json!({"packages":patterns}), "workspaces.packages"),
+            ] {
+                let manifest = json!({"name":"app","workspaces":members}).to_string();
+                let result = workspace(
+                    &[
+                        ("package.json", &manifest),
+                        ("packages/fixtures/package.json", r#"{"name":"shared"}"#),
+                        ("other/package.json", r#"{"name":"shared"}"#),
+                        ("packages/keep/package.json", r#"{"name":"keep"}"#),
+                    ],
+                    None,
+                )?;
+                let nodes = result["nodes"].as_array().unwrap();
+                assert_eq!(nodes.len(), 2);
+                assert_eq!(nodes[0]["identity"], "app");
+                assert_eq!(nodes[1]["identity"], "keep");
+                assert_eq!(
+                    nodes[1]["evidence"],
+                    json!([{"manifestPath":"packages/keep/package.json",
+                    "field":"name","value":"keep"}])
+                );
+                let diagnostics = result["diagnostics"].as_array().unwrap();
+                assert_eq!(diagnostics.len(), 2);
+                assert!(diagnostics.iter().all(|d| d["code"] == "AMBIGUOUS_LAYOUT"));
+                assert_eq!(
+                    diagnostics[0]["evidence"],
+                    json!([{"manifestPath":"package.json",
+                    "field":format!("{field}[{negative}]"),"value":"!packages/fixtures"}])
+                );
+                assert_eq!(
+                    diagnostics[1]["roots"],
+                    json!(["other", "packages/fixtures"])
+                );
+                assert!(
+                    diagnostics[1]["evidence"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .all(|e| e["field"] == "name")
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn package_declaration_accepts_only_one_relative_prefix() -> Result<()> {
+        let path = "package.json";
+        let expected = member_pattern(".", path, "workspaces", 0, "./packages/*")?;
+        assert_eq!(expected.0, "packages");
+        assert!(expected.1);
+        assert_eq!(expected.2["value"], "./packages/*");
+        for invalid in ["././packages/*", "./../escape", ".//absolute"] {
+            assert!(member_pattern(".", path, "workspaces", 0, invalid).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn empty_or_null_package_names_are_malformed_and_grant_no_priority() -> Result<()> {
+        for name in [json!(""), json!(null)] {
+            let manifest = json!({"name":name,"workspaces":["packages/*"]}).to_string();
+            let result = workspace(
+                &[
+                    ("package.json", &manifest),
+                    ("packages/app/package.json", r#"{"name":"shared"}"#),
+                    ("copy/package.json", r#"{"name":"shared"}"#),
+                ],
+                None,
+            )?;
+            assert_eq!(result["nodes"], json!([]));
+            assert_eq!(result["diagnostics"][0]["code"], "AMBIGUOUS_LAYOUT");
+            assert_eq!(result["diagnostics"][0]["evidence"][0]["field"], "name");
+            assert_eq!(
+                result["diagnostics"][1]["roots"],
+                json!(["copy", "packages/app"])
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_package_list_rejects_the_whole_claim_before_registering() -> Result<()> {
+        for members in [
+            json!(null),
+            json!("libs/*"),
+            json!({}),
+            json!({"packages":false}),
+            json!(["libs/*", 7]),
+        ] {
+            let manifest = json!({"name":"bad","workspaces":members}).to_string();
+            let result = workspace(
+                &[
+                    ("package.json", &manifest),
+                    ("libs/a/package.json", r#"{"name":"shared"}"#),
+                    ("copy/package.json", r#"{"name":"shared"}"#),
+                ],
+                None,
+            )?;
+            assert_eq!(result["nodes"], json!([]));
+            assert_eq!(result["diagnostics"][0]["code"], "AMBIGUOUS_LAYOUT");
+            assert_eq!(result["diagnostics"][0]["roots"], json!(["."]));
+            assert_eq!(result["diagnostics"][1]["roots"], json!(["copy", "libs/a"]));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unsupported_package_globs_cannot_declare_a_workspace() -> Result<()> {
+        let manifest = r#"{"name":"app","workspaces":["packages/**","!packages/fixtures","./../escape","/absolute"]}"#;
+        let result = workspace(
+            &[
+                ("package.json", manifest),
+                ("packages/pkg/package.json", r#"{"name":"pkg"}"#),
+            ],
+            None,
+        )?;
+        let nodes = result["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(nodes[0]["identity"], "app");
+        assert_eq!(nodes[1]["identity"], "pkg");
+        assert_eq!(nodes[1]["evidence"].as_array().unwrap().len(), 1);
+        let diagnostics = result["diagnostics"].as_array().unwrap();
+        assert_eq!(diagnostics.len(), 4);
+        assert!(diagnostics.iter().all(|d| d["code"] == "AMBIGUOUS_LAYOUT"));
+        Ok(())
     }
 
     #[test]
