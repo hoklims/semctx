@@ -246,7 +246,7 @@ class ProposalTests(unittest.TestCase):
         self.assertTrue(expected <= inputs)
         self.assertIn(p.QUALIFICATION + "suite_replay.rs", inputs)
         self.assertIn(p.NATIVE + "tests/unit/received_ownership.rs", inputs)
-        self.assertIn(p.QUALIFICATION + "public_runtime.py", inputs)
+        self.assertIn(p.QUALIFICATION + "supplement/public_runtime.py", inputs)
         self.assertIn(p.QUALIFICATION + "derive_sdk_origin_assertions.cjs", inputs)
         self.assertIn(p.QUALIFICATION + "additional_digest_dispositions.py", inputs)
         # Compare frozen case identities only, even when a test embeds one.
