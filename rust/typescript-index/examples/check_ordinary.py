@@ -13,6 +13,7 @@ from contextlib import closing
 from pathlib import Path
 
 from check_mixed_regressions import run_cases
+from check_mixed_tasks import run_task_cases
 from compare_native import CASES, ROOT, SUFFIX, compare, digest, environment, git, measure, run, stage, write
 
 
@@ -528,6 +529,7 @@ def main():
                 "the application or compiler changed between checks")
         env = environment(sandbox)
         run_cases(cli, sandbox, env, command, require)
+        run_task_cases(cli, sandbox, env, command, require)
         consumer = check_consumer(reference, cli, sandbox, env)
         write(output / "consumer.json", consumer)
         booking, complete, scenarios = check_booking(reference, cli, sandbox, env)

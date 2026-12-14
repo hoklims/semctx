@@ -122,7 +122,7 @@ pub(crate) fn observe_graph(root: &Path) -> Result<(Value, Option<GraphInputs>),
     Ok((status.report, inputs))
 }
 
-fn observe_inputs(
+pub(super) fn observe_inputs(
     root: &Path,
     ignore_stale_baseline: bool,
     capture: impl FnOnce(GraphInputs),

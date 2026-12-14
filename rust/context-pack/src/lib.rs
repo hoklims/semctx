@@ -2,7 +2,7 @@
 
 mod declarations;
 mod mixed;
-pub use mixed::build_mixed_context_pack;
+pub use mixed::{build_mixed_context_pack, build_targeted_context_pack};
 mod render;
 mod task;
 

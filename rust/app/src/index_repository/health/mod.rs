@@ -445,6 +445,61 @@ fn report(
     })
 }
 
+#[cfg(feature = "native-analysis-preview")]
+pub(crate) struct TaskGraph {
+    pub(crate) facts: Value,
+    pub(crate) analyzed: std::collections::BTreeSet<String>,
+    pub(crate) python_declarations_only: bool,
+}
+
+/// Positive navigation can use a reproduced declaration even if unrelated
+/// files are unsupported. Never grant a task from a prior or partial index.
+#[cfg(feature = "native-analysis-preview")]
+pub(crate) fn task_graph(
+    root: &Path,
+    generation: &semctx_index_write::IndexGeneration,
+) -> Option<TaskGraph> {
+    let mut facts = None;
+    let observed = status::observe_inputs(root, false, |input| facts = Some(input.facts)).ok()?;
+    let status = &observed.report;
+    let seal = &status["freshnessSeal"];
+    let meta = generation.metadata();
+    let plane: Value = serde_json::from_str(meta.get("plane_a_index_snapshot_v1")?).ok()?;
+    if status["verdict"] != "FRESH"
+        || status["canRunHighRiskControl"] != true
+        || plane["sidecar"]["partial"] == true
+        || seal["repositoryGraphHash"] != meta.get("indexed_repository_graph_hash")?.as_str()
+        || seal["planeAIndexSnapshotHash"] != digest_canonical(&plane).ok()?
+    {
+        return None;
+    }
+    let prior = (status, observed.semantic_input_hash.as_deref()?);
+    let health = observe_with_status_mode(root, false, Some(prior), false).ok()?;
+    if !health.reproduced || health.report["binding"]["status"] != "valid" {
+        return None;
+    }
+    let mut analyzed = std::collections::BTreeSet::new();
+    let mut python_only = true;
+    for row in health.report["candidates"].as_array()? {
+        if row["selectionDecision"] != "selected"
+            || row["analysisOutcome"] != "analyzed"
+            || row["producer"].is_null()
+        {
+            continue;
+        }
+        python_only &= row["language"] == "python";
+        if !analyzed.insert(row["path"].as_str()?.to_owned()) {
+            return None;
+        }
+    }
+    let complete_selection = health.report["coverage"]["selected"] == analyzed.len();
+    Some(TaskGraph {
+        facts: facts?,
+        python_declarations_only: python_only && !analyzed.is_empty() && complete_selection,
+        analyzed,
+    })
+}
+
 pub(crate) fn observe(root: &Path) -> Result<Value, Failure> {
     observe_with_status_mode(
         root,

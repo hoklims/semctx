@@ -47,6 +47,41 @@ threeOS354, reserved23/26 and R0 remain pending. No global admission, public
 assembly or qualification freeze follows. The [current CI/publication rules](resumption/owner-ci-rules-20261019.json)
 continue to govern milestone pushes; this tranche supplies no full `verify:pr` result.
 
+## Targeted tasks in the private v2 preview
+
+Use an ordinary, clean, freshly indexed repository with version 2 glob
+selection and no semantic provider. Name a single function and its
+repository-relative path. Both the CLI and the native MCP task tool accept
+the same request, including the French form `Vérifie chargeTotal dans
+src/charges.ts`. For example, on a project that defines this function, run
+
+```sh
+semctx task create --mode bugfix --text "Check chargeTotal in src/charges.ts" --json
+semctx context prepare --json
+```
+
+The preview replays the pinned compiler and checks the graph, captured
+inputs and selected declaration before storing a task. It rejects ambiguous
+declarations, unproved targets, stale data and navigation-only indexes.
+The requested file comes first. Tests require a recorded test relationship.
+A missing test or dependency is not evidence of absence. Related nodes
+provide navigation only. No claim acquires authority through this command.
+Existing declaration-only Python tasks and the v1 booking example remain
+separate regression cases.
+
+The development check exercises both interfaces, repeated results, stored
+evidence and rejection before writes. Run the task scenarios with the
+staged private CLI and compiler from the repository root.
+
+```sh
+python -B rust/typescript-index/examples/check_mixed_tasks.py /path/to/semctx
+```
+
+Scope for this increment is one optimized build per corrected candidate,
+four local change ranges, the booking fixture, self-analysis, four hosted
+comparisons, the affected suites and an independent review. These are public
+development checks. The formal 240-obligation campaign remains closed.
+
 ## Public development scope, 2026-12-14
 
 Correct the five review findings about diagnostic history, navigation
