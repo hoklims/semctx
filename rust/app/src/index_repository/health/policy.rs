@@ -190,7 +190,12 @@ impl Evidence {
 
     pub(super) fn admitted(&self, version: &Value, scope: &Value, kind: &str) -> bool {
         #[cfg(feature = "native-analysis-preview")]
-        if version == 2 && !self.reproduced() {
+        if !self.reproduced()
+            || self
+                .native
+                .as_ref()
+                .is_none_or(|n| version != n.config_version)
+        {
             return false;
         }
         let dialect = &scope["dialectVersion"];
@@ -201,11 +206,7 @@ impl Evidence {
                 Some("javascript" | "typescript")
             )
         {
-            return self
-                .native
-                .as_ref()
-                .is_some_and(|n| version == n.config_version)
-                && (version == 2 || scope["language"] == "typescript")
+            return (version == 2 || scope["language"] == "typescript")
                 && dialect == "7.1.0-dev"
                 && TYPESCRIPT.contains(&kind);
         }
@@ -407,6 +408,39 @@ mod tests {
                 false,
             );
             assert!(!evidence.admitted(&json!(2), &scope, "function"));
+        }
+    }
+
+    #[cfg(feature = "native-analysis-preview")]
+    #[test]
+    fn v1_structural_capabilities_require_a_matching_native_replay() {
+        for (language, kind) in [("markdown", "document"), ("sql", "migration")] {
+            let scope = json!({"language":language,"dialectVersion":null});
+            for version in [None, Some(2), Some(1)] {
+                let evidence = Evidence {
+                    binding: true,
+                    native: version.map(|config_version| NativeReplay {
+                        config_version,
+                        version: "pinned".into(),
+                    }),
+                };
+                let expected = version == Some(1);
+                assert_eq!(evidence.admitted(&json!(1), &scope, kind), expected);
+                let profile = evidence.requirement(
+                    &json!(1),
+                    "config",
+                    &scope,
+                    kind,
+                    &json!("producer-declared"),
+                );
+                assert_eq!(profile.is_some(), expected);
+                if let Some(profile) = profile {
+                    assert_eq!(
+                        profile["producer"]["identity"],
+                        format!("@semantic-context/{language}-index/experimental-native")
+                    );
+                }
+            }
         }
     }
 

@@ -52,7 +52,15 @@ RESEARCH = "docs/research/rust-ts-r0/"
 FORK_FILE = QUALIFICATION + "successor/compiler-fork.json"
 FORK_SHA256 = "bababad63ea6a38adcbb80aec63985f88f49e38b566c6c3d01910df5bb1d8287"
 CASE_TREE_SHA256 = "1cd73746de04d340829299048c61e556f0b7ad192afd236b54b748067fd947ad"
+ORACLE_ROOTS = tuple("tools/t00-ts7-oracle-" + name + "/" for name in (
+    "emit-helpers", "q-extraction", "q-semantic", "q-syntax", "sem-c",
+))
+SYMBOL_INPUTS = (
+    RESEARCH + "qualification/suite-20261022/consumer-contracts.json",
+    RESEARCH + "qualification/public-closure-20261022/symbolsparallel-inputs.json",
+)
 PUBLIC_INPUTS = (
+    RESEARCH + "README.md", *SYMBOL_INPUTS,
     RESEARCH + "contract-ts7.md", RESEARCH + "oracle-ts7.json",
     RESEARCH + "resumption/existing-semantic-reason-assertions-20261021.json",
     RESEARCH + "resumption/obligation-closure-registry.json",
@@ -319,30 +327,61 @@ def compiler_declaration(repo, current, members):
     return declaration
 
 
+def compiler_lock(root, manifest, lock, declaration):
+    require(not any(key in doc for key in ("patch", "replace") for doc in (manifest, lock)),
+            "compiler source override: " + root)
+    dependency = manifest["dependencies"]["ts_goport"]
+    profile = "historical_sdk" if root == NATIVE else "ts7_experiment"
+    compiler_source(profile, declaration["upstream"], dependency, declaration)
+    source = f"git+{dependency['git']}?rev={dependency['rev']}#{dependency['rev']}"
+    packages = lock["package"]
+    require([pkg.get("source") for pkg in packages if pkg["name"] == "ts_goport"] == [source],
+            "compiler lock differs: " + root)
+    git_packages = [pkg for pkg in packages if pkg.get("source", "").startswith("git+")]
+    names = sorted(pkg["name"] for pkg in git_packages)
+    require(names == ["goport_core", "goport_lsproto", "goport_util", "ts_goport"]
+            and all(pkg["source"] == source for pkg in git_packages), "unexpected Git dependency: " + root)
+    return {"source": source, "git_packages": names}
+
+
 def compiler_lineage(repo, current, members):
     """Report Cargo and SDK inputs independently from any prior attribution."""
     declaration = compiler_declaration(repo, current, members)
-    result = {"fork_declaration": declaration, "fork_declaration_sha256": FORK_SHA256}
-    for profile, root in (("historical_sdk", NATIVE), ("ts7_experiment", TS7)):
-        sdk = root + "sdk/sdk-input.json"
-        files = [root + name for name in ("Cargo.toml", "Cargo.lock", "provenance.json")]
-        data = dict(blobs(repo, current, files))
-        dependency = tomllib.loads(data[files[0]].decode())["dependencies"]["ts_goport"]
-        source = f"git+{dependency['git']}?rev={dependency['rev']}#{dependency['rev']}"
-        locked = tomllib.loads(data[files[1]].decode())["package"]
-        require([pkg["source"] for pkg in locked if pkg["name"] == "ts_goport"] == [source],
-                "compiler lock differs: " + root)
-        provenance = load_json(data[files[2]])
+    oracle_paths = {path for path in current if path.startswith("tools/t00-ts7-oracle-")
+                    and path.endswith("/Cargo.toml")}
+    require(oracle_paths == {root + "Cargo.toml" for root in ORACLE_ROOTS}, "oracle manifest set differs")
+    inputs = [root + name for root in (NATIVE, TS7, *ORACLE_ROOTS) for name in ("Cargo.toml", "Cargo.lock")]
+    inputs.extend(root + "provenance.json" for root in (NATIVE, TS7))
+    data = dict(blobs(repo, current, inputs))
+    require(all(sha(raw) == members[path] for path, raw in data.items()), "compiler input digest differs")
+    locks = {}
+    result = {"fork_declaration": declaration, "fork_declaration_sha256": FORK_SHA256,
+              "compiler_locks": locks}
+    for root in (NATIVE, TS7, *ORACLE_ROOTS):
+        manifest_path, lock_path = root + "Cargo.toml", root + "Cargo.lock"
+        manifest = tomllib.loads(data[manifest_path].decode())
+        lock = tomllib.loads(data[lock_path].decode())
+        checked = compiler_lock(root, manifest, lock, declaration)
+        locks[manifest_path] = {**checked, "manifest_sha256": members[manifest_path],
+                                "lock_sha256": members[lock_path]}
+        if root in ORACLE_ROOTS:
+            continue
+        profile = "historical_sdk" if root == NATIVE else "ts7_experiment"
+        sdk, original = root + "sdk/sdk-input.json", root + "provenance.json"
+        provenance = load_json(data[original])
         require(members[sdk] == provenance["sdk"]["descriptor_sha256"], "SDK pin differs: " + root)
         result[profile] = {
-            "root": root, "locked_compiler": source,
-            **compiler_source(profile, provenance["composition"], dependency, declaration),
-            "sdk_version": provenance["sdk"]["version"], "inputs": {f: members[f] for f in files + [sdk]},
+            "root": root, "locked_compiler": checked["source"],
+            **compiler_source(profile, provenance["composition"], manifest["dependencies"]["ts_goport"], declaration),
+            "sdk_version": provenance["sdk"]["version"],
+            "inputs": {f: members[f] for f in (manifest_path, lock_path, original, sdk)},
         }
     require(result["historical_sdk"]["sdk_version"] == "5.9.3" and
             result["ts7_experiment"]["sdk_version"] == "7.1.0-dev", "unexpected SDK lineage")
     result.update({
         "scope": "Historical 5.9.3 SDK comparison only. TS7 requires a separate qualification.",
+        "historical_provenance_role": "Upstream parent and SDK identity only. "
+                                      "The compiler is the separately declared Hoklims fork.",
         "ts7_contract": members[RESEARCH + "contract-ts7.md"],
         "ts7_scope_decisions_to_reconcile": [[49], [12, 13, 14], [145], [166]],
         "qualification_transferred": False,
@@ -362,6 +401,8 @@ def review_closure(repo, current, fixed, additional):
             members[path] = row["candidate_source"]["sha256"]
     expected = {p for p in current if "/" not in p or p.startswith(TREES)}
     require(set(members) == expected | set(PUBLIC_INPUTS) | set(fixed), "review source set differs")
+    for path, raw in blobs(repo, current, PUBLIC_INPUTS):
+        require(members[path] == sha(raw), "public research digest differs: " + path)
     runtime = QUALIFICATION + "supplement/runtime-manifest.json"
     manifest = load_json(dict(blobs(repo, current, [runtime]))[runtime])
     for dependency in manifest["files"]:

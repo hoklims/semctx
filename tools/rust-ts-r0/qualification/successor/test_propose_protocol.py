@@ -11,6 +11,7 @@ import posixpath
 import re
 import sys
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -30,6 +31,19 @@ def direct_inputs(path, raw, names):
 
     def local(name):
         return p.safe(posixpath.normpath(posixpath.join(directory, name)))
+
+    if path.startswith(p.QUALIFICATION + "public-closure-20261022/"):
+        # Inventory literal research paths only. Never open references found
+        # by a script or expand paths constructed from dynamic oracle inputs.
+        if path.endswith(".py"):
+            literals = (node.value for node in ast.walk(ast.parse(source))
+                        if isinstance(node, ast.Constant) and isinstance(node.value, str))
+        else:
+            literals = re.findall(r"""["']((?:docs/research/rust-ts-r0/|tools/rust-ts-r0/qualification/)[^"'\n]+)["']""",
+                                  source)
+        for name in literals:
+            if name.startswith((p.RESEARCH, p.QUALIFICATION)) and not name.endswith("/"):
+                yield p.safe(name)
 
     if path.endswith(".rs"):
         for attrs, module in RUST_MOD.findall(source):
@@ -341,6 +355,75 @@ class ProposalTests(unittest.TestCase):
         _, prior = p.inventory(self.repo, p.PARENT)
         required = p.load_json(self.docs["sources.proposed.json"])["proposal"]["review_required_for"]
         self.assertTrue({name for name in referenced if self.tree[name] != prior.get(name)} <= required.keys())
+
+    def test_symbol_oracle_and_research_inputs_must_match_git_bytes(self):
+        reader = p.QUALIFICATION + "public-closure-20261022/symbols-oracle.mjs"
+        body = dict(p.blobs(self.repo, self.tree, [reader]))[reader]
+        inputs = set(direct_inputs(reader, body, self.tree.keys()))
+        self.assertTrue(set(p.SYMBOL_INPUTS) <= inputs)
+        self.assertIn(p.QUALIFICATION + "suite_oracle.mjs", inputs)
+        extra = p.load_json(self.docs["additional.proposed.json"])["proposal"]
+        fixed = {name: entry["after"] for name, entry in self.rows.items()}
+        for path in (p.RESEARCH + "README.md", *p.SYMBOL_INPUTS):
+            row = extra["members"][path]
+            self.assertEqual(row["candidate_source"]["sha256"],
+                             p.sha(dict(p.blobs(self.repo, self.tree, [path]))[path]))
+            missing = dict(extra["members"])
+            del missing[path]
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "source set differs"):
+                p.review_closure(self.repo, self.tree, fixed, {**extra, "members": missing})
+            wrong = {**row, "candidate_source": {**row["candidate_source"], "sha256": "0"*64}}
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "public research digest"):
+                p.review_closure(self.repo, self.tree, fixed,
+                                 {**extra, "members": {**extra["members"], path: wrong}})
+
+    def test_all_seven_compiler_locks_reject_overrides_and_extra_git_sources(self):
+        closure = p.load_json(self.docs["native.proposed.json"])["proposal"]["review_closure"]
+        lineage = closure["lineage"]
+        locks = lineage["compiler_locks"]
+        self.assertEqual(len(locks), 7)
+        self.assertEqual(set(locks), {root + "Cargo.toml" for root in (p.NATIVE, p.TS7, *p.ORACLE_ROOTS)})
+        declaration = lineage["fork_declaration"]
+        for path, item in locks.items():
+            root = path.removesuffix("Cargo.toml")
+            lock_path = root + "Cargo.lock"
+            profile = "historical_sdk" if root == p.NATIVE else "ts7_experiment"
+            self.assertEqual(item["source"], lineage[profile]["locked_compiler"])
+            self.assertEqual(item["manifest_sha256"], closure["members"][path])
+            self.assertEqual(item["lock_sha256"], closure["members"][lock_path])
+            data = dict(p.blobs(self.repo, self.tree, [path, lock_path]))
+            manifest = tomllib.loads(data[path].decode())
+            lock = tomllib.loads(data[lock_path].decode())
+            for key in ("patch", "replace"):
+                with self.subTest(path=path, override=key), self.assertRaisesRegex(ValueError, "override"):
+                    p.compiler_lock(root, {**manifest, key: {}}, lock, declaration)
+            for source in ("git+https://example.invalid/extra.git#other", item["source"]):
+                changed = {"package": lock["package"] + [{"name": "extra", "source": source}]}
+                with self.subTest(path=path, source=source), self.assertRaisesRegex(ValueError, "Git dependency"):
+                    p.compiler_lock(root, manifest, changed, declaration)
+            wrong = copy.deepcopy(manifest)
+            wrong["dependencies"]["ts_goport"]["git"] = "https://example.invalid/oracle.git"
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "compiler source"):
+                p.compiler_lock(root, wrong, lock, declaration)
+
+    def test_compiler_lineage_refuses_even_rehashed_source_substitutions(self):
+        members = p.load_json(self.docs["native.proposed.json"])["proposal"]["review_closure"]["members"]
+        original = p.blobs
+        for path, addition, reason in (
+                (p.NATIVE + "Cargo.toml", b"\n[patch.crates-io]\n", "override"),
+                (p.ORACLE_ROOTS[1] + "Cargo.lock",
+                 b'\n[[package]]\nname="extra"\nsource="git+https://example.invalid/extra.git#other"\n',
+                 "Git dependency")):
+            raw = dict(original(self.repo, self.tree, [path]))[path] + addition
+
+            def altered(repo, files, paths, name=path, replacement=raw):
+                for key, data in original(repo, files, paths):
+                    yield key, replacement if key == name else data
+
+            with self.subTest(path=path), patch.object(p, "blobs", altered), self.assertRaisesRegex(ValueError, reason):
+                p.compiler_lineage(self.repo, self.tree, {**members, path: p.sha(raw)})
+        with self.assertRaisesRegex(ValueError, "oracle manifest set"):
+            p.compiler_lineage(self.repo, {**self.tree, "tools/t00-ts7-oracle-new/Cargo.toml": {}}, members)
 
     def test_omissions_drift_and_missing_runtime_dependencies_are_refused(self):
         additional = p.load_json(self.docs["additional.proposed.json"])["proposal"]

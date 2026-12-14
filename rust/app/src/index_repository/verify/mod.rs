@@ -363,42 +363,54 @@ fn execute_verify_inner(
         }
     }
     #[cfg(feature = "native-analysis-preview")]
-    if config["version"] == 1
-        && extra_breaks.is_empty()
-        && (status_report["freshnessSeal"]["analysisInputHash"]
-            .as_str()
-            .is_none()
-            || status_report["reasons"]
-                .as_array()
-                .is_some_and(|reasons| reasons.iter().any(|r| r == "ANALYSIS_INPUT_MISMATCH")))
-    {
-        // A failed indexing attempt preserves the previous good database.
-        // Validate the edited sources before using that preimage for impact.
-        let current = backend::capture(
-            &json!({"schemaVersion":1,"operation":"capture","config":config,"workers":"auto"}),
-        )
-        .and_then(|capture| {
-            if status_report["freshnessSeal"]["analysisInputHash"] != capture.input_hash {
-                return Err("analysis inputs changed during verification".into());
-            }
-            backend::extract(&capture.request)
-        });
-        if current.is_ok() {
-            status::require_unchanged(
-                &root,
-                recovery_mode,
-                &status_report,
-                &analyzed_semantic_hash,
-            )?;
-        } else {
+    if config["version"] == 1 && extra_breaks.is_empty() {
+        let expected = status_report["freshnessSeal"]["analysisInputHash"].as_str();
+        if expected.is_none() {
+            // Semantic preflight can stop before source capture. Preserve the
+            // refusal and its actual cause instead of reporting a parse error.
+            let reason = status_report["explanation"][0]["code"]
+                .as_str()
+                .unwrap_or("UNSEALED");
             append_finding(
                 report,
                 json!({
                     "rule":"analysis_scope_incomplete","tier":"strict","severity":"block",
-                    "message":"The current sources could not be analyzed. Correct the source and reindex before verification.",
+                    "message":format!("No current analysis input hash is available ({reason}). Run semctx status --json and resolve the reported issue before verification."),
                     "nodeIds":[],"locations":[]
                 }),
             );
+        } else if status_report["reasons"]
+            .as_array()
+            .is_some_and(|reasons| reasons.iter().any(|r| r == "ANALYSIS_INPUT_MISMATCH"))
+        {
+            // A failed indexing attempt preserves the previous good database.
+            // Validate the edited sources before using that preimage for impact.
+            let current = backend::capture(
+                &json!({"schemaVersion":1,"operation":"capture","config":config,"workers":"auto"}),
+            )
+            .and_then(|capture| {
+                if Some(capture.input_hash.as_str()) != expected {
+                    return Err("analysis inputs changed during verification".into());
+                }
+                backend::extract(&capture.request)
+            });
+            if current.is_ok() {
+                status::require_unchanged(
+                    &root,
+                    recovery_mode,
+                    &status_report,
+                    &analyzed_semantic_hash,
+                )?;
+            } else {
+                append_finding(
+                    report,
+                    json!({
+                        "rule":"analysis_scope_incomplete","tier":"strict","severity":"block",
+                        "message":"The current sources could not be analyzed. Correct the source and reindex before verification.",
+                        "nodeIds":[],"locations":[]
+                    }),
+                );
+            }
         }
     }
     if config["version"] == 2 {

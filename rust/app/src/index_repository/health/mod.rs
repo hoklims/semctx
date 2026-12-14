@@ -81,6 +81,15 @@ fn freshness_reasons(status: &Value, codes: &mut Vec<Value>) {
     }
 }
 
+fn stored_digests_match(plane: &Value, rows: &Value) -> Result<bool, Failure> {
+    Ok(
+        plane["sidecarDigest"] == digest_canonical(&plane["sidecar"])?
+            && plane["workspaceDigest"] == digest_canonical(&plane["workspace"])?
+            && plane["repositoryGraphHash"]
+                == semctx_index_publication::repository_facts_hash(rows)?,
+    )
+}
+
 fn binding(snapshot: &IndexHealthSnapshot, plane: &Value, rows: &Value) -> Result<bool, Failure> {
     let control: Value = serde_json::from_str(
         snapshot
@@ -108,20 +117,15 @@ fn binding(snapshot: &IndexHealthSnapshot, plane: &Value, rows: &Value) -> Resul
             .encode_utf16()
             .cmp(right["edgeId"].as_str().unwrap_or_default().encode_utf16())
     });
-    Ok(
-        plane["sidecarDigest"] == digest_canonical(&plane["sidecar"])?
-            && plane["workspaceDigest"] == digest_canonical(&plane["workspace"])?
-            && plane["repositoryGraphHash"]
-                == semctx_index_publication::repository_facts_hash(rows)?
-            && shape::control(&control)
-            && control["schemaVersion"] == 2
-            && control["planeAIndexSnapshotHash"] == digest_canonical(plane)?
-            && references["schemaVersion"] == 1
-            && references["kind"] == "plane_a_unresolved_reference_index"
-            && references["references"].is_array()
-            && references["indexHash"] == digest_canonical(&json!(ordered_references))?
-            && plane["unresolvedReferenceIndexHash"] == references["indexHash"],
-    )
+    Ok(stored_digests_match(plane, rows)?
+        && shape::control(&control)
+        && control["schemaVersion"] == 2
+        && control["planeAIndexSnapshotHash"] == digest_canonical(plane)?
+        && references["schemaVersion"] == 1
+        && references["kind"] == "plane_a_unresolved_reference_index"
+        && references["references"].is_array()
+        && references["indexHash"] == digest_canonical(&json!(ordered_references))?
+        && plane["unresolvedReferenceIndexHash"] == references["indexHash"])
 }
 
 // Only semantic preflight failures that occur before seal assembly can
@@ -254,6 +258,11 @@ fn report(
     }
     #[cfg(feature = "native-analysis-preview")]
     if snapshot.control_index_snapshot.is_none() && plane["sidecar"]["partial"] == true {
+        // A navigation index has no control seal. Check its local digests
+        // before projecting any stored diagnostics, without granting authority.
+        if !stored_digests_match(&plane, &rows).unwrap_or(false) {
+            return missing(Some(&plane), "invalid");
+        }
         let entries = array(&plane["sidecar"], "discoveryLedger")?;
         let mut result = unavailable(status, Some(&plane), "absent");
         result["partial"] = json!(true);
@@ -289,11 +298,12 @@ fn report(
         allow_working_tree,
     );
     #[cfg(feature = "native-analysis-preview")]
-    let historical = config["version"] == 2 && !evidence.reproduced();
+    let replay_missing = !evidence.reproduced();
     #[cfg(not(feature = "native-analysis-preview"))]
-    let historical = false;
+    let replay_missing = false;
     #[cfg(feature = "native-analysis-preview")]
-    if historical
+    if config["version"] == 2
+        && replay_missing
         && (!valid || !historical_binding(snapshot, &plane, status, config, allow_working_tree)?)
     {
         return missing(Some(&plane), "invalid");
@@ -329,7 +339,7 @@ fn report(
             "workspaceUnitId":entry["scope"]["workspaceUnitId"], "selectionDecision":entry["selectionDecision"],
             "analysisOutcome":entry["analysisOutcome"], "selectionReasons":entry["selectionReasons"],
             "analysisReasons":entry["analysisReasons"], "producer":entry["selectedProducer"],
-            "negativeEvidenceEligible":!historical && !matching.is_empty() && matching.iter().all(|profile| profile["negativeEvidenceEligible"] == true),
+            "negativeEvidenceEligible":!replay_missing && !matching.is_empty() && matching.iter().all(|profile| profile["negativeEvidenceEligible"] == true),
         }));
     }
     let evaluations = evaluation::evaluate_all(&plane, status, config, &evidence)?;
@@ -357,7 +367,7 @@ fn report(
         .iter()
         .filter(|candidate| candidate["selectionDecision"] == "selected")
         .collect();
-    let insufficient = historical
+    let insufficient = replay_missing
         || !valid
         || ambiguous
         || selected
@@ -404,7 +414,7 @@ fn report(
     let capabilities: Vec<_> = profiles.iter().map(|profile| json!({
         "profileId":profile["profileId"], "factKind":profile["factKind"], "language":profile["scope"]["language"],
         "producer":profile["producer"], "completenessClaim":profile["completenessClaim"],
-        "negativeEvidenceEligible":!historical && profile["negativeEvidenceEligible"] == true, "label":profile["label"],
+        "negativeEvidenceEligible":!replay_missing && profile["negativeEvidenceEligible"] == true, "label":profile["label"],
     })).collect();
     let report = json!({
         "schemaVersion":1, "kind":"index_health", "capturedAt":plane["capturedAt"],
@@ -598,4 +608,25 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             ),
         },
     )
+}
+
+#[cfg(all(test, feature = "native-analysis-preview"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn navigation_requires_matching_sidecar_workspace_and_graph_digests() {
+        let rows = json!({"graph":{"nodes":[],"edges":[]},"claims":[],"evidence":[]});
+        let mut plane = json!({"sidecar":{"partial":true},"workspace":{"nodes":[]}});
+        plane["sidecarDigest"] = json!(digest_canonical(&plane["sidecar"]).unwrap());
+        plane["workspaceDigest"] = json!(digest_canonical(&plane["workspace"]).unwrap());
+        plane["repositoryGraphHash"] =
+            json!(semctx_index_publication::repository_facts_hash(&rows).unwrap());
+        assert!(stored_digests_match(&plane, &rows).unwrap());
+        for key in ["sidecar", "workspace", "repositoryGraphHash"] {
+            let mut changed = plane.clone();
+            changed[key] = Value::Null;
+            assert!(!stored_digests_match(&changed, &rows).unwrap(), "{key}");
+        }
+    }
 }

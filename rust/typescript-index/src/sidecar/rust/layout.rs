@@ -94,38 +94,49 @@ fn targets(capture: &CapturedSources, paths: &BTreeSet<&str>) -> Vec<(String, bo
         } else if enabled("autolib") {
             target("src/lib.rs", false);
         }
-        if enabled("autobins") {
-            target("src/main.rs", false);
-        }
         for (kind, dir, flag) in [
             ("bin", "src/bin/", "autobins"),
             ("test", "tests/", "autotests"),
             ("example", "examples/", "autoexamples"),
             ("bench", "benches/", "autobenches"),
         ] {
-            let explicit = manifest
+            // An explicit target can rename the conventional one at this
+            // path. Only suppress that automatic claim in this manifest and
+            // target kind. Distinct named targets must still reach resolve.
+            let mut explicit = BTreeMap::<&str, BTreeSet<Option<&str>>>::new();
+            for item in manifest
                 .get(kind)
                 .and_then(toml::Value::as_array)
                 .into_iter()
                 .flatten()
-                .filter_map(|item| item.get("path").and_then(toml::Value::as_str));
-            for path in explicit {
-                target(path, kind == "test");
+            {
+                if let Some(path) = item.get("path").and_then(toml::Value::as_str)
+                    && explicit
+                        .entry(path)
+                        .or_default()
+                        .insert(item.get("name").and_then(toml::Value::as_str))
+                {
+                    target(path, kind == "test");
+                }
             }
             if !enabled(flag) {
                 continue;
             }
+            if kind == "bin" && !explicit.contains_key("src/main.rs") {
+                target("src/main.rs", false);
+            }
             for rel in paths.iter().filter_map(|path| path.strip_prefix(&prefix)) {
                 if rel.strip_prefix(dir).is_some_and(|tail| {
                     !tail.strip_suffix("/main.rs").unwrap_or(tail).contains('/')
-                }) {
+                }) && !explicit.contains_key(rel)
+                {
                     target(rel, kind == "test");
                 }
             }
         }
     }
+    // Equal tuples from different targets are evidence of ambiguous ownership.
     result.sort();
-    result.dedup();
     result
 }
 
@@ -346,6 +357,82 @@ pub(super) fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distinct_cargo_targets_and_manifests_are_not_automatic_duplicates() -> Result<()> {
+        let temp = tempfile::tempdir().unwrap();
+        let root = crate::acquire::normal_root(temp.path().canonicalize().unwrap())?;
+        let mut candidates = Vec::new();
+        let mut sources = Vec::new();
+        let mut files = Vec::new();
+        for (dir, targets) in [
+            ("", "[[bin]]\nname='outer'\npath='sub/src/main.rs'"),
+            ("sub/", ""),
+            (
+                "shared/",
+                "[lib]\npath='src/shared.rs'\n[[bin]]\nname='shared'\npath='src/shared.rs'",
+            ),
+            (
+                "two/",
+                "[[bin]]\nname='first'\npath='src/main.rs'\n[[bin]]\nname='second'\npath='src/main.rs'",
+            ),
+            (
+                "renamed/",
+                "[[bin]]\nname='other'\npath='src/main.rs'\n[[test]]\nname='also_renamed'\npath='tests/check.rs'",
+            ),
+        ] {
+            let path = format!("{dir}Cargo.toml");
+            let package = if dir.is_empty() {
+                "root"
+            } else {
+                dir.trim_end_matches('/')
+            };
+            let manifest = format!(
+                "[package]\nname='{package}'\nversion='0.1.0'\nedition='2021'\n{targets}\n"
+            );
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(&path), manifest).unwrap();
+            candidates.push(
+                json!({"relPath":path,"language":"unknown","selectionDecision":"excluded",
+                "analysisOutcome":"not_applicable","reason":"INCLUDE_MISS"}),
+            );
+        }
+        for (path, source) in [
+            ("sub/src/main.rs", "pub mod child;"),
+            ("sub/src/child.rs", "pub fn value() {}"),
+            ("shared/src/shared.rs", "fn main() {}"),
+            ("two/src/main.rs", "fn main() {}"),
+            ("renamed/src/main.rs", "fn main() {}"),
+            ("renamed/tests/check.rs", "#[test] fn check() {}"),
+        ] {
+            std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+            std::fs::write(root.join(path), source).unwrap();
+            candidates.push(json!({"relPath":path,"language":"rust","selectionDecision":"selected","reason":"SELECTED"}));
+            sources.push(json!({"relPath":path,"language":"rust","role":if path.contains("/tests/") {"test"} else {"source"},"content":source}));
+            files.push(RustSource {
+                rel_path: path.into(),
+                source: source.into(),
+            });
+        }
+        let config = json!({"repositoryRoot":root,"version":2,"selectionMode":"globs-v1","languages":{"rust":"on"}});
+        let discovery = json!({"candidates":candidates,"files":sources,"dependencies":[]});
+        let capture = crate::acquire::retain_mixed(&root, &config, &discovery, true, false)?;
+        let observed = super::super::extract(&files)?;
+        let owners = resolve(&capture, &files, &observed)?;
+        for path in [
+            "sub/src/main.rs",
+            "sub/src/child.rs",
+            "shared/src/shared.rs",
+            "two/src/main.rs",
+        ] {
+            assert!(owners[path].ambiguous, "{path}");
+            assert!(owners[path].links.is_empty(), "{path}");
+        }
+        assert!(!owners["renamed/src/main.rs"].ambiguous);
+        assert!(!owners["renamed/tests/check.rs"].ambiguous);
+        assert!(owners["renamed/tests/check.rs"].test);
+        Ok(())
+    }
 
     #[test]
     fn inline_children_require_an_unambiguous_chain_of_unconditional_modules() {

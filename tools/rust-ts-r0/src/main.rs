@@ -1740,8 +1740,9 @@ fn analyze_for_output(
             // from parser recovery. Configuration failures are never recovered.
             recover_declarations =
                 !mixed && subject["outcome"] == "failed" && !ast::is_in_js_file(file);
-            // A nearest tsconfig applies to JavaScript and TypeScript alike.
-            if (javascript_enabled || mixed) && subject["outcome"] == "analyzed" {
+            // Configuration is local to this source, even when navigation
+            // selected no JavaScript files elsewhere in the repository.
+            if subject["outcome"] == "analyzed" {
                 let directory = ts_goport::frontend::tspath::get_directory_path(path);
                 if !partial_configs.contains_key(&directory) {
                     let config = configuration::inspect(fs.clone(), path, &repository_root)?;

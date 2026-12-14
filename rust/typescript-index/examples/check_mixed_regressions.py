@@ -340,9 +340,11 @@ def run_cases(cli, sandbox, env, command, require, cases=None):
     def recovered_import():
         root = setup("recovered-import", {
             "src/value.ts": value,
-            "test/invalid.test.ts": "import {value} from '../src/value';\\n"
-                                    "/** @invariant test-only: do not infer coverage */\\n"
-                                    "export function broken() { value();\\n"})
+            "test/invalid.test.ts": "import {value} from '../src/value';\n"
+                                    "/** @invariant test-only: do not infer coverage */\n"
+                                    "export function broken() { value();\n"})
+        require(len((root / "test/invalid.test.ts").read_text(encoding="utf-8").splitlines()) == 3,
+                "expected three real lines in the recovery source")
         db = index(root, partial=True)
         sidecar = snapshot(db)["sidecar"]
         path = "test/invalid.test.ts"
@@ -352,6 +354,9 @@ def run_cases(cli, sandbox, env, command, require, cases=None):
             require(all(e["scope"]["selectedPaths"] != [path] for e in sidecar[key]),
                     "recovered source published " + key)
         with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            require(conn.execute("select 1 from nodes where id=?",
+                                 ("sym:function:test/invalid.test.ts:broken",)).fetchone(),
+                    "navigation dropped a recovered local declaration")
             links = set(conn.execute("select kind, from_id, to_id from edges"))
             require(("imports", "test:" + path, "mod:src/value.ts") in links, "literal navigation import lost")
             require(not any(k in ("calls", "covers", "tested_by") for k, _, _ in links)
@@ -380,9 +385,93 @@ def run_cases(cli, sandbox, env, command, require, cases=None):
             require(check.returncode != 0 and digest(db) == saved, "semantic error granted verification")
 
 
+    def ts_only_config():
+        files = {"src/value.ts": value, "bad/tsconfig.json": {"extends": "./absent.json"},
+                 "bad/hidden.ts": "export function hidden() { return 1; }\n"}
+        root = setup("ts-only-config", files)
+        cfg = root / ".semctx/config.json"
+        doc = json.loads(cfg.read_bytes())
+        doc.update(languages={"typescript": "on"}, include=["**/*.ts"])
+        write(cfg, doc)
+        db = index(root, partial=True)
+        helper = snapshot(db)["sidecar"]
+        bad = next(e for e in helper["discoveryLedger"] if e["candidateIdentity"] == "typescript:bad/hidden.ts")
+        require(bad["analysisOutcome"] == "failed" and any(
+                code.startswith("SOURCE_CONFIGURATION_") for code in bad["analysisReasons"]),
+                "missing TS-only configuration was accepted")
+        for key in ("capabilityProfiles", "producerResults", "factBatches"):
+            require(all(e["scope"]["selectedPaths"] != ["bad/hidden.ts"] for e in helper[key]),
+                    "invalid TS-only configuration published " + key)
+        with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            ids = {e[0] for e in conn.execute("select id from nodes where kind='function'")}
+            require(ids == {"sym:function:src/value.ts:value"}, "unexpected TS-only function inventory")
+
+    def historical_v1():
+        for label, reason in (("model", "SEMANTIC_MODEL_INVALID"), ("baseline", "EVIDENCE_BASELINE_STALE")):
+            root = setup("v1-semantic-" + label, {"src/value.ts": value})
+            write(root / ".semctx/config.json", json.loads(
+                (ROOT / "packages/core/src/config-defaults-v1.json").read_bytes()))
+            if label == "baseline":
+                require(observe(root, "index", "--record", "--json")["verification"]["recorded"],
+                        "missing v1 verification fixture")
+                write(root / "src/value.ts", value.replace("1", "2"))
+            db = index(root)
+            if label == "model":
+                write(root / ".semctx/semantic/broken.sem", "goal\n  statement: Missing identifier\n")
+            before = digest(db)
+            prior = observe(root, "status", "--json", expected=3)
+            require(prior["verdict"] == "UNSEALED" and prior["explanation"][0]["code"] == reason,
+                    "missing semantic failure on valid v1 sources")
+            check = observe(root, "verify", "diff", "--format", "json", expected=3)
+            require(check["verdict"] == "BLOCK" and digest(db) == before, "invalid v1 semantics accepted")
+            findings = [f["message"] for f in check["findings"] if f["rule"] == "analysis_scope_incomplete"]
+            require(any(reason in text for text in findings)
+                    and all("The current sources could not be analyzed" not in text for text in findings),
+                    "v1 semantic error misreported as a source error")
+
+
+
+    def damaged_navigation():
+        for what in ("sidecar", "workspace", "graph"):
+            root = setup("changed-" + what, mixed)
+            db = index(root, partial=True)
+            plane = snapshot(db)
+            with closing(sqlite3.connect(db)) as conn:
+                if what == "graph":
+                    changed = conn.execute("update nodes set name='different' where kind='function'").rowcount
+                    require(changed > 0, "missing navigation function")
+                else:
+                    if what == "sidecar":
+                        plane["sidecar"]["discoveryLedger"][0]["analysisReasons"].append("PRODUCER_FAILED")
+                    else:
+                        plane["workspace"]["diagnostics"].append(
+                            {"code": "AMBIGUOUS_LAYOUT", "roots": ["."], "message": "changed", "evidence": []})
+                    conn.execute("update meta set value=? where key='plane_a_index_snapshot_v1'", (json.dumps(plane),))
+                conn.commit()
+            saved = digest(db)
+            status = observe(root, "index-health", "--json", expected=3)
+            require(status["binding"]["status"] == "invalid" and "BINDING_INVALID" in status["reasonSummary"]
+                    and not status["candidates"] and status["coverage"]["analyzed"] == 0
+                    and digest(db) == saved, "modified partial " + what + " was trusted")
+
+    def overlapping_targets():
+        manifest = '[package]\nname="sample"\nversion="1.0.0"\nedition="2021"\n'
+        files = {"Cargo.toml": manifest + '[[bin]]\nname="first"\npath="sub/src/main.rs"\n',
+                 "sub/Cargo.toml": manifest.replace("sample", "second"),
+                 "sub/src/main.rs": "pub fn example() {}\nfn main() {}\n", "src/value.ts": value}
+        root = setup("shared-target", files)
+        db = index(root)
+        sidecar = snapshot(db)["sidecar"]
+        owner = next(e for e in sidecar["discoveryLedger"] if e["candidateIdentity"] == "rust:sub/src/main.rs")
+        require(owner["analysisOutcome"] == "unsupported" and "selectedProducer" not in owner,
+                "two Cargo owners collapsed into one")
+        blocked_recording(root, db, "ambiguous Cargo target")
+
+
     for case in (history, dirty, navigation, declarations, excluded, inline_rust, cjs, node_next,
                  stale_baseline, failed_files, workspace, unsupported_rust, task_scope,
-                 divergent, javascript_config, rust_off, ambiguous_record, semantic_history, recovered_import):
+                 divergent, javascript_config, rust_off, ambiguous_record, semantic_history, recovered_import,
+                 ts_only_config, historical_v1, damaged_navigation, overlapping_targets):
         if cases is None or case.__name__ in cases:
             case()
             print("Passed mixed regression", case.__name__, flush=True)

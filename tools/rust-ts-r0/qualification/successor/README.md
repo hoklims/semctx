@@ -36,6 +36,11 @@ files, ADRs and selected public research inputs. There is no extension filter.
 The additional document retains additions, removals, before and after Git
 identities, modes, sizes and candidate digests. The native envelope pins
 that entire document. The receipt repeats the digest of the common source map.
+The generator compares each selected public research digest with its exact
+Git bytes. This includes the research README and both JSON inputs used by
+the public symbols oracle, `consumer-contracts.json` and
+`symbolsparallel-inputs.json`. The tests inspect literal repository paths
+in the public closure scripts. No discovered path grants permission to read it.
 
 In `sources.proposed.json`, `changed` and `historical_review_required_for`
 cover the 139-source historical comparison. The `review_required_for` map
@@ -62,7 +67,17 @@ has its own compiler, lockfile and 7.1.0-dev SDK descriptor under
 locked compiler source separately from the repository and revision stated
 in provenance. The two sources are not interchangeable. The SDK 5.9.3
 profile locks the Hoklims fork. Its historical provenance still identifies
-the upstream parent. The TS7 experiment locks that upstream source.
+the upstream parent. Treat that document as the original SDK and parent
+record. The compiler source for this build comes from Cargo and the separate
+fork declaration. The TS7 experiment and its five oracle crates lock the
+upstream source.
+
+The proposal records the manifests, locks and four Git package names for
+all seven compiler consumers. It rejects patch and replacement tables,
+unexpected compiler repositories or revisions and additional Git sources,
+including undeclared packages at the same revision. The check concerns
+the tracked manifests and lockfiles. It provides no assurance about
+external Cargo settings or binaries built elsewhere.
 
 [The proposed fork declaration](compiler-fork.json) binds the two repository
 URLs and revisions, the direct parent relationship and two scanner file
