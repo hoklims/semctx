@@ -108,6 +108,7 @@ pub(super) fn layout(sources: &CapturedSources) -> Result<Value> {
         #[cfg(feature = "partial-index")]
         if leaf != "package.json" {
             let Ok(value) = contents.parse::<toml::Table>() else {
+                malformed.insert(root.to_owned());
                 diagnostics.push(json!({"code":"AMBIGUOUS_LAYOUT","roots":[root],"message":"Unreadable project manifest","evidence":[]}));
                 continue;
             };
@@ -121,10 +122,28 @@ pub(super) fn layout(sources: &CapturedSources) -> Result<Value> {
                 .and_then(|t| t.get("name"))
                 .and_then(toml::Value::as_str)
                 .filter(|s| !s.trim().is_empty());
+            // A virtual uv workspace need not provide a project name. An
+            // explicitly malformed identity must never resolve a collision.
+            if leaf == "pyproject.toml"
+                && let Some(project) = value.get("project")
+                && (!project.is_table() || (project.get("name").is_some() && identity.is_none()))
+            {
+                malformed.insert(root.to_owned());
+                let field = if project.is_table() {
+                    "project.name"
+                } else {
+                    "project"
+                };
+                diagnostics.push(json!({"code":"AMBIGUOUS_LAYOUT","roots":[root],
+                    "message":"Invalid Python project identity",
+                    "evidence":[{"manifestPath":path,"field":field,"value":"invalid project identity"}]}));
+                continue;
+            }
             if leaf == "Cargo.toml" {
                 let members = match cargo_members(&value, identity) {
                     Ok(members) => members,
                     Err(message) => {
+                        malformed.insert(root.to_owned());
                         diagnostics.push(json!({"code":"AMBIGUOUS_LAYOUT","roots":[root],"message":message,"evidence":[]}));
                         continue;
                     }
@@ -380,6 +399,77 @@ mod tests {
             "language":"python","role":"source","content":"pass\n"}],"dependencies":[]});
         let captured = retain_mixed(&root, &config, &discovery, true, excluded.is_some())?;
         layout(&captured)
+    }
+
+    #[test]
+    fn invalid_toml_withdraws_all_identities_at_that_root_only() -> Result<()> {
+        for (path, body) in [
+            ("sub/Cargo.toml", "[package]\nversion='1.0.0'"),
+            ("sub/Cargo.toml", "[package"),
+            ("sub/pyproject.toml", "[[broken"),
+            ("sub/pyproject.toml", "[project]\nname=42"),
+        ] {
+            let result = workspace(
+                &[
+                    ("sub/package.json", r#"{"name":"app"}"#),
+                    (path, body),
+                    ("other/package.json", r#"{"name":"ok"}"#),
+                ],
+                None,
+            )?;
+            assert_eq!(result["diagnostics"][0]["code"], "AMBIGUOUS_LAYOUT");
+            assert_eq!(result["diagnostics"][0]["roots"], json!(["sub"]));
+            assert_eq!(result["nodes"].as_array().unwrap().len(), 1);
+            assert_eq!(result["nodes"][0]["identity"], "ok");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_python_name_cannot_declare_members() -> Result<()> {
+        for entry in [
+            "[project]\nname=''",
+            "[project]\nname='   '",
+            "[project]\nname=123",
+            "project=42",
+        ] {
+            let body = format!("{entry}\n[tool.uv.workspace]\nmembers=['packages/*']");
+            let result = workspace(
+                &[
+                    ("pyproject.toml", &body),
+                    ("packages/a/pyproject.toml", "[project]\nname='shared'"),
+                    ("copy/pyproject.toml", "[project]\nname='shared'"),
+                ],
+                None,
+            )?;
+            assert_eq!(result["nodes"], json!([]));
+            assert_eq!(result["diagnostics"][0]["roots"], json!(["."]));
+            assert_eq!(result["diagnostics"][0]["code"], "AMBIGUOUS_LAYOUT");
+            assert_eq!(
+                result["diagnostics"][1]["roots"],
+                json!(["copy", "packages/a"])
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn absent_python_name_keeps_virtual_membership() -> Result<()> {
+        for entry in ["", "[project]\nversion='1.0'"] {
+            let body = format!("{entry}\n[tool.uv.workspace]\nmembers=['packages/*']");
+            let result = workspace(
+                &[
+                    ("pyproject.toml", &body),
+                    ("packages/a/pyproject.toml", "[project]\nname='shared'"),
+                    ("copy/pyproject.toml", "[project]\nname='shared'"),
+                ],
+                None,
+            )?;
+            assert_eq!(result["nodes"][0]["root"], "packages/a");
+            assert_eq!(result["diagnostics"].as_array().unwrap().len(), 1);
+            assert_eq!(result["diagnostics"][0]["roots"], json!(["copy"]));
+        }
+        Ok(())
     }
 
     #[test]
