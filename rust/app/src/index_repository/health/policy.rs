@@ -106,7 +106,6 @@ impl NativeReplay {
         // arbitrary changes since indexing. Range verification has its own
         // checkout proof and never inherits working-tree eligibility.
         let exact_edit = allow_working_tree
-            && config_version == 2
             && status["verdict"] == "DIRTY_KNOWN"
             && status["reasons"] == json!(["WORKING_TREE_DIRTY"])
             && seal["workingDiffHash"]

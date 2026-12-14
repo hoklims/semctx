@@ -567,11 +567,74 @@ def run_cases(cli, sandbox, env, command, require, cases=None):
         blocked_recording(root, db, "ambiguous uv ownership")
 
 
+    def current_v1_edit():
+        root = setup("v1-reindexed", {"src/value.ts": value})
+        write(root / ".semctx/config.json", json.loads(
+            (ROOT / "packages/core/src/config-defaults-v1.json").read_bytes()))
+        write(root / "src/value.ts", value.replace("1", "2"))
+        db = index(root)
+        saved = digest(db)
+        health = observe(root, "index-health", "--json", expected=2)
+        require(health["binding"]["status"] == "valid" and health["freshness"]["verdict"] == "DIRTY_KNOWN"
+                and health["coverage"]["status"] == "partial"
+                and health["reasonSummary"] == ["NEGATIVE_COMPLETENESS_MISSING"], "current v1 edit not reproduced")
+        write(root / "src/value.ts", value.replace("1", "3"))
+        stale = observe(root, "index-health", "--json", expected=3)
+        require(stale["freshness"]["verdict"] == "STALE" and stale["coverage"]["status"] == "insufficient"
+                and digest(db) == saved, "v1 edit granted authority after a second change")
+
+    def both_failures():
+        files = {"src/value.ts": value, "bad/tsconfig.json": {"extends": "./absent.json"},
+                 "bad/broken.ts": "import {value} from '../src/value';\nexport function broken() { value();\n"}
+        root = setup("two-failures", files)
+        db = index(root, partial=True)
+        helper = snapshot(db)["sidecar"]
+        bad = next(e for e in helper["discoveryLedger"] if e["candidateIdentity"] == "typescript:bad/broken.ts")
+        require(bad["analysisOutcome"] == "failed"
+                and any(reason.startswith("SOURCE_CONFIGURATION_") for reason in bad["analysisReasons"])
+                and any(reason.startswith("SOURCE_PARSE_ERROR:") for reason in bad["analysisReasons"]),
+                "configuration failure hidden by syntax failure")
+        with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            require(not conn.execute("select 1 from nodes where file_path='bad/broken.ts' and kind='function'").fetchone()
+                    and not conn.execute("select 1 from edges where from_id='mod:bad/broken.ts' and kind='imports'").fetchone(),
+                    "a dual failure was recovered as syntax only")
+        for key in ("capabilityProfiles", "producerResults", "factBatches"):
+            require(all(e["scope"]["selectedPaths"] != ["bad/broken.ts"] for e in helper[key]),
+                    "two failures granted completed analysis")
+
+    def task_without_marker():
+        root = setup("v1-task", {"src/value.ts": value, "README.md": "# Mixed example\n"})
+        write(root / ".semctx/config.json", json.loads(
+            (ROOT / "packages/core/src/config-defaults-v1.json").read_bytes()))
+        db = index(root)
+        saved = digest(db)
+        task = command(cli, root, env, "task", "create", "--text", "Unrelated prompt", "--json")
+        if task.returncode == 0:
+            prepared = command(cli, root, env, "context", "prepare", json.loads(task.stdout)["id"], "--json")
+            require(prepared.returncode == 0, "orphan v1 frame after unsupported request")
+        else:
+            require(task.returncode == 2 and digest(db) == saved, "rejected frame modified v1 data")
+
+    def cargo_workspace():
+        root = setup("cargo-members", {"src/value.ts": value, "Cargo.toml": '[workspace]\nmembers=["member"]\n',
+                    "member/Cargo.toml": '[package]\nname="svc"\nversion="1.0.0"\nedition="2021"\n',
+                    "member/src/lib.rs": "pub fn example() {}\n",
+                    "copy/Cargo.toml": '[package]\nname="svc"\nversion="1.0.0"\nedition="2021"\n',
+                    "copy/src/lib.rs": "pub fn sibling() {}\n"})
+        db = index(root)
+        plane = snapshot(db)
+        names = [e["id"] for e in plane["workspace"]["nodes"] if e["identity"] == "svc"]
+        require(names == ["workspace:member"], "declared Cargo member lost its workspace identity")
+        require(plane["workspace"]["diagnostics"], "duplicate Cargo workspace not disclosed")
+        blocked_recording(root, db, "ambiguous Cargo layout")
+
+
     for case in (history, dirty, navigation, declarations, excluded, inline_rust, cjs, node_next,
                  stale_baseline, failed_files, workspace, unsupported_rust, task_scope,
                  divergent, javascript_config, rust_off, ambiguous_record, semantic_history, recovered_import,
                  ts_only_config, historical_v1, damaged_navigation, overlapping_targets,
-                 local_markers, unsealed_range, partial_reasons, cargo_paths, uv_workspace):
+                 local_markers, unsealed_range, partial_reasons, cargo_paths, uv_workspace,
+                 current_v1_edit, both_failures, task_without_marker, cargo_workspace):
         if cases is None or case.__name__ in cases:
             case()
             print("Passed mixed regression", case.__name__, flush=True)

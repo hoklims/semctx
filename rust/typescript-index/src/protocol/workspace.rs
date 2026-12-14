@@ -32,6 +32,32 @@ fn member_pattern(
     ))
 }
 
+// Workspace identities and Rust target eligibility are independent. The
+// former needs a named package (or a virtual workspace declaring members).
+// The latter checks package version, edition and target ownership separately.
+#[cfg(feature = "partial-index")]
+fn cargo_members<'a>(value: &'a toml::Table, identity: Option<&str>) -> Result<&'a [toml::Value]> {
+    if value.contains_key("package") && identity.is_none() {
+        return Err("Missing Cargo package name".into());
+    }
+    let Some(workspace) = value.get("workspace") else {
+        return if identity.is_some() {
+            Ok(&[])
+        } else {
+            Err("Missing Cargo package or workspace".into())
+        };
+    };
+    let workspace = workspace.as_table().ok_or("Invalid Cargo workspace")?;
+    let Some(members) = workspace.get("members") else {
+        return Ok(&[]);
+    };
+    members
+        .as_array()
+        .filter(|items| items.iter().all(toml::Value::is_str))
+        .map(Vec::as_slice)
+        .ok_or_else(|| "Invalid Cargo workspace members".into())
+}
+
 pub(super) fn layout(sources: &CapturedSources) -> Result<Value> {
     let mut packages = BTreeMap::new();
     let mut conflicts = BTreeSet::new();
@@ -65,12 +91,29 @@ pub(super) fn layout(sources: &CapturedSources) -> Result<Value> {
             } else {
                 "project"
             };
-            if let Some(name) = value
+            let identity = value
                 .get(section)
                 .and_then(|t| t.get("name"))
                 .and_then(toml::Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-            {
+                .filter(|s| !s.trim().is_empty());
+            if leaf == "Cargo.toml" {
+                let members = match cargo_members(&value, identity) {
+                    Ok(members) => members,
+                    Err(message) => {
+                        diagnostics.push(json!({"code":"AMBIGUOUS_LAYOUT","roots":[root],"message":message,"evidence":[]}));
+                        continue;
+                    }
+                };
+                for (i, item) in members.iter().enumerate() {
+                    let pattern = item.as_str().ok_or("invalid Cargo workspace member")?;
+                    match member_pattern(root, &path, "workspace.members", i, pattern) {
+                        Ok(record) => patterns.push(record),
+                        Err(message) => diagnostics.push(json!({"code":"AMBIGUOUS_LAYOUT","roots":[pattern],"message":message,
+                            "evidence":[{"manifestPath":path,"field":format!("workspace.members[{i}]"),"value":pattern}]})),
+                    }
+                }
+            }
+            if let Some(name) = identity {
                 let evidence =
                     json!({"manifestPath":path,"field":format!("{section}.name"),"value":name});
                 register(&mut packages, &mut conflicts, root, name, evidence);
@@ -130,6 +173,8 @@ pub(super) fn layout(sources: &CapturedSources) -> Result<Value> {
         }
     }
     let mut groups = BTreeMap::<String, Vec<String>>::new();
+    // A declaration selects a root, not a language. Resolve the one
+    // unambiguous identity at that root across the captured manifests.
     let mut declared = BTreeSet::new();
     for (root, (identity, evidence)) in &mut packages {
         for (base, glob, record) in &patterns {
@@ -259,8 +304,14 @@ mod tests {
     fn workspace(manifests: &[(&str, &str)], excluded: Option<&str>) -> Result<Value> {
         let tmp = tempfile::tempdir().unwrap();
         let root = normal_root(tmp.path().canonicalize().unwrap()).unwrap();
-        let config = json!({"repositoryRoot":root, "version":2, "selectionMode":"globs-v1",
+        let mut config = json!({"repositoryRoot":root, "version":2, "selectionMode":"globs-v1",
             "languages":{"python":"on"}});
+        if manifests
+            .iter()
+            .any(|(path, _)| path.ends_with("Cargo.toml"))
+        {
+            config["languages"]["rust"] = json!("on");
+        }
         fs::write(root.join("main.py"), "pass\n").unwrap();
         let mut candidates = vec![json!({"relPath":"main.py","language":"python",
             "selectionDecision":"selected","reason":"SELECTED"})];
@@ -282,6 +333,96 @@ mod tests {
             "language":"python","role":"source","content":"pass\n"}],"dependencies":[]});
         let captured = retain_mixed(&root, &config, &discovery, true, excluded.is_some())?;
         layout(&captured)
+    }
+
+    #[test]
+    fn declarations_are_resolved_by_root_across_manifest_families() -> Result<()> {
+        let js = r#"{"workspaces":["libs/*"]}"#;
+        let uv = "[tool.uv.workspace]\nmembers=['libs/*']";
+        let cargo = "[package]\nname='shared'\nversion='1.0.0'\nedition='2021'";
+        for (root, declaration, member, other, identity) in [
+            (
+                "package.json",
+                js,
+                "libs/a/Cargo.toml",
+                "copy/Cargo.toml",
+                cargo,
+            ),
+            (
+                "package.json",
+                js,
+                "libs/a/pyproject.toml",
+                "copy/pyproject.toml",
+                CLAIM,
+            ),
+            (
+                "pyproject.toml",
+                uv,
+                "libs/a/package.json",
+                "copy/package.json",
+                r#"{"name":"shared"}"#,
+            ),
+        ] {
+            let result = workspace(
+                &[(root, declaration), (member, identity), (other, identity)],
+                None,
+            )?;
+            assert_eq!(result["nodes"].as_array().unwrap().len(), 1);
+            assert_eq!(result["nodes"][0]["id"], "workspace:libs/a");
+            assert_eq!(result["diagnostics"][0]["roots"], json!(["copy"]));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cargo_workspace_evidence_is_separate_from_rust_source_authority() -> Result<()> {
+        let result = workspace(
+            &[
+                ("Cargo.toml", "[workspace]\nmembers=['crates/*']"),
+                (
+                    "crates/a/Cargo.toml",
+                    "[package]\nname='app'\nversion='broken'\nedition='2021'",
+                ),
+                ("copy/Cargo.toml", "[package]\nname='app'"),
+            ],
+            None,
+        )?;
+        let unit = &result["nodes"][0];
+        assert_eq!(unit["id"], "workspace:crates/a");
+        assert!(unit["evidence"].as_array().unwrap().contains(
+            &json!({"manifestPath":"Cargo.toml","field":"workspace.members[0]","value":"crates/*"})
+        ));
+        assert_eq!(result["diagnostics"][0]["roots"], json!(["copy"]));
+        let rows = json!({"graph":{"nodes":[{"id":"doc:readme","kind":"document","filePath":"crates/a/README.md"}]}});
+        let projection = project("repo:test", &result, &rows)?;
+        assert_eq!(projection["edges"][0]["kind"], "contained_in_workspace");
+        assert_eq!(projection["edges"][0]["to"], "workspace:crates/a");
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_cargo_workspace_evidence_never_selects_a_root() -> Result<()> {
+        let result = workspace(
+            &[
+                ("Cargo.toml", "[workspace]\nmembers=['../escape']"),
+                ("broken/Cargo.toml", "[package]\nversion='1.0.0'"),
+                (
+                    "invalid/Cargo.toml",
+                    "[package]\nname='bad'\n[workspace]\nmembers=[3]",
+                ),
+            ],
+            None,
+        )?;
+        assert_eq!(result["nodes"], json!([]));
+        assert_eq!(result["diagnostics"].as_array().unwrap().len(), 3);
+        assert!(
+            result["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|d| d["code"] == "AMBIGUOUS_LAYOUT")
+        );
+        Ok(())
     }
 
     #[test]

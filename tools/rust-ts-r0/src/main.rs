@@ -1736,19 +1736,18 @@ fn analyze_for_output(
         let mut recover_declarations = false;
         if inventory {
             let mut subject = partial_subject(file, &relative, &roles[&relative], &frontend);
-            // Only explicit navigation may retain local TypeScript declarations
-            // from parser recovery. Configuration failures are never recovered.
-            recover_declarations =
-                !mixed && subject["outcome"] == "failed" && !ast::is_in_js_file(file);
-            // Configuration is local to this source, even when navigation
-            // selected no JavaScript files elsewhere in the repository.
-            if subject["outcome"] == "analyzed" {
+            // Parser recovery is permitted only after configuration inspection.
+            // A navigation source can fail both checks independently.
+            let parse_failure = mode == batch::Mode::Navigation && subject["outcome"] == "failed";
+            if subject["outcome"] == "analyzed" || parse_failure {
                 let directory = ts_goport::frontend::tspath::get_directory_path(path);
                 if !partial_configs.contains_key(&directory) {
                     let config = configuration::inspect(fs.clone(), path, &repository_root)?;
                     partial_configs.insert(directory.clone(), config.reasons);
                 }
                 let issues = &partial_configs[&directory];
+                recover_declarations =
+                    parse_failure && issues.is_empty() && !ast::is_in_js_file(file);
                 if mixed && !issues.is_empty() {
                     let node_next = node_next_matches(
                         fs.clone(),
@@ -1775,7 +1774,10 @@ fn analyze_for_output(
                     }
                 } else if !issues.is_empty() {
                     subject["outcome"] = serde_json::json!("failed");
-                    subject["reasons"] = serde_json::json!(issues);
+                    subject["reasons"]
+                        .as_array_mut()
+                        .ok_or("missing source diagnostics")?
+                        .extend(issues.iter().cloned().map(serde_json::Value::String));
                 }
             }
             if subject["outcome"] == "failed" {

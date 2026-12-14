@@ -144,14 +144,17 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         }
         (source, python_context)
     };
-    let facts = match decode_index_fact_rows(rows.nodes, rows.edges, rows.evidence, rows.claims) {
+    let decoded = decode_index_fact_rows(rows.nodes, rows.edges, rows.evidence, rows.claims);
+    #[cfg(feature = "native-analysis-preview")]
+    let mixed_context = !python_context && decoded.is_err();
+    let facts = match decoded {
         Ok(facts) => facts,
         #[cfg(feature = "native-analysis-preview")]
-        Err(_) if !python_context => crate::context_prepare::mixed_facts(root, &index)?,
+        Err(_) if mixed_context => crate::context_prepare::mixed_facts(root, &index)?,
         Err(_) => return None,
     };
-    let invariants: Vec<_> = facts["graph"]["nodes"]
-        .as_array()?
+    let nodes = facts["graph"]["nodes"].as_array()?;
+    let invariants: Vec<_> = nodes
         .iter()
         .filter(|node| node["kind"] == "invariant")
         .filter_map(|node| node["name"].as_str())
@@ -164,10 +167,20 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let frame = extract(&task, valid_mode, &invariants, &now);
     #[cfg(feature = "native-analysis-preview")]
     {
-        // Decoding an index is not proof that the v2 context builder accepts
-        // its language mix. Validate the same frame before persisting it.
+        // Validate the frame with the builder context prepare will actually use.
         if python_context {
             semctx_context_pack::build_python_context_pack(&facts, &frame, &now, "none").ok()?;
+        } else if mixed_context {
+            semctx_context_pack::build_mixed_context_pack(&facts, &frame, &now).ok()?;
+        } else if nodes.iter().any(|node| node["kind"] == "function")
+            && nodes
+                .iter()
+                .any(|node| matches!(node["kind"].as_str(), Some("document" | "migration")))
+        {
+            // Some mixed graphs decode as declaration rows without triggering
+            // the mixed fallback. The declaration builder must accept them too.
+            semctx_context_pack::build_typescript_context_pack(&facts, &frame, &now, "none")
+                .ok()?;
         }
         if crate::cli_readiness_refusal::read_config(&root.join(".semctx")).ok()? != config_source {
             return None;

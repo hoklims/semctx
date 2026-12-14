@@ -97,6 +97,14 @@ four project snapshots, self comparison, PR checks and independent review
 on the new revision. No change to a frozen campaign or to qualification
 authority is implied.
 
+The review follow-up checks a reindexed v1 working tree, an unsupported
+mixed task, simultaneous syntax and configuration errors, and explicit
+Cargo members. As in 0.5.3, a named workspace is separate from permission
+to analyze its Rust sources. Check TypeScript 5.9.3 diagnostic order with
+a valid target and two independent configuration errors. Repeat the public
+experiment and host checks at the same scope on the resulting commit. The
+older Windows campaign, evaluator and qualification decision remain closed.
+
 ## Public development scope, 2026-12-13
 
 The next public increment targets ordinary v2 indexing on four local source
