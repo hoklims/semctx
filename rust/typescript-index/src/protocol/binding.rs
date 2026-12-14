@@ -163,18 +163,27 @@ fn shared_marker(node: &Value, entries: &Value, owner: &str, subjects: &Value) -
     {
         return Err("unbound shared marker".into());
     }
-    let mut files = BTreeSet::new();
+    // A marker may annotate several symbols in one source. Require an
+    // exact, one-to-one match between the recorded occurrences and graph
+    // evidence, not merely a match on the file that contains them.
+    let mut positions = BTreeMap::new();
+    for item in evidence {
+        let path = text(item, "filePath")?;
+        let line = item["startLine"].as_u64().unwrap_or_default();
+        if line == 0 || positions.insert((path, line), item).is_some() {
+            return Err("invalid or duplicate shared marker position".into());
+        }
+    }
     let mut statements = BTreeSet::new();
     for row in rows {
         let source = &row["evidence"];
         let path = text(source, "filePath")?;
+        let line = source["startLine"].as_u64().unwrap_or_default();
         if row["kind"] != node["kind"]
             || row["name"] != node["name"]
-            || !files.insert(path)
             || subjects.get(path).is_none()
             || source["sourceKind"] != "code"
-            || source["startLine"].as_u64().unwrap_or_default() == 0
-            || !evidence.contains(source)
+            || positions.remove(&(path, line)) != Some(source)
         {
             return Err("inconsistent shared marker evidence".into());
         }
@@ -599,6 +608,16 @@ mod tests {
             {"kind":"invariant","name":"limit","statement":"second","evidence":b}]);
         let check = |items: &Value| shared_marker(&node, items, "a.ts", &subjects);
         check(&entries).unwrap();
+        let mut local = entries.clone();
+        let mut merged = node.clone();
+        local[1]["evidence"]["filePath"] = json!("a.ts");
+        merged["evidence"][1] = local[1]["evidence"].clone();
+        shared_marker(&merged, &local, "a.ts", &subjects).unwrap();
+        let mut duplicate = local.clone();
+        duplicate[1]["evidence"] = duplicate[0]["evidence"].clone();
+        assert!(shared_marker(&merged, &duplicate, "a.ts", &subjects).is_err());
+        merged["evidence"][1] = merged["evidence"][0].clone();
+        assert!(shared_marker(&merged, &duplicate, "a.ts", &subjects).is_err());
         assert!(shared_marker(&node, &entries, "a.ts", &json!({"a.ts":{}})).is_err());
         assert!(shared_marker(&node, &entries, "b.ts", &subjects).is_err());
         for (pointer, value) in [

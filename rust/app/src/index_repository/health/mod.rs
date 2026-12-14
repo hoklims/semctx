@@ -274,6 +274,14 @@ fn report(
             json!("POLICY_DENIED"),
         ];
         freshness_reasons(status, &mut codes);
+        if !array(&plane["workspace"], "diagnostics")?.is_empty() {
+            codes.push(json!("AMBIGUOUS_LAYOUT"));
+        }
+        for entry in entries {
+            if let Some(code) = evaluation::terminal(&entry["analysisOutcome"]) {
+                codes.push(json!(code));
+            }
+        }
         result["reasonSummary"] = json!(evaluation::ordered(&codes));
         result["candidates"] = json!(
             entries

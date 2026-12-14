@@ -87,6 +87,16 @@ identifier. Keep the 139 historical protocol members separate from the
 complete change list, compiler fork declaration and all case object
 identities. The offline review package does not confer qualification.
 
+The final regression set compares repeated declarations within one source
+against 0.5.3, retaining both evidence locations and exact marker names.
+It distinguishes unsealed ranges from stale ones and includes terminal
+outcomes and layout ambiguity in partial diagnostics. Cargo targets use
+only captured paths and bounded manifest fields. Python workspace members
+support direct relative paths and one-level child globs. Repeat the same
+four project snapshots, self comparison, PR checks and independent review
+on the new revision. No change to a frozen campaign or to qualification
+authority is implied.
+
 ## Public development scope, 2026-12-13
 
 The next public increment targets ordinary v2 indexing on four local source

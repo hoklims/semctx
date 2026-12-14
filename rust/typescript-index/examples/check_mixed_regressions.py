@@ -468,10 +468,110 @@ def run_cases(cli, sandbox, env, command, require, cases=None):
         blocked_recording(root, db, "ambiguous Cargo target")
 
 
+    def local_markers():
+        contents = ("/** @capability checkout */\nexport function charge(){ return 1; }\n\n"
+                    "/** @capability checkout */\nexport function refund(){ return 2; }\n")
+        for version in (1, 2):
+            files = {"src/service.ts": contents}
+            if version == 2:
+                files["src/main.py"] = mixed["src/tool.py"]
+            root = setup("markers-" + str(version), files)
+            if version == 1:
+                write(root / ".semctx/config.json", json.loads(
+                    (ROOT / "packages/core/src/config-defaults-v1.json").read_bytes()))
+            db = index(root)
+            with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+                row = conn.execute("select evidence from nodes where id='cap:checkout'").fetchone()
+                require(row and len(json.loads(row[0])) == 2, "shared marker lost evidence")
+            sidecar = snapshot(db)["sidecar"]
+            local = [f for batch in sidecar["factBatches"]
+                     if batch["scope"]["selectedPaths"] == ["src/service.ts"]
+                     for f in batch["facts"] if f.get("id") == "cap:checkout"]
+            # Evidence is anchored to the declaration lines in 0.5.3.
+            require(len(local) == 2 and all(len(f["evidence"]) == 1 for f in local)
+                    and {f["evidence"][0]["startLine"] for f in local} == {2, 5},
+                    "marker occurrences must retain both file coordinates")
+            before = digest(db)
+            write(root / "src/service.ts", contents.replace("checkout", "Checkout", 1))
+            refusal = command(cli, root, env, "index", "--json")
+            require(refusal.returncode and b"FACT_ID_CONFLICT" in refusal.stderr and digest(db) == before,
+                    "incompatible same-slug names were merged")
+
+    def unsealed_range():
+        root = setup("unsealed-range", mixed)
+        base = git(root, "rev-parse", "HEAD")
+        write(root / "src/value.ts", value.replace("1", "2"))
+        git(root, "add", "src/value.ts")
+        git(root, "commit", "-qm", "change")
+        head = git(root, "rev-parse", "HEAD")
+        db = index(root, partial=True)
+        before = digest(db)
+        report = observe(root, "verify", "diff", "--base", base, "--head", head, "--format", "json", expected=3)
+        messages = [f["message"] for f in report["findings"] if f["rule"] == "index_binding_stale"]
+        require(report["verdict"] == "BLOCK" and digest(db) == before and messages
+                and any("CURRENT_STATE_UNSEALED" in message for message in messages)
+                and not any("CURRENT_STATE_STALE" in message for message in messages),
+                "unsealed committed range misreported as stale")
+
+    def partial_reasons():
+        root = setup("partial-reasons", {**mixed, "src/package.json": {"name": "same"},
+                     "lib/package.json": {"name": "same"}, "src/broken.ts": "export function broken( {\n",
+                     "src/no.rs": "pub fn example() {}\n"})
+        cfg_file = root / ".semctx/config.json"
+        doc = json.loads(cfg_file.read_bytes())
+        doc["languages"]["rust"] = "off"
+        write(cfg_file, doc)
+        db = index(root, partial=True)
+        saved = digest(db)
+        health = observe(root, "index-health", "--json", expected=3)
+        require(health["coverage"]["failed"] == health["coverage"]["disabled"] == 1
+                and any(v["code"] == "AMBIGUOUS_LAYOUT" for v in health["workspace"]["diagnostics"]),
+                "missing navigation failure inputs")
+        require(health["reasonSummary"] == ["AMBIGUOUS_LAYOUT", "ANALYSIS_DISABLED", "PRODUCER_FAILED",
+                "BINDING_UNSEALED", "CURRENT_STATE_UNSEALED", "NEGATIVE_COMPLETENESS_MISSING", "POLICY_DENIED"]
+                and digest(db) == saved, "navigation diagnostics missing from summary")
+
+
+
+    def cargo_paths():
+        files = {"src/value.ts": value,
+                 "good/Cargo.toml": '[package]\nname="good"\nversion="1.0.0"\nedition="2021"\n'
+                                    '[lib]\npath="./lib/entry.rs"\n',
+                 "good/lib/entry.rs": "pub fn owned() {}\n",
+                 "bad/Cargo.toml": '[package]\nname="bad"\nversion="broken"\nedition="2021"\n',
+                 "bad/src/lib.rs": "pub fn not_owned() {}\n"}
+        db = index(setup("cargo-paths", files))
+        ledger = {e["candidateIdentity"]: e for e in snapshot(db)["sidecar"]["discoveryLedger"]}
+        require(ledger["rust:good/lib/entry.rs"]["analysisOutcome"] == "analyzed"
+                and ledger["rust:bad/src/lib.rs"]["analysisOutcome"] == "unsupported",
+                "Cargo version or package-relative target not checked")
+
+    def uv_workspace():
+        root = setup("uv-workspace", {
+            "pyproject.toml": '[tool.uv.workspace]\nmembers = ["packages/*"]\n',
+            "packages/main/pyproject.toml": '[project]\nname = "service"\n',
+            "copy/pyproject.toml": '[project]\nname = "service"\n',
+            "packages/main/api.py": mixed["src/tool.py"], "copy/alt.py": mixed["src/tool.py"],
+            "src/value.ts": value})
+        db = index(root)
+        plane = snapshot(db)
+        units = [n for n in plane["workspace"]["nodes"] if n["identity"] == "service"]
+        require([node["id"] for node in units] == ["workspace:packages/main"],
+                "undeclared duplicate evicted the uv workspace member")
+        require(any(row["scope"].get("workspaceUnitId") == units[0]["id"]
+                    for row in plane["sidecar"]["discoveryLedger"]
+                    if row["candidateIdentity"] == "python:packages/main/api.py"),
+                "uv member ownership lost from scope")
+        require(any(d["code"] == "AMBIGUOUS_LAYOUT" for d in plane["workspace"]["diagnostics"]),
+                "duplicate workspace diagnostic lost")
+        blocked_recording(root, db, "ambiguous uv ownership")
+
+
     for case in (history, dirty, navigation, declarations, excluded, inline_rust, cjs, node_next,
                  stale_baseline, failed_files, workspace, unsupported_rust, task_scope,
                  divergent, javascript_config, rust_off, ambiguous_record, semantic_history, recovered_import,
-                 ts_only_config, historical_v1, damaged_navigation, overlapping_targets):
+                 ts_only_config, historical_v1, damaged_navigation, overlapping_targets,
+                 local_markers, unsealed_range, partial_reasons, cargo_paths, uv_workspace):
         if cases is None or case.__name__ in cases:
             case()
             print("Passed mixed regression", case.__name__, flush=True)

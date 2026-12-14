@@ -322,8 +322,8 @@ the factory call location (`jsxtransforms/jsx.rs`, lines 383–389, 415–436,
 1073 and 1107). Compare synthesized calls to this independently observed location;
 do not relabel it as the raw authored range. This is an owning-operation comparison,
 not AST coordinate-shape equivalence. The 2026-10-24 owner decision above replaces
-J04/J05 ES5 witnesses with the tested ES2015 variants for obligations 12–14, subject
-to Guillaume’s validation; neither ARB-003 nor `__generator` receives credit.
+J04/J05 ES5 witnesses with the tested ES2015 variants for obligations 12–14
+under the 2026-12-14 delegation. Neither ARB-003 nor `__generator` receives credit.
 
 The runtime API oracle uses upstream `noembed`: its real executable directory
 must contain the pinned 115 libraries, in addition to the explicit `sdk_directory`

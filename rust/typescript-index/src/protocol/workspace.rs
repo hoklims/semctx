@@ -5,6 +5,33 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+// Resolve only direct paths and one-level child globs against the captured
+// manifests. A declaration must never trigger another filesystem walk.
+fn member_pattern(
+    root: &str,
+    path: &str,
+    field: &str,
+    index: usize,
+    pattern: &str,
+) -> Result<(String, bool, Value)> {
+    let base = pattern.strip_suffix("/*").unwrap_or(pattern);
+    if base.contains(['*', '!', '?', '[', ']', '\\', ':', '\0', '\r', '\n'])
+        || base.split('/').any(|s| matches!(s, "" | "." | ".."))
+    {
+        return Err(format!("unsupported workspace pattern: {pattern}"));
+    }
+    let base = if root == "." {
+        base.to_owned()
+    } else {
+        format!("{root}/{base}")
+    };
+    Ok((
+        base,
+        pattern.ends_with("/*"),
+        json!({"manifestPath":path,"field":format!("{field}[{index}]"),"value":pattern}),
+    ))
+}
+
 pub(super) fn layout(sources: &CapturedSources) -> Result<Value> {
     let mut packages = BTreeMap::new();
     let mut conflicts = BTreeSet::new();
@@ -48,6 +75,26 @@ pub(super) fn layout(sources: &CapturedSources) -> Result<Value> {
                     json!({"manifestPath":path,"field":format!("{section}.name"),"value":name});
                 register(&mut packages, &mut conflicts, root, name, evidence);
             }
+            // A virtual uv workspace can declare members without a project name.
+            if leaf == "pyproject.toml"
+                && let Some(members) = value
+                    .get("tool")
+                    .and_then(|t| t.get("uv"))
+                    .and_then(|uv| uv.get("workspace"))
+                    .and_then(|workspace| workspace.get("members"))
+            {
+                let list = members.as_array().ok_or("unsupported uv workspace list")?;
+                for (i, item) in list.iter().enumerate() {
+                    let pattern = item.as_str().ok_or("unsupported uv workspace pattern")?;
+                    patterns.push(member_pattern(
+                        root,
+                        &path,
+                        "tool.uv.workspace.members",
+                        i,
+                        pattern,
+                    )?);
+                }
+            }
             continue;
         }
         let Ok(value) = serde_json::from_str::<Value>(contents) else {
@@ -66,29 +113,14 @@ pub(super) fn layout(sources: &CapturedSources) -> Result<Value> {
             .as_array()
             .or_else(|| members["packages"].as_array())
             .ok_or("unsupported workspace list")?;
-        for (i, p) in list.iter().enumerate() {
-            let p = p.as_str().ok_or("unsupported workspace pattern")?;
-            let base = p.strip_suffix("/*").unwrap_or(p);
-            if base.contains(['*', '!', '?', '[', ']', '\\'])
-                || base.split('/').any(|s| matches!(s, "" | "." | ".."))
-            {
-                return Err(format!("unsupported workspace pattern: {p}"));
-            }
-            let key = if members.is_array() {
-                "workspaces"
-            } else {
-                "workspaces.packages"
-            };
-            let abs = if root == "." {
-                base.into()
-            } else {
-                format!("{root}/{base}")
-            };
-            patterns.push((
-                abs,
-                p.ends_with("/*"),
-                json!({"manifestPath":path,"field":format!("{key}[{i}]"),"value":p}),
-            ));
+        let field = if members.is_array() {
+            "workspaces"
+        } else {
+            "workspaces.packages"
+        };
+        for (i, item) in list.iter().enumerate() {
+            let pattern = item.as_str().ok_or("unsupported workspace pattern")?;
+            patterns.push(member_pattern(root, &path, field, i, pattern)?);
         }
     }
     for root in conflicts {
@@ -214,4 +246,133 @@ pub(crate) fn project(repository: &str, layout: &Value, rows: &Value) -> Result<
         json!({"schemaVersion":1,"repositoryId":repository,"nodes":nodes,"edges":edges,
         "candidates":layout["candidates"],"diagnostics":layout["diagnostics"]}),
     )
+}
+
+#[cfg(all(test, feature = "partial-index"))]
+mod tests {
+    use super::*;
+    use crate::acquire::{normal_root, retain_mixed};
+    use std::fs;
+
+    const CLAIM: &str = "[project]\nname = 'shared'\n";
+
+    fn workspace(manifests: &[(&str, &str)], excluded: Option<&str>) -> Result<Value> {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = normal_root(tmp.path().canonicalize().unwrap()).unwrap();
+        let config = json!({"repositoryRoot":root, "version":2, "selectionMode":"globs-v1",
+            "languages":{"python":"on"}});
+        fs::write(root.join("main.py"), "pass\n").unwrap();
+        let mut candidates = vec![json!({"relPath":"main.py","language":"python",
+            "selectionDecision":"selected","reason":"SELECTED"})];
+        for &(path, contents) in manifests {
+            let file = root.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, contents).unwrap();
+            let reason = if Some(path) == excluded {
+                "EXCLUDE_MATCH"
+            } else {
+                "INCLUDE_MISS"
+            };
+            candidates.push(
+                json!({"relPath":path,"language":"unknown","selectionDecision":"excluded",
+                "analysisOutcome":"not_applicable","reason":reason}),
+            );
+        }
+        let discovery = json!({"candidates":candidates,"files":[{"relPath":"main.py",
+            "language":"python","role":"source","content":"pass\n"}],"dependencies":[]});
+        let captured = retain_mixed(&root, &config, &discovery, true, excluded.is_some())?;
+        layout(&captured)
+    }
+
+    #[test]
+    fn one_declared_uv_member_keeps_its_identity_and_evidence() {
+        let result = workspace(
+            &[
+                (
+                    "tools/pyproject.toml",
+                    "[tool.uv.workspace]\nmembers = ['libs/*', 'libs/core']\n",
+                ),
+                ("tools/libs/core/pyproject.toml", CLAIM),
+                ("libs/core/pyproject.toml", CLAIM),
+            ],
+            None,
+        )
+        .unwrap();
+        assert_eq!(result["nodes"].as_array().unwrap().len(), 1);
+        let unit = &result["nodes"][0];
+        assert_eq!(unit["id"], "workspace:tools/libs/core");
+        assert_eq!(unit["identity"], "shared");
+        assert_eq!(
+            unit["evidence"],
+            json!([
+                {"manifestPath":"tools/libs/core/pyproject.toml","field":"project.name","value":"shared"},
+                {"manifestPath":"tools/pyproject.toml","field":"tool.uv.workspace.members[0]","value":"libs/*"},
+                {"manifestPath":"tools/pyproject.toml","field":"tool.uv.workspace.members[1]","value":"libs/core"}
+            ])
+        );
+        assert_eq!(result["diagnostics"][0]["code"], "AMBIGUOUS_LAYOUT");
+        assert_eq!(result["diagnostics"][0]["roots"], json!(["libs/core"]));
+    }
+
+    #[test]
+    fn zero_or_multiple_declared_uv_claimants_are_ambiguous() {
+        for pattern in ["other/*", "libs/*"] {
+            let manifest = format!("[tool.uv.workspace]\nmembers = ['{pattern}']\n");
+            let result = workspace(
+                &[
+                    ("pyproject.toml", &manifest),
+                    ("libs/a/pyproject.toml", CLAIM),
+                    ("libs/b/pyproject.toml", CLAIM),
+                ],
+                None,
+            )
+            .unwrap();
+            assert_eq!(result["nodes"], json!([]));
+            assert_eq!(result["diagnostics"][0]["code"], "AMBIGUOUS_LAYOUT");
+            assert_eq!(
+                result["diagnostics"][0]["roots"],
+                json!(["libs/a", "libs/b"])
+            );
+        }
+    }
+
+    #[test]
+    fn uv_patterns_cannot_restore_an_excluded_manifest() {
+        let duplicate = "libs/b/pyproject.toml";
+        let result = workspace(
+            &[
+                (
+                    "pyproject.toml",
+                    "[tool.uv.workspace]\nmembers = ['libs/*']\n",
+                ),
+                ("libs/a/pyproject.toml", CLAIM),
+                (duplicate, CLAIM),
+            ],
+            Some(duplicate),
+        )
+        .unwrap();
+        assert_eq!(result["diagnostics"], json!([]));
+        assert_eq!(result["nodes"].as_array().unwrap().len(), 1);
+        assert_eq!(result["nodes"][0]["root"], "libs/a");
+    }
+
+    #[test]
+    fn malformed_or_escaping_uv_patterns_are_refused() {
+        for members in [
+            "'libs/*'",
+            "[7]",
+            "['/abs']",
+            "['C:/abs']",
+            "['../escape']",
+            "['nested/../escape']",
+            "['.']",
+            "['libs/**']",
+        ] {
+            let manifest = format!("[tool.uv.workspace]\nmembers = {members}\n");
+            assert!(
+                workspace(&[("pyproject.toml", &manifest)], None).is_err(),
+                "{members}"
+            );
+        }
+    }
 }

@@ -620,7 +620,12 @@ fn apply_binding_gate(
     let mut breaks = Vec::new();
     #[cfg(feature = "native-analysis-preview")]
     if resolved.range.is_some() && status["verdict"] != "FRESH" && checkout.is_none() {
-        breaks.push("CURRENT_STATE_STALE".to_owned());
+        let reason = if status["verdict"] == "UNSEALED" {
+            "CURRENT_STATE_UNSEALED"
+        } else {
+            "CURRENT_STATE_STALE"
+        };
+        breaks.push(reason.to_owned());
     }
     match resolved.provenance {
         source::Provenance::Absent => breaks.push("SOURCE_IDENTITY_ABSENT".to_owned()),

@@ -41,8 +41,10 @@ pub(super) fn conditional(symbol: &Value) -> bool {
         })
 }
 
-fn targets(capture: &CapturedSources, paths: &BTreeSet<&str>) -> Vec<(String, bool, String)> {
-    let mut result = Vec::new();
+type Manifests = BTreeMap<String, toml::Table>;
+
+fn manifests(capture: &CapturedSources) -> Manifests {
+    let mut result = Manifests::new();
     for (name, content) in &capture.files {
         let path = Path::new(name);
         if path.file_name().and_then(|s| s.to_str()) != Some("Cargo.toml") {
@@ -55,42 +57,183 @@ fn targets(capture: &CapturedSources, paths: &BTreeSet<&str>) -> Vec<(String, bo
         else {
             continue;
         };
+        if let Ok(manifest) = content.parse::<toml::Table>() {
+            result.insert(root.replace('\\', "/"), manifest);
+        }
+    }
+    result
+}
+
+// The bounded package-version grammar used by the original structural reader.
+// This is not a full Cargo manifest or SemVer validator.
+fn package_version(value: &str) -> bool {
+    let suffix = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
+    };
+    let (version, build) = value
+        .split_once('+')
+        .map_or((value, None), |(v, b)| (v, Some(b)));
+    let (core, pre) = version
+        .split_once('-')
+        .map_or((version, None), |(v, p)| (v, Some(p)));
+    let mut parts = core.split('.');
+    (0..3).all(|_| {
+        parts
+            .next()
+            .is_some_and(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
+    }) && parts.next().is_none()
+        && pre.is_none_or(suffix)
+        && build.is_none_or(suffix)
+}
+
+fn package_field<'a>(
+    all: &'a Manifests,
+    root: &str,
+    package: &'a toml::Table,
+    field: &str,
+) -> Option<&'a str> {
+    let value = package.get(field)?;
+    if let Some(s) = value.as_str() {
+        return Some(s);
+    }
+    let inherited = value.as_table()?;
+    if inherited.len() != 1 || inherited.get("workspace")?.as_bool() != Some(true) {
+        return None;
+    }
+    // Only literal, uniquely evidenced members can inherit. No directory
+    // scans, glob expansion, or fallback to an unrelated outer workspace.
+    let mut owner = None;
+    let mut ancestor = root;
+    loop {
+        if let Some(ws) = all.get(ancestor).and_then(|m| m.get("workspace"))
+            && let Some(fields) = ws.get("package").and_then(toml::Value::as_table)
+        {
+            let member = root[ancestor.len()..].trim_start_matches('/');
+            let declared = member.is_empty()
+                || ws
+                    .get("members")
+                    .and_then(toml::Value::as_array)
+                    .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(member)));
+            if declared && owner.replace(fields).is_some() {
+                return None;
+            }
+        }
+        if ancestor.is_empty() {
+            break;
+        }
+        ancestor = ancestor.rsplit_once('/').map_or("", |(parent, _)| parent);
+    }
+    owner?.get(field)?.as_str()
+}
+
+fn target_path(root: &str, raw: &str, directories: &BTreeSet<&str>) -> Option<String> {
+    if raw.starts_with('/')
+        || raw.contains(['\\', ':', '\0', '\r', '\n'])
+        || matches!(raw.rsplit('/').next()?, "" | "." | "..")
+    {
+        return None;
+    }
+    let mut path = root.to_owned();
+    for component in raw.split('/') {
+        match component {
+            "" | "." => {}
+            ".." => {
+                // A cancelled component could be a symlink. Only ascend from
+                // directories already evidenced by the confined capture.
+                if path.is_empty() || !directories.contains(path.as_str()) {
+                    return None;
+                }
+                path.truncate(path.rfind('/').unwrap_or(0));
+            }
+            name => {
+                if !path.is_empty() {
+                    path.push('/');
+                }
+                path.push_str(name);
+            }
+        }
+    }
+    Some(path)
+}
+
+#[derive(Default)]
+struct Targets {
+    roots: Vec<(String, bool, String)>,
+    foreign: BTreeSet<String>,
+}
+
+fn targets(all: &Manifests, paths: &BTreeSet<&str>) -> Targets {
+    let mut result = Targets::default();
+    let mut directories = BTreeSet::new();
+    for mut path in all.keys().map(String::as_str).chain(paths.iter().copied()) {
+        while let Some((parent, _)) = path.rsplit_once('/') {
+            if !directories.insert(parent) {
+                break;
+            }
+            path = parent;
+        }
+    }
+    directories.extend(all.keys().map(String::as_str));
+    for (root, manifest) in all {
         let prefix = if root.is_empty() {
             String::new()
         } else {
-            format!("{}/", root.replace('\\', "/"))
-        };
-        let Ok(manifest) = content.parse::<toml::Table>() else {
-            continue;
+            format!("{root}/")
         };
         let Some(pkg) = manifest.get("package").and_then(toml::Value::as_table) else {
             continue;
         };
-        let Some(edition @ ("2018" | "2021" | "2024")) =
-            pkg.get("edition").and_then(toml::Value::as_str)
+        let Some(edition @ ("2018" | "2021" | "2024")) = package_field(all, root, pkg, "edition")
         else {
             continue;
         };
-        if pkg
-            .get("name")
-            .and_then(toml::Value::as_str)
-            .is_none_or(str::is_empty)
+        let Some(name) = pkg.get("name").and_then(toml::Value::as_str) else {
+            continue;
+        };
+        if !name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+            || !package_field(all, root, pkg, "version").is_some_and(package_version)
+            || [
+                "autolib",
+                "autobins",
+                "autotests",
+                "autoexamples",
+                "autobenches",
+            ]
+            .iter()
+            .any(|key| pkg.get(*key).is_some_and(|v| v.as_bool().is_none()))
         {
             continue;
         }
+        let mut local_path = |raw: &str| {
+            let path = target_path(root, raw, &directories)?;
+            if !paths.contains(path.as_str()) {
+                return None;
+            }
+            if let Some(rel) = path.strip_prefix(&prefix) {
+                Some(rel.to_owned())
+            } else {
+                // A path outside the declaring package cannot grant ownership.
+                // Keep it as a conflict if another package owns that source.
+                result.foreign.insert(path);
+                None
+            }
+        };
         let mut target = |rel: &str, test: bool| {
             let path = format!("{prefix}{rel}");
             if paths.contains(path.as_str()) {
-                result.push((path, test, edition.to_owned()));
+                result.roots.push((path, test, edition.to_owned()));
             }
         };
         let enabled = |key: &str| pkg.get(key).is_none_or(|v| v.as_bool() == Some(true));
-        if let Some(lib) = manifest
-            .get("lib")
-            .and_then(|t| t.get("path"))
-            .and_then(toml::Value::as_str)
-        {
-            target(lib, false);
+        if let Some(lib) = manifest.get("lib").and_then(|t| t.get("path")) {
+            if let Some(path) = lib.as_str().and_then(&mut local_path) {
+                target(&path, false);
+            }
         } else if enabled("autolib") {
             target("src/lib.rs", false);
         }
@@ -103,20 +246,23 @@ fn targets(capture: &CapturedSources, paths: &BTreeSet<&str>) -> Vec<(String, bo
             // An explicit target can rename the conventional one at this
             // path. Only suppress that automatic claim in this manifest and
             // target kind. Distinct named targets must still reach resolve.
-            let mut explicit = BTreeMap::<&str, BTreeSet<Option<&str>>>::new();
+            let mut explicit = BTreeMap::<String, BTreeSet<Option<&str>>>::new();
             for item in manifest
                 .get(kind)
                 .and_then(toml::Value::as_array)
                 .into_iter()
                 .flatten()
             {
-                if let Some(path) = item.get("path").and_then(toml::Value::as_str)
+                if let Some(path) = item
+                    .get("path")
+                    .and_then(toml::Value::as_str)
+                    .and_then(&mut local_path)
                     && explicit
-                        .entry(path)
+                        .entry(path.clone())
                         .or_default()
                         .insert(item.get("name").and_then(toml::Value::as_str))
                 {
-                    target(path, kind == "test");
+                    target(&path, kind == "test");
                 }
             }
             if !enabled(flag) {
@@ -136,7 +282,7 @@ fn targets(capture: &CapturedSources, paths: &BTreeSet<&str>) -> Vec<(String, bo
         }
     }
     // Equal tuples from different targets are evidence of ambiguous ownership.
-    result.sort();
+    result.roots.sort();
     result
 }
 
@@ -282,7 +428,8 @@ pub(super) fn resolve(
         .collect::<BTreeMap<_, _>>();
     let mut owners = BTreeMap::<String, Membership>::new();
     let mut links = Vec::new();
-    let mut pending = targets(capture, &paths)
+    let Targets { roots, foreign } = targets(&manifests(capture), &paths);
+    let mut pending = roots
         .into_iter()
         .map(|(path, test, edition)| (path, test, edition, None::<Route>))
         .collect::<Vec<_>>();
@@ -297,7 +444,8 @@ pub(super) fn resolve(
                 test,
                 edition: edition.clone(),
                 hidden: route.is_some_and(|r| r.inline && r.private),
-                ..Default::default()
+                ambiguous: foreign.contains(&path),
+                links: Vec::new(),
             },
         );
         for child in children(
@@ -359,6 +507,67 @@ mod tests {
     use super::*;
 
     #[test]
+    fn package_identity_needs_a_bounded_version_and_unique_inheritance() {
+        let paths = BTreeSet::from(["src/lib.rs", "crate/src/lib.rs"]);
+        for version in [
+            "",
+            "version=1",
+            "version='invalid semver'",
+            "version='1.2'",
+            "version='1.2.3+'",
+        ] {
+            let manifest = format!("[package]\nname='app'\nedition='2021'\n{version}");
+            let all = Manifests::from([(String::new(), manifest.parse().unwrap())]);
+            assert!(targets(&all, &paths).roots.is_empty(), "{version}");
+        }
+        let member = "[package]\nname='member'\nedition.workspace=true\nversion.workspace=true";
+        let mut all = Manifests::from([("crate".into(), member.parse().unwrap())]);
+        let workspace = "[workspace]\nmembers=['crate']\n[workspace.package]\nedition='2024'\nversion='1.2.3-rc.1+build'";
+        assert!(targets(&all, &paths).roots.is_empty());
+        all.insert(String::new(), workspace.parse().unwrap());
+        assert_eq!(
+            targets(&all, &paths).roots,
+            vec![("crate/src/lib.rs".to_owned(), false, "2024".to_owned())]
+        );
+        all.insert(
+            "crate".into(),
+            format!("{member}\n{workspace}").parse().unwrap(),
+        );
+        assert!(targets(&all, &paths).roots.is_empty());
+    }
+
+    #[test]
+    fn explicit_paths_use_only_captured_directories_and_files() {
+        let package = "[package]\nname='app'\nedition='2021'\nversion='1.0.151'\nautobins=false\nautolib=false";
+        let paths = BTreeSet::from(["app/src/lib.rs", "app/src/main.rs", "other/src/main.rs"]);
+        let source = format!(
+            "{package}\n[lib]\npath='./src/lib.rs'\n[[bin]]\npath='src/../src/main.rs'\n[[bin]]\npath='../other/src/main.rs'"
+        );
+        let all = Manifests::from([("app".into(), source.parse().unwrap())]);
+        let found = targets(&all, &paths);
+        assert_eq!(
+            found.roots.iter().map(|t| t.0.as_str()).collect::<Vec<_>>(),
+            ["app/src/lib.rs", "app/src/main.rs"]
+        );
+        assert_eq!(
+            found.foreign,
+            BTreeSet::from(["other/src/main.rs".to_owned()])
+        );
+        for path in [
+            "/src/main.rs",
+            "C:/src/main.rs",
+            r"src\main.rs",
+            "../../app/src/main.rs",
+            "unseen/../src/main.rs",
+        ] {
+            let source = format!("{package}\n[[bin]]\npath='{path}'");
+            let all = Manifests::from([("app".into(), source.parse().unwrap())]);
+            let found = targets(&all, &paths);
+            assert!(found.roots.is_empty() && found.foreign.is_empty(), "{path}");
+        }
+    }
+
+    #[test]
     fn distinct_cargo_targets_and_manifests_are_not_automatic_duplicates() -> Result<()> {
         let temp = tempfile::tempdir().unwrap();
         let root = crate::acquire::normal_root(temp.path().canonicalize().unwrap())?;
@@ -368,6 +577,12 @@ mod tests {
         for (dir, targets) in [
             ("", "[[bin]]\nname='outer'\npath='sub/src/main.rs'"),
             ("sub/", ""),
+            (
+                "sibling/",
+                "[[bin]]\nname='outside'\npath='../other/src/main.rs'",
+            ),
+            ("other/", ""),
+            ("dot/", "[[bin]]\nname='another'\npath='./src/main.rs'"),
             (
                 "shared/",
                 "[lib]\npath='src/shared.rs'\n[[bin]]\nname='shared'\npath='src/shared.rs'",
@@ -399,6 +614,9 @@ mod tests {
         }
         for (path, source) in [
             ("sub/src/main.rs", "pub mod child;"),
+            ("other/src/main.rs", "pub mod child;"),
+            ("other/src/child.rs", "pub fn example() {}"),
+            ("dot/src/main.rs", "fn main() {}"),
             ("sub/src/child.rs", "pub fn value() {}"),
             ("shared/src/shared.rs", "fn main() {}"),
             ("two/src/main.rs", "fn main() {}"),
@@ -422,12 +640,15 @@ mod tests {
         for path in [
             "sub/src/main.rs",
             "sub/src/child.rs",
+            "other/src/main.rs",
+            "other/src/child.rs",
             "shared/src/shared.rs",
             "two/src/main.rs",
         ] {
             assert!(owners[path].ambiguous, "{path}");
             assert!(owners[path].links.is_empty(), "{path}");
         }
+        assert!(!owners["dot/src/main.rs"].ambiguous);
         assert!(!owners["renamed/src/main.rs"].ambiguous);
         assert!(!owners["renamed/tests/check.rs"].ambiguous);
         assert!(owners["renamed/tests/check.rs"].test);
