@@ -36,6 +36,27 @@ Both tool manifests also deny `too_many_lines` and `excessive_nesting`: the root
 limits functions to 100 Clippy-counted lines and block nesting to five levels. These targeted
 checks follow [Clippy’s documented alternatives to its complexity score](https://clippy.rust-lang.org/rust-1.95.0/index.html#cognitive_complexity).
 
+## Counted TS7 tools
+
+The extraction and semantic C oracles run as experimental tools. They cannot
+supply a missing product test. Each package must execute at least one test,
+with no failed, ignored, measured or filtered cases across its targets.
+The remaining product workspaces still have to pass the independent product
+group for release. Local verification uses the same oracle checks without
+requesting a GitHub envelope.
+
+PR verification requires one report per oracle on each of Ubuntu x64,
+Windows x64 and macOS ARM64. The final job checks the six reports against
+the plan and the current repository, workflow run and attempt. The runner
+label comes from the matrix and must agree with the executable's platform.
+An upload after failure preserves available diagnostics. It cannot change
+a failed producer into a successful verification. Receipts rely on the CI
+trust boundary. Content hashes alone cannot authenticate execution.
+
+Use **Re-run all jobs** when retrying a failed PR run. A partial retry can
+leave receipts from different attempts. The required job refuses those
+receipts even when each one individually reports success.
+
 ## Plans and lane receipts
 
 Build the engine with `cargo build --manifest-path tools/gates/Cargo.toml --locked --release`.

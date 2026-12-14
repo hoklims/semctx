@@ -292,6 +292,28 @@ fn verification_tool_stub() -> bool {
         eprintln!("fixture tool failure");
         std::process::exit(7);
     }
+    if name == "cargo" {
+        let args = std::env::args().skip(1).collect::<Vec<_>>();
+        if let Some(op) = args.first()
+            && matches!(op.as_str(), "metadata" | "test")
+            && let Some(manifest) = args
+                .windows(2)
+                .find(|a| a[0] == "--manifest-path")
+                .map(|a| a[1].as_str())
+            && matches!(
+                manifest,
+                "tools/t00-ts7-oracle-q-extraction/Cargo.toml"
+                    | "tools/t00-ts7-oracle-sem-c/Cargo.toml"
+            )
+        {
+            // Real child output is required by the root-resolution test.
+            let status = Command::new(env!("CARGO")).args(&args).status().unwrap();
+            if !status.success() {
+                std::process::exit(status.code().unwrap_or(1));
+            }
+            writeln!(log, "real {op} {manifest}").unwrap();
+        }
+    }
     true
 }
 

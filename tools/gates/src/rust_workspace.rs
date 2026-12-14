@@ -15,16 +15,24 @@ const TOOL_MANIFESTS: &[&str] = &[
     "tools/qualification/Cargo.toml",
     "tools/rust-ts-r0/Cargo.toml",
 ];
+// These two tools previously ran under the positive libtest requirement.
+// Preserve the same tracked workspace, lock and per-package execution proof.
+const EXTRACTION: &str = "tools/t00-ts7-oracle-q-extraction/Cargo.toml";
+const SEM_C: &str = "tools/t00-ts7-oracle-sem-c/Cargo.toml";
+pub const COUNTED_ORACLES: &[&str] = &[EXTRACTION, SEM_C];
 pub(crate) const EXPERIMENTAL_TOOL_MANIFESTS: &[&str] = &[
     "tools/rust-ts-r0-ts7-experimental/Cargo.toml",
     "tools/t00-ts7-oracle-emit-helpers/Cargo.toml",
+    EXTRACTION,
     "tools/t00-ts7-oracle-q-semantic/Cargo.toml",
     "tools/t00-ts7-oracle-q-syntax/Cargo.toml",
+    SEM_C,
 ];
 fn is_tool_manifest(manifest: &str) -> bool {
     TOOL_MANIFESTS.contains(&manifest) || EXPERIMENTAL_TOOL_MANIFESTS.contains(&manifest)
 }
-#[derive(Serialize)]
+#[derive(Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Report {
     pub schema: u32,
     pub status: String,
@@ -99,12 +107,30 @@ fn command(label: String, argv: Vec<String>, timeout_ms: u64) -> Action {
 }
 
 pub fn test(root: &Path) -> Result<Report> {
+    test_selected(root, None)
+}
+
+pub fn test_oracle(root: &Path, manifest: &str) -> Result<Report> {
+    if !COUNTED_ORACLES.contains(&manifest) {
+        return Err("unknown counted oracle manifest".into());
+    }
+    test_selected(root, Some(manifest))
+}
+
+fn selected(path: &str, oracle: Option<&str>) -> bool {
+    match oracle {
+        Some(expected) => expected == path,
+        None => !is_tool_manifest(path),
+    }
+}
+
+fn test_selected(root: &Path, oracle: Option<&str>) -> Result<Report> {
     let root = root.canonicalize().map_err(|e| e.to_string())?;
     let tracked = tracked(&root)?;
     let manifests = tracked
         .iter()
         .filter(|p| {
-            (p.as_str() == "Cargo.toml" || p.ends_with("/Cargo.toml")) && !is_tool_manifest(p)
+            (p.as_str() == "Cargo.toml" || p.ends_with("/Cargo.toml")) && selected(p, oracle)
         })
         .cloned()
         .collect::<Vec<_>>();
@@ -117,18 +143,30 @@ pub fn test(root: &Path) -> Result<Report> {
         runs: vec![],
     };
     if manifests.is_empty() {
+        if let Some(path) = oracle {
+            return Err(format!("missing tracked oracle manifest: {path}"));
+        }
         return Ok(report);
     }
-    let workspaces = discover_workspaces(&root, &tracked, &mut report)?;
+    let workspaces = discover_workspaces(&root, &tracked, &mut report, oracle)?;
+    if oracle.is_some() && workspaces.values().map(Vec::len).sum::<usize>() != 1 {
+        return Err("expected exactly one tracked oracle package".into());
+    }
     if workspaces.is_empty() {
         return Ok(report);
     }
     report.status = "passed".into();
-    report.message = "native product test suites executed; tooling suites are separate".into();
+    let suite = if oracle.is_some() {
+        report.message = "experimental oracle test suite executed".into();
+        "experimental oracle"
+    } else {
+        report.message = "native product test suites executed; tooling suites are separate".into();
+        "native product"
+    };
     'workspaces: for (manifest, members) in workspaces {
         let relative = relative(&root, &manifest)?;
         for member in members {
-            // Execute each product member exactly once. A workspace-wide positive summary
+            // Execute each selected member exactly once. A workspace-wide positive summary
             // cannot establish that every member actually ran tests.
             let argv = vec![
                 "cargo".into(),
@@ -140,7 +178,7 @@ pub fn test(root: &Path) -> Result<Report> {
                 relative.clone(),
             ];
             let action = command(
-                format!("native product tests: {relative} ({member})"),
+                format!("{suite} tests: {relative} ({member})"),
                 argv,
                 STEP_BUDGET_MS,
             );
@@ -159,10 +197,10 @@ pub fn test(root: &Path) -> Result<Report> {
             if !passed {
                 report.status = "failed".into();
                 report.message = if executed_tests {
-                    format!("native product tests failed: {relative} ({member})")
+                    format!("{suite} tests failed: {relative} ({member})")
                 } else {
                     format!(
-                        "native product test execution unproven (no passing libtest cases): {relative} ({member})"
+                        "{suite} test execution unproven (no passing libtest cases): {relative} ({member})"
                     )
                 };
                 break 'workspaces;
@@ -176,6 +214,7 @@ fn discover_workspaces(
     root: &Path,
     tracked: &BTreeSet<String>,
     report: &mut Report,
+    oracle: Option<&str>,
 ) -> Result<BTreeMap<PathBuf, Vec<String>>> {
     let mut covered = BTreeSet::new();
     let mut workspaces = BTreeMap::new();
@@ -236,7 +275,7 @@ fn discover_workspaces(
         let packages = metadata["packages"]
             .as_array()
             .ok_or("cargo metadata missing packages")?;
-        let mut product_members = vec![];
+        let mut selected_members = vec![];
         for member in members {
             let package = packages
                 .iter()
@@ -247,11 +286,11 @@ fn discover_workspaces(
                 .ok_or("Cargo member missing manifest")?;
             let path = require_tracked(root, Path::new(package_manifest), tracked)?;
             let relative_path = relative(root, &path)?;
-            if !is_tool_manifest(&relative_path) {
-                product_members.push(
+            if selected(&relative_path, oracle) {
+                selected_members.push(
                     package["name"]
                         .as_str()
-                        .ok_or("Cargo product member missing name")?
+                        .ok_or("Cargo member missing name")?
                         .to_owned(),
                 );
             }
@@ -261,10 +300,10 @@ fn discover_workspaces(
         if !covered.contains(&manifest_path) {
             return Err(format!("Cargo workspace does not account for {manifest}"));
         }
-        product_members.sort();
-        if !product_members.is_empty()
-            && let Some(previous) = workspaces.insert(owner, product_members.clone())
-            && previous != product_members
+        selected_members.sort();
+        if !selected_members.is_empty()
+            && let Some(previous) = workspaces.insert(owner, selected_members.clone())
+            && previous != selected_members
         {
             return Err("ambiguous Cargo workspace membership".into());
         }

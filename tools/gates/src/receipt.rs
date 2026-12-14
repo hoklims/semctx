@@ -71,7 +71,16 @@ pub fn local_verification(
         )
     {
         let mut test_args = vec!["cargo", "test", "--manifest-path", manifest, "--locked"];
-        if manifest == "tools/rust-ts-r0-ts7-experimental/Cargo.toml" {
+        if crate::rust_workspace::COUNTED_ORACLES.contains(&manifest) {
+            test_args = vec![
+                gate,
+                "rust-oracle-test",
+                "--root",
+                root,
+                "--manifest-path",
+                manifest,
+            ];
+        } else if manifest == "tools/rust-ts-r0-ts7-experimental/Cargo.toml" {
             test_args.push("--release");
             test_args.extend([
                 "--config",
@@ -688,6 +697,68 @@ mod tests {
             ["gate-binary", "rust-test", "--root", "source-root"]
         );
     }
+    #[test]
+    fn counted_ts7_oracles_run_once_per_verification_and_only_in_rust_tools_for_release() {
+        let local = local_verification("base", false, "", "gate", "root");
+        let tools = release_verification("rust-tools", 4, 6, "gate", "root").unwrap();
+        for manifest in [
+            "tools/t00-ts7-oracle-q-extraction/Cargo.toml",
+            "tools/t00-ts7-oracle-sem-c/Cargo.toml",
+        ] {
+            for actions in [&local, &tools] {
+                let observed = actions
+                    .iter()
+                    .filter(|a| a.argv.iter().any(|arg| arg == manifest))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    observed,
+                    [
+                        action(
+                            "Rust formatting",
+                            &["cargo", "fmt", "--manifest-path", manifest, "--check"]
+                        ),
+                        action(
+                            "Rust lints",
+                            &[
+                                "cargo",
+                                "clippy",
+                                "--manifest-path",
+                                manifest,
+                                "--locked",
+                                "--all-targets",
+                                "--",
+                                "-D",
+                                "warnings"
+                            ]
+                        ),
+                        action(
+                            "Rust tests",
+                            &[
+                                "gate",
+                                "rust-oracle-test",
+                                "--root",
+                                "root",
+                                "--manifest-path",
+                                manifest
+                            ]
+                        ),
+                    ]
+                );
+            }
+            for (index, group) in RELEASE_GROUPS.iter().enumerate() {
+                if *group != "rust-tools" {
+                    let actions = release_verification(group, index, 6, "gate", "root").unwrap();
+                    assert!(
+                        actions
+                            .iter()
+                            .all(|a| !a.argv.iter().any(|arg| arg == manifest))
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn contract_lane_invokes_each_required_routing_oracle() {
         let lane = fixture().0.matrix.include[0].clone();
