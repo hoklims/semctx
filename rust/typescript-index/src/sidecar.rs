@@ -53,6 +53,36 @@ fn scope(
     Ok(scope)
 }
 
+// Resolve membership before hashing profiles, batches and producer results.
+// Repository-only scopes and candidates with no graph artifact use scope directly.
+struct ArtifactScopes<'a> {
+    repository: &'a str,
+    units: Option<&'a [Value]>,
+    root_package: bool,
+}
+
+impl ArtifactScopes<'_> {
+    fn for_file(
+        &self,
+        path: &str,
+        source: &Value,
+        language: &str,
+        dialect: Option<&str>,
+    ) -> Result<Value> {
+        let mut result = scope(self.repository, &[path], source, language, dialect)?;
+        let owner = match self.units {
+            Some(nodes) => crate::protocol::workspace::parent(nodes, path)
+                .map(|unit| text(unit, "id"))
+                .transpose()?,
+            None => self.root_package.then_some("workspace:."),
+        };
+        if let Some(id) = owner {
+            result["workspaceUnitId"] = json!(id);
+        }
+        Ok(result)
+    }
+}
+
 fn occurrence_facts(
     batch: &Value,
     bound_sources: bool,
@@ -284,7 +314,7 @@ pub(crate) fn build_sidecar(
     dialect: &str,
     artifact: &str,
 ) -> Result<(Value, String)> {
-    build_bound_sidecar(capture, Some(batch), dialect, artifact, None)
+    build_bound_sidecar(capture, Some(batch), dialect, artifact, None, None)
 }
 
 pub(super) fn structural_repository(capture: &CapturedSources) -> Result<Value> {
@@ -305,6 +335,7 @@ pub(crate) fn build_bound_sidecar(
     dialect: &str,
     artifact: &str,
     discovered: Option<&Value>,
+    layout: Option<&Value>,
 ) -> Result<(Value, String)> {
     if batch.is_some_and(|b| b["producer_artifact_id"] != artifact) {
         return Err("TypeScript producer artifact identity changed".into());
@@ -334,6 +365,15 @@ pub(crate) fn build_bound_sidecar(
     if repository_fact["metadata"]["root"].as_str().map(Path::new) != Some(capture.root()) {
         return Err("TypeScript repository node root differs from captured sources".into());
     }
+    let artifacts = ArtifactScopes {
+        repository: &repository,
+        units: match (capture.multi_language(), layout) {
+            (true, Some(layout)) => Some(array(layout, "nodes")?),
+            (false, None) => None,
+            _ => return Err("workspace layout does not match capture mode".into()),
+        },
+        root_package: capture.package.is_some(),
+    };
     let mut parts = SidecarParts::default();
     append_batch(
         &mut parts,
@@ -359,43 +399,12 @@ pub(crate) fn build_bound_sidecar(
             _ => "typescript",
         };
         let source = json!({"relPath": relative, "role": role, "language": (capture.config["version"] == 2).then_some(language), "content": content.replace("\r\n", "\n")});
-        let mut source_scope = scope(&repository, &[&relative], &source, language, Some(dialect))?;
-        if capture.package.is_some() {
-            source_scope["workspaceUnitId"] = json!("workspace:.");
-        }
+        let source_scope = artifacts.for_file(&relative, &source, language, Some(dialect))?;
         let facts = selected.remove(&relative).ok_or("missing source facts")?;
         let declaration = capture.multi_language()
             && [".d.ts", ".d.mts", ".d.cts"]
                 .iter()
                 .any(|s| path.ends_with(s));
-        if declaration
-            && (facts.len() != 2
-                || !facts
-                    .iter()
-                    .any(|f| f["kind"] == "module" || f["kind"] == "test")
-                || !facts.iter().any(|f| f["kind"] == "belongs_to"))
-        {
-            return Err("unexpected declaration fact".into());
-        }
-        if declaration && capture.mixed() {
-            // The pinned compiler has checked syntax and bound the file bytes.
-            // Keep its file node in the graph, but only navigation may publish
-            // declaration outlines or claim a completed analysis for this scope.
-            parts.ledger.push(json!({
-                "candidateIdentity": format!("{language}:{relative}"), "scope": source_scope,
-                "selectionDecision": "selected", "analysisOutcome": "unsupported",
-                "selectionReasons": [], "analysisReasons": ["SOURCE_DECLARATION_FILE_UNSUPPORTED"]
-            }));
-            input.insert(relative, source);
-            continue;
-        }
-        let offset = parts.profiles.len();
-        append_batch(
-            &mut parts,
-            &coordinates,
-            source_scope.clone(),
-            canonical_facts(facts)?,
-        )?;
         let mut reasons = Vec::new();
         if capture.partial() {
             for issue in array(batch.ok_or("missing compiler report")?, "diagnostics")?
@@ -422,10 +431,41 @@ pub(crate) fn build_bound_sidecar(
             reasons.extend(array(limits, "reasons")?.iter().cloned());
         }
         let failed = !node_next && !reasons.is_empty();
-        if declaration
-            || !reasons.is_empty()
-            || capture.multi_language() && language == "javascript"
+        if (declaration || capture.mixed() && failed)
+            && (facts.len() != 2
+                || !facts
+                    .iter()
+                    .any(|f| f["kind"] == "module" || f["kind"] == "test")
+                || !facts.iter().any(|f| f["kind"] == "belongs_to"))
         {
+            return Err("unexpected fact for a file-only source".into());
+        }
+        if declaration && capture.mixed() {
+            // The pinned compiler has checked syntax and bound the file bytes.
+            // Keep its file node in the graph, but only navigation may publish
+            // declaration outlines or claim a completed analysis for this scope.
+            parts.ledger.push(json!({
+                "candidateIdentity": format!("{language}:{relative}"), "scope": source_scope,
+                "selectionDecision": "selected", "analysisOutcome": "unsupported",
+                "selectionReasons": [], "analysisReasons": ["SOURCE_DECLARATION_FILE_UNSUPPORTED"]
+            }));
+            input.insert(relative, source);
+            continue;
+        }
+        // A failed subject is still part of the bound input. Its diagnostic
+        // belongs in the ledger, never in a completed producer result.
+        let offset = parts.profiles.len();
+        if !failed {
+            append_batch(
+                &mut parts,
+                &coordinates,
+                source_scope.clone(),
+                canonical_facts(facts)?,
+            )?;
+        }
+        let partial =
+            declaration || node_next || capture.multi_language() && language == "javascript";
+        if !failed && partial {
             for profile in &mut parts.profiles[offset..] {
                 profile["completenessClaim"] = json!("partial");
                 if declaration {
@@ -464,7 +504,7 @@ pub(crate) fn build_bound_sidecar(
             partial::append(
                 &mut parts,
                 &mut input,
-                &repository,
+                &artifacts,
                 &coordinates,
                 discovery,
                 capture,
@@ -500,10 +540,7 @@ pub(crate) fn build_bound_sidecar(
                 schema: coordinates.schema.clone(),
             };
             let source = json!({"relPath":path,"role":file["role"],"language":(capture.config["version"]==2).then_some(language),"content":content.replace("\r\n","\n")});
-            let mut document_scope = scope(&repository, &[path], &source, language, None)?;
-            if capture.package.is_some() {
-                document_scope["workspaceUnitId"] = json!("workspace:.");
-            }
+            let document_scope = artifacts.for_file(path, &source, language, None)?;
             append_batch(
                 &mut parts,
                 &producer,
@@ -570,6 +607,64 @@ pub(crate) fn build_bound_sidecar(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_scope_follows_containment_and_changes_all_bound_identities() -> Result<()> {
+        let units = [
+            json!({"root":"packages/a","id":"workspace:packages/a"}),
+            json!({"root":"packages/a/lib","id":"workspace:packages/a/lib"}),
+        ];
+        let files = ArtifactScopes {
+            repository: "repo:example",
+            units: Some(&units),
+            root_package: false,
+        };
+        let path = "packages/a/lib/main.ts";
+        let file = json!({"relPath":path});
+        let selected = files.for_file(path, &file, "typescript", None)?;
+        assert_eq!(selected["workspaceUnitId"], "workspace:packages/a/lib");
+        assert_eq!(
+            files.for_file("packages/a/lib2/doc.md", &file, "markdown", None)?["workspaceUnitId"],
+            "workspace:packages/a"
+        );
+        assert!(
+            files
+                .for_file("packages/ab/data.sql", &file, "sql", None)?
+                .get("workspaceUnitId")
+                .is_none()
+        );
+        let root = ArtifactScopes {
+            units: None,
+            root_package: true,
+            ..files
+        };
+        let original = root.for_file(path, &file, "typescript", None)?;
+        assert_eq!(original["workspaceUnitId"], "workspace:.");
+        let coords = Coordinates {
+            producer: json!({"identity":"example","version":"1"}),
+            config: "config".into(),
+            schema: "schema".into(),
+        };
+        let mut parts = SidecarParts::default();
+        for current in [&selected, &original] {
+            append_batch(
+                &mut parts,
+                &coords,
+                current.clone(),
+                vec![json!({"kind":"module"})],
+            )?;
+        }
+        for (rows, key) in [
+            (&parts.profiles, "profileId"),
+            (&parts.batches, "batchId"),
+            (&parts.results, "resultId"),
+        ] {
+            assert_eq!(rows[0]["scope"], selected);
+            assert_eq!(rows[1]["scope"], original);
+            assert_ne!(rows[0][key], rows[1][key]);
+        }
+        Ok(())
+    }
 
     fn captured_batch() -> Value {
         serde_json::from_str(include_str!("../tests/fixtures/aliased-reexport.stdin"))

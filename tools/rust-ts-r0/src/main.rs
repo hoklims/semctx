@@ -1685,6 +1685,7 @@ fn analyze_for_output(
     let mut partial_subjects = Vec::new();
     let mut declarations = BTreeMap::new();
     let mut partial_configs = BTreeMap::new();
+    let mut isolated_modules = BTreeSet::new();
 
     let mut outlines = BTreeMap::new();
     let captured_files = fs.files.clone();
@@ -1732,9 +1733,8 @@ fn analyze_for_output(
         }
         if inventory {
             let mut subject = partial_subject(file, &relative, &roles[&relative], &frontend);
-            // A mixed capture can retain useful syntax even when the nearest
-            // tsconfig inherits from a missing file. Never count that source
-            // as successfully configured. Resolution is directory-specific.
+            // Resolution is directory-specific. Mixed indexing binds invalid
+            // configurations for diagnostics without extracting their symbols.
             if (javascript_enabled || mixed)
                 && subject["outcome"] == "analyzed"
                 && !ast::is_in_js_file(file)
@@ -1762,6 +1762,13 @@ fn analyze_for_output(
                         }),
                     );
                     subject["syntaxOnly"] = serde_json::json!(true);
+                    if !node_next {
+                        // Keep the selected file identity in roles for the
+                        // compiler binding, without contributing graph facts.
+                        isolated_modules.insert(relative);
+                        partial_subjects.push(subject);
+                        continue;
+                    }
                 } else if !issues.is_empty() {
                     subject["outcome"] = serde_json::json!("failed");
                     subject["reasons"] = serde_json::json!(issues);
@@ -1904,6 +1911,16 @@ fn analyze_for_output(
     }
     result.sort();
 
+    if !isolated_modules.is_empty() {
+        // A test importing a failed barrel must not gain coverage through
+        // that barrel. Assembly still emits each file node and belongs_to.
+        extraction.imports.retain(|import| {
+            import
+                .resolved_rel_path
+                .as_ref()
+                .is_none_or(|target| !isolated_modules.contains(target))
+        });
+    }
     let mut assembly = assembly::assemble(
         &extraction,
         &roles,

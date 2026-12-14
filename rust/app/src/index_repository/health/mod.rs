@@ -124,6 +124,52 @@ fn binding(snapshot: &IndexHealthSnapshot, plane: &Value, rows: &Value) -> Resul
     )
 }
 
+#[cfg(feature = "native-analysis-preview")]
+fn historical_binding(
+    snapshot: &IndexHealthSnapshot,
+    plane: &Value,
+    status: &Value,
+    config: &Value,
+    allow_working_tree: bool,
+) -> Result<bool, Failure> {
+    let seal = &status["freshnessSeal"];
+    let qualified = config["selectionMode"] == "qualified-static-v1";
+    match status["verdict"].as_str() {
+        Some("STALE") => {}
+        Some("DIRTY_KNOWN") if qualified || !allow_working_tree => {}
+        Some("FRESH") if qualified => {}
+        Some("UNSEALED") if status == &crate::index_read::stale_baseline_status() => {
+            // A stale verification baseline stops status before seal assembly.
+            // Check the persisted hunks, references and attestations separately.
+            // Do not recover, replace or reinterpret the baseline as current.
+            let Some(raw) = snapshot.control_index_snapshot.as_deref() else {
+                return Ok(false);
+            };
+            let Ok((indexed, _)) = status::binding(snapshot, raw) else {
+                return Ok(false);
+            };
+            let Some(root) = config["repositoryRoot"].as_str() else {
+                return Ok(false);
+            };
+            return Ok(indexed.inputs.repository_root == root.replace('\\', "/")
+                && plane["repositoryGraphHash"] == indexed.inputs.repository_graph_hash
+                && snapshot
+                    .schema_version
+                    .as_deref()
+                    .and_then(|v| v.parse::<u64>().ok())
+                    == Some(indexed.inputs.store_schema_version));
+        }
+        Some("UNSEALED") if status["reasons"] == json!(["GIT_STATE_UNAVAILABLE"]) => {}
+        // Failed replay of an eligible current tree must stay invalid.
+        _ => return Ok(false),
+    }
+    Ok(
+        seal["indexedPlaneAIndexSnapshotHash"] == digest_canonical(plane)?
+            && seal["indexedRepositoryGraphHash"] == plane["repositoryGraphHash"]
+            && seal["indexedAt"] == plane["capturedAt"],
+    )
+}
+
 // This proof is deliberately kept out of the public JSON. Historical
 // diagnostics may be valid even when current verification is inadmissible.
 pub(super) struct Observation {
@@ -187,6 +233,7 @@ fn report(
                 .iter()
                 .map(|e| json!({"candidateIdentity":e["candidateIdentity"],
             "path":e["scope"]["selectedPaths"][0],"language":e["scope"]["language"],
+            "workspaceUnitId":e["scope"]["workspaceUnitId"],
             "selectionDecision":e["selectionDecision"],"analysisOutcome":e["analysisOutcome"],
             "analysisReasons":e["analysisReasons"],"selectionReasons":e["selectionReasons"],
             "negativeEvidenceEligible":false}))
@@ -207,20 +254,11 @@ fn report(
     let historical = config["version"] == 2 && !evidence.reproduced();
     #[cfg(not(feature = "native-analysis-preview"))]
     let historical = false;
-    if historical {
-        let seal = &status["freshnessSeal"];
-        // A failed replay on current inputs is not historical evidence.
-        // Require an independently observed seal and the full stored binding.
-        let diagnostic = status["verdict"] == "STALE"
-            || config["selectionMode"] == "qualified-static-v1" && status["verdict"] == "FRESH";
-        if !valid
-            || !diagnostic
-            || seal["indexedPlaneAIndexSnapshotHash"] != digest_canonical(&plane)?
-            || seal["indexedRepositoryGraphHash"] != plane["repositoryGraphHash"]
-            || seal["indexedAt"] != plane["capturedAt"]
-        {
-            return missing(Some(&plane), "invalid");
-        }
+    #[cfg(feature = "native-analysis-preview")]
+    if historical
+        && (!valid || !historical_binding(snapshot, &plane, status, config, allow_working_tree)?)
+    {
+        return missing(Some(&plane), "invalid");
     }
     let profiles = array(&plane["sidecar"], "capabilityProfiles")?;
     let mut candidates = Vec::new();
@@ -328,7 +366,7 @@ fn report(
     let capabilities: Vec<_> = profiles.iter().map(|profile| json!({
         "profileId":profile["profileId"], "factKind":profile["factKind"], "language":profile["scope"]["language"],
         "producer":profile["producer"], "completenessClaim":profile["completenessClaim"],
-        "negativeEvidenceEligible":profile["negativeEvidenceEligible"], "label":profile["label"],
+        "negativeEvidenceEligible":!historical && profile["negativeEvidenceEligible"] == true, "label":profile["label"],
     })).collect();
     let report = json!({
         "schemaVersion":1, "kind":"index_health", "capturedAt":plane["capturedAt"],

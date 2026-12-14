@@ -318,6 +318,9 @@ def check_partial(cli, sandbox, env):
             require(any(e["subject"] == "typescript:" + path and e["outcome"] == "failed"
                         and any(r.startswith("SOURCE_PARSE_ERROR:") for r in e["reasons"])
                         for e in summary["limitations"]), "syntax error omitted")
+        for key in ("capabilityProfiles", "producerResults", "factBatches"):
+            require(all(e["scope"]["selectedPaths"] not in (["fixture.ts"], ["broken.d.ts"])
+                        for e in sidecar[key]), "navigation failure published a completed observation in " + key)
         profiles = [p for p in sidecar["capabilityProfiles"] if p["scope"]["selectedPaths"] == ["ambient.d.ts"]]
         require(profiles and all(p["negativeEvidenceEligible"] is False
                 and p["completenessClaim"] == "partial" for p in profiles), "declaration overclaim")

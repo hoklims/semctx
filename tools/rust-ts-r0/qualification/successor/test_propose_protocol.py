@@ -3,14 +3,67 @@
 Use a full Git checkout containing the corrected source epoch. Override
 SEMCTX_PUBLIC_REPO or SEMCTX_PUBLIC_HEAD to test a specific local revision.
 """
+import ast
 import copy
 import os
 from pathlib import Path
+import posixpath
+import re
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import propose_protocol as p
+
+
+RUST_MOD = re.compile(
+    r"^\s*((?:#\[[^\]]+\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;", re.MULTILINE)
+RUST_INCLUDE = re.compile(r'\binclude_(?:str|bytes)!\s*\(\s*"([^"]+)"\s*,?\s*\)')
+JS_IMPORT = re.compile(r"""(?:^\s*(?:import|export)\b[^\n;]*?\bfrom\s+|\b(?:require|import)\s*\(\s*|^\s*import\s*)["'](\.\.?/[^"']+)["']""", re.MULTILINE)
+
+
+def direct_inputs(path, raw, names):
+    """Check current literal reference forms, not computed runtime lookups."""
+    source = raw.decode("utf-8")
+    directory = posixpath.dirname(path)
+
+    def local(name):
+        return p.safe(posixpath.normpath(posixpath.join(directory, name)))
+
+    if path.endswith(".rs"):
+        for attrs, module in RUST_MOD.findall(source):
+            override = re.search(r'#\[\s*path\s*=\s*"([^"]+)"\s*\]', attrs)
+            if override:
+                yield local(override[1])
+            else:
+                options = {local(module + ".rs"), local(module + "/mod.rs")} & names
+                p.require(len(options) == 1, "unbound Rust module: " + path + " / " + module)
+                yield next(iter(options))
+        for rel in RUST_INCLUDE.findall(source):
+            yield local(rel)
+    elif path.endswith(".py"):
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Import):
+                modules = [item.name for item in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                modules = [node.module] if node.module else [item.name for item in node.names]
+            else:
+                continue
+            for module in modules:
+                if module.partition(".")[0] in sys.stdlib_module_names:
+                    continue
+                rel = module.replace(".", "/") + ".py"
+                if local(rel) in names:
+                    yield local(rel)
+                    continue
+                candidates = {p.QUALIFICATION + rel, p.QUALIFICATION + "property_assessor/" + rel,
+                              p.QUALIFICATION + "supplement/" + rel} & names
+                p.require(len(candidates) == 1, "unbound Python import: " + path + " / " + module)
+                yield next(iter(candidates))
+    elif path.endswith((".js", ".cjs", ".mjs")):
+        for rel in JS_IMPORT.findall(source):
+            yield local(rel)
 
 
 class ProposalTests(unittest.TestCase):
@@ -122,9 +175,134 @@ class ProposalTests(unittest.TestCase):
     def test_additional_inventory_never_extends_coverage(self):
         inventory = p.load_json(self.docs["additional.proposed.json"])["proposal"]["members"]
         self.assertFalse(set(inventory) & set(self.rows))
-        self.assertEqual({name for name in self.tree if name.startswith(p.TREES)} - self.rows.keys(),
+        selected = {name for name in self.tree if name.startswith(p.TREES) or "/" not in name}
+        self.assertEqual((selected | set(p.PUBLIC_INPUTS)) - self.rows.keys(),
                          {name for name, row in inventory.items() if row["after_git"]})
         self.assertIn("rust/app/Cargo.toml", inventory)
+
+    def test_running_generator_must_match_exact_git_bytes(self):
+        raw = dict(p.blobs(self.repo, self.tree, [p.GENERATOR]))[p.GENERATOR]
+        receipt = p.load_json(self.docs["receipt.proposed.json"])["proposal"]
+        self.assertEqual(receipt["generator"], p.pin(raw))
+        self.assertEqual(receipt["generator_git_blob_id"], self.tree[p.GENERATOR]["oid"])
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "propose_protocol.py"
+            for altered in (raw.replace(b"\n", b"\r\n"), raw + b"# local changes\n"):
+                path.write_bytes(altered)
+                with patch.object(p, "__file__", str(path)), self.assertRaisesRegex(ValueError, "running generator"):
+                    p.documents(self.repo, self.head)
+
+    def test_public_inputs_are_bound_in_both_successor_proposals(self):
+        native = p.load_json(self.docs["native.proposed.json"])["proposal"]
+        win = p.load_json(self.docs["windows.proposed.json"])["proposal"]
+        receipt = p.load_json(self.docs["receipt.proposed.json"])["proposal"]
+        closure = native["review_closure"]
+        members = closure["members"]
+        self.assertEqual(closure["status"], "PROPOSED")
+        self.assertEqual(closure["count"], len(members))
+        self.assertEqual(receipt["review_source_count"], len(members))
+        self.assertFalse(set(members) & self.scope["frozen_case_files"].keys())
+        self.assertEqual(native["additional_inventory"], p.pin(self.docs["additional.proposed.json"]))
+        for document, key in [(closure, "members_sha256"), (win, "review_sources_sha256"),
+                              (receipt, "review_sources_sha256")]:
+            self.assertEqual(document[key], p.sha(p.encode(members)))
+        expected = {name for name in self.tree if name.startswith(p.TREES) or "/" not in name}
+        self.assertEqual(set(members), expected | set(p.PUBLIC_INPUTS) | self.rows.keys())
+        for path, raw in p.blobs(self.repo, self.tree, members):
+            self.assertEqual(members[path], p.sha(raw), path)
+        self.assertEqual({name: members[name] for name in self.rows},
+                         {name: row["after"]["sha256"] for name, row in self.rows.items()})
+        for path in ("packages/rust-analyzer/vendor/tree-sitter-rust.wasm",
+                     "packages/core/src/config-defaults-v1.json", "package.json", "bun.lock",
+                     "rust/app/Cargo.lock", "rust-toolchain.toml", "tools/gates/Cargo.toml",
+                     p.QUALIFICATION + "suite_replay.rs", p.NATIVE + "tests/unit/received_ownership.rs",
+                     p.QUALIFICATION + "supplement/runtime-manifest.json"):
+            self.assertIn(path, members)
+        transport = win["transport_sources"]
+        self.assertEqual(win["transport_sources_sha256"], p.sha(p.encode(transport)))
+        for path in self.tree:
+            if path.startswith((p.QUALIFICATION, "tools/windows-public-bundles/", "tools/gates/")):
+                self.assertEqual(transport[path], members[path])
+        lineage = closure["lineage"]
+        self.assertNotEqual(lineage["historical_sdk"]["locked_compiler"],
+                            lineage["ts7_experiment"]["locked_compiler"])
+        self.assertEqual(lineage["historical_sdk"]["sdk_version"], "5.9.3")
+        self.assertEqual(lineage["ts7_experiment"]["sdk_version"], "7.1.0-dev")
+        self.assertFalse(lineage["qualification_transferred"])
+        self.assertEqual(lineage["ts7_scope_decisions_to_reconcile"], [[49], [12, 13, 14], [145], [166]])
+
+    def test_direct_modules_inclusions_and_imports_have_review_pins(self):
+        native = p.load_json(self.docs["native.proposed.json"])["proposal"]
+        members = native["review_closure"]["members"]
+        names = {path for path in self.tree if path.startswith((p.NATIVE, "tools/gates/"))
+                 and path.endswith((".rs", ".py", ".mjs", ".js", ".cjs"))}
+        inputs = set()
+        for path, raw in p.blobs(self.repo, self.tree, names):
+            self.assertIn(path, members)
+            inputs.update(direct_inputs(path, raw, self.tree.keys()))
+        expected = {path for path in self.tree if path.startswith(p.NATIVE + "tests/fixtures/sdk59-")
+                    and path.endswith(".json")}
+        self.assertGreaterEqual(len(expected), 12)
+        self.assertTrue(expected <= inputs)
+        self.assertIn(p.QUALIFICATION + "suite_replay.rs", inputs)
+        self.assertIn(p.NATIVE + "tests/unit/received_ownership.rs", inputs)
+        self.assertIn(p.QUALIFICATION + "public_runtime.py", inputs)
+        self.assertIn(p.QUALIFICATION + "derive_sdk_origin_assertions.cjs", inputs)
+        self.assertIn(p.QUALIFICATION + "additional_digest_dispositions.py", inputs)
+        # Compare frozen case identities only, even when a test embeds one.
+        self.assertEqual(inputs - members.keys(),
+                         {p.RESEARCH + "cases/sources/development-cases.json"})
+        self.assertTrue(inputs <= members.keys() | self.scope["frozen_case_files"].keys())
+
+    def test_omissions_drift_and_missing_runtime_dependencies_are_refused(self):
+        additional = p.load_json(self.docs["additional.proposed.json"])["proposal"]
+        fixed = {name: entry["after"] for name, entry in self.rows.items()}
+        for name in (p.NATIVE + "tests/fixtures/sdk59-module-root-expected.json",
+                     p.QUALIFICATION + "windows-lifecycle/collect_windows.py"):
+            data = copy.deepcopy(additional)
+            del data["members"][name]
+            with self.subTest(path=name), self.assertRaisesRegex(ValueError, "source set differs"):
+                p.review_closure(self.repo, self.tree, fixed, data)
+        for name, message in [(p.QUALIFICATION + "supplement/lifecycle_adapter_29_strict.py", "runtime dependency"),
+                              (p.TS7 + "sdk/sdk-input.json", "SDK pin")]:
+            data = copy.deepcopy(additional)
+            data["members"][name]["candidate_source"]["sha256"] = "0"*64
+            with self.subTest(path=name), self.assertRaisesRegex(ValueError, message):
+                p.review_closure(self.repo, self.tree, fixed, data)
+
+    def test_public_windows_witness_substitution_fails_before_read(self):
+        native = p.load_json(self.docs["native.proposed.json"])["proposal"]
+        for path in p.PUBLIC_WINDOWS:
+            wrong = {**self.tree, path: {**self.tree[path], "oid": "f"*40}}
+            with self.subTest(path=path), patch.object(p, "source_pins") as reader:
+                with self.assertRaisesRegex(ValueError, "Windows witness object"):
+                    p.windows_dependency(self.repo, wrong, self.transport, self.subject,
+                                         p.pin(self.docs["native.proposed.json"]), native["review_closure"])
+                reader.assert_not_called()
+
+    def test_nonpublic_additions_are_rejected_before_hashing(self):
+        for name in ("tools/holdout-foo.json", "packages/test/Reserved-data.bin",
+                     "rust/private-cases/one", "scripts/t00-holdout-runner.test.ts.bak"):
+            with self.subTest(path=name), patch.object(p, "source_pins") as reader:
+                with self.assertRaisesRegex(ValueError, "unclassified non-public input"):
+                    p.supplemental(self.repo, {}, {name: self.tree[p.GENERATOR]}, set())
+                reader.assert_not_called()
+        for name in p.PUBLIC_RUNNERS:
+            p.require_public_input(name)
+
+    def test_proposal_never_reads_frozen_native_case_payloads(self):
+        opened = set()
+        original = p.blobs
+
+        def observe(repo, files, paths):
+            names = list(paths)
+            opened.update(name for name in names if name.startswith(p.RESEARCH + "cases/"))
+            self.assertFalse(set(names) & self.scope["frozen_case_files"].keys())
+            return original(repo, files, names)
+
+        with patch.object(p, "blobs", observe):
+            self.assertEqual(p.documents(self.repo, self.head), self.docs)
+        self.assertEqual(opened, p.PUBLIC_WINDOWS)
 
     def test_wrappers_are_non_activating(self):
         self.assertEqual(len(self.docs), 5)

@@ -58,6 +58,18 @@ snapshots, self-indexing, affected PR checks and an external review of the
 aggregate change. Prepare the updated source proposal offline. No reserved
 cases, formal queries, protocol activation or release are part of these tests.
 
+The follow-up to the independent review checks that unsupported compiler
+profiles cannot record a mixed verification baseline, that failed sources
+produce no completed analysis and that workspace identities agree across
+the graph and producer records. A source with a failed TS configuration
+retains its file identity without its symbols or semantic links. Preserve
+the resulting graph differences from 0.5.3. Test stale baselines separately
+from corrupt stores. A preview task must use a supported context builder.
+The follow-up also binds the generator, supplemental public inputs and
+Windows transport sources in the offline proposal. Estimate one local build
+per correction and a fresh run of the same host comparisons, PR checks and
+review on the resulting commit. No credit transfers from TS5 to TS7.
+
 ## Public development scope, 2026-12-13
 
 The next public increment targets ordinary v2 indexing on four local source

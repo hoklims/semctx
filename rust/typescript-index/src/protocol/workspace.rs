@@ -169,7 +169,7 @@ fn register(
     records.push(evidence);
 }
 
-fn parent<'a>(nodes: &'a [Value], path: &str) -> Option<&'a Value> {
+pub(crate) fn parent<'a>(nodes: &'a [Value], path: &str) -> Option<&'a Value> {
     nodes
         .iter()
         .filter_map(|unit| {

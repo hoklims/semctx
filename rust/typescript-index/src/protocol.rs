@@ -344,12 +344,16 @@ pub(crate) fn process(input: &Value, bundle: &Path, pin: Option<&str>) -> Result
 
         (rows, Some(batch))
     };
+    let layout = retained
+        .multi_language()
+        .then_some(&observed["request"]["nativePreview"]["layout"]);
     let (mut sidecar, _) = build_bound_sidecar(
         &retained,
         batch.as_ref(),
         &assets.dialect,
         &artifact,
         Some(&input["discovery"]),
+        layout,
     )?;
     if retained.partial() {
         sidecar["partial"] = json!(true);
@@ -367,8 +371,8 @@ pub(crate) fn process(input: &Value, bundle: &Path, pin: Option<&str>) -> Result
     }
     let repository = text(&sidecar["scope"], "repositoryIdentity")?;
     let unresolved = compose::structural(&mut rows, &sidecar)?;
-    let workspace = if retained.multi_language() {
-        workspace::project(repository, &input["nativePreview"]["layout"], &rows)?
+    let workspace = if let Some(layout) = layout {
+        workspace::project(repository, layout, &rows)?
     } else {
         workspace_projection(repository, retained.package.as_deref(), &rows)?
     };

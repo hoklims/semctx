@@ -1,4 +1,6 @@
-use super::{Coordinates, Result, SidecarParts, append_batch, array, canonical_facts, scope, text};
+use super::{
+    ArtifactScopes, Coordinates, Result, SidecarParts, append_batch, array, canonical_facts, text,
+};
 use semctx_python_extract::{
     PythonGraphFile, PythonGraphInput, PythonGraphRole, python_ordinary_graph_facts,
 };
@@ -8,7 +10,7 @@ use std::collections::BTreeMap;
 pub(super) fn append(
     parts: &mut SidecarParts,
     input: &mut BTreeMap<String, Value>,
-    repository: &str,
+    artifacts: &ArtifactScopes<'_>,
     coords: &Coordinates,
     discovery: &Value,
     _capture: &crate::CapturedSources,
@@ -29,12 +31,12 @@ pub(super) fn append(
         }
     }
     #[cfg(feature = "partial-rust")]
-    super::rust::append(parts, input, repository, coords, discovery, _capture)?;
+    super::rust::append(parts, input, artifacts, coords, discovery, _capture)?;
     if files.is_empty() {
         return Ok(());
     }
     let request = PythonGraphInput {
-        repository_identity: repository.into(),
+        repository_identity: artifacts.repository.into(),
         files,
     };
     let mut report = python_ordinary_graph_facts(&request)
@@ -47,7 +49,7 @@ pub(super) fn append(
     for file in &request.files {
         let path = file.rel_path.as_ref();
         let source = json!({"relPath":path,"role":file.role,"language":"python","content":file.content.replace("\r\n","\n")});
-        let selected = scope(repository, &[path], &source, "python", Some("<=3.12"))?;
+        let selected = artifacts.for_file(path, &source, "python", Some("<=3.12"))?;
         let mut facts = report["factsByPath"]
             .get_mut(path)
             .and_then(Value::as_array_mut)

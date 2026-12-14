@@ -274,7 +274,66 @@ enum IndexMode {
     Record,
 }
 
+#[cfg(feature = "native-analysis-preview")]
+fn recordable_compiler_scopes(sidecar: &Value) -> bool {
+    // Successful extraction and an admitted verification capability are
+    // different. Structural JS and NodeNext observations may inform navigation
+    // but cannot establish a verification baseline, even on an empty diff.
+    let Some(profiles) = sidecar["capabilityProfiles"].as_array() else {
+        return false;
+    };
+    let mut admitted = BTreeMap::new();
+    for profile in profiles {
+        let scope = &profile["scope"];
+        let resolution = match scope["language"].as_str() {
+            Some("typescript") => "typescript-static-r0-v1",
+            Some("javascript") => "javascript-static-r0-v1",
+            _ => continue,
+        };
+        let Some(key) = scope["selectedPathSetDigest"].as_str() else {
+            return false;
+        };
+        if profile["completenessClaim"] != "producer-declared"
+            || profile["resolutionSemantics"] != resolution
+            || profile["producer"].is_null()
+        {
+            return false;
+        }
+        let value = (scope, &profile["producer"]);
+        if admitted
+            .insert(key, value)
+            .is_some_and(|prev| prev != value)
+        {
+            return false;
+        }
+    }
+    sidecar["discoveryLedger"]
+        .as_array()
+        .is_some_and(|entries| {
+            entries
+                .iter()
+                .filter(|e| e["selectionDecision"] == "selected")
+                .all(|entry| {
+                    let scope = &entry["scope"];
+                    !matches!(
+                        scope["language"].as_str(),
+                        Some("javascript" | "typescript")
+                    ) || scope["selectedPathSetDigest"]
+                        .as_str()
+                        .and_then(|k| admitted.get(k))
+                        == Some(&(scope, &entry["selectedProducer"]))
+                })
+        })
+}
+
 fn require_recordable_sources(sidecar: &Value) -> Result<(), Failure> {
+    #[cfg(feature = "native-analysis-preview")]
+    if sidecar["ordinaryMixed"] == true && !recordable_compiler_scopes(sidecar) {
+        return Err(coded(
+            "INVALID_TASK_INPUT",
+            "incomplete ordinary sources cannot record verification",
+        ));
+    }
     if sidecar["ordinaryMixed"] == true
         && sidecar["discoveryLedger"].as_array().is_none_or(|entries| {
             entries

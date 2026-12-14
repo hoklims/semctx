@@ -1,6 +1,9 @@
 //! Structural observations only. Imports and calls need a separate resolver.
 mod layout;
-use super::{Coordinates, Result, SidecarParts, append_batch, array, canonical_facts, scope, text};
+use super::{
+    ArtifactScopes, Coordinates, Result, SidecarParts, append_batch, array, canonical_facts, scope,
+    text,
+};
 use semctx_rust_extract::{RustSource, extract_rust};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -238,7 +241,7 @@ fn bind_ranges(source: &str, symbols: &[Value], facts: &mut [Value]) -> Result<(
 pub(super) fn append(
     parts: &mut SidecarParts,
     input: &mut BTreeMap<String, Value>,
-    repository: &str,
+    artifacts: &ArtifactScopes<'_>,
     coords: &Coordinates,
     discovery: &Value,
     capture: &crate::CapturedSources,
@@ -274,9 +277,13 @@ pub(super) fn append(
         let edition = member
             .filter(|m| !m.ambiguous && capture.mixed())
             .map(|m| m.edition.as_str());
-        let file_scope = scope(repository, &[path], &source, "rust", edition)?;
         let failed = item.limits.contains_key("parse-error");
-        let unsupported = capture.mixed() && edition.is_none();
+        let unsupported = !failed && capture.mixed() && edition.is_none();
+        let file_scope = if failed || unsupported {
+            scope(artifacts.repository, &[path], &source, "rust", edition)?
+        } else {
+            artifacts.for_file(path, &source, "rust", edition)?
+        };
         let mut reasons = vec!["RUST_STRUCTURE_ONLY".to_owned()];
         if failed && capture.mixed() {
             reasons.insert(0, "PRODUCER_FAILED".into());
@@ -298,7 +305,7 @@ pub(super) fn append(
                 file_scope.clone(),
                 canonical_facts(facts(
                     path,
-                    repository,
+                    artifacts.repository,
                     membership.get(path),
                     &item.symbols,
                     capture.mixed().then_some(file.source.as_str()),
@@ -309,11 +316,13 @@ pub(super) fn append(
                 profile["completenessClaim"] = json!("partial");
             }
         }
-        parts.ledger.push(
-            json!({"candidateIdentity":format!("rust:{path}"),"scope":file_scope,
+        let mut entry = json!({"candidateIdentity":format!("rust:{path}"),"scope":file_scope,
             "selectionDecision":"selected","analysisOutcome":if failed {"failed"}else if unsupported {"unsupported"}else{"analyzed"},
-            "selectionReasons":[],"analysisReasons":reasons,"selectedProducer":producer.producer}),
-        );
+            "selectionReasons":[],"analysisReasons":reasons});
+        if !unsupported {
+            entry["selectedProducer"] = producer.producer.clone();
+        }
+        parts.ledger.push(entry);
         if input.insert(path.to_owned(), source).is_some() {
             return Err("duplicate Rust file".into());
         }

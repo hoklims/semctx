@@ -1,7 +1,12 @@
 # T00 — TS7 reference contract
 
 Status: partially specified research contract, owner decisions of 2026-10-23,
-2026-10-24 and 2026-10-26. The scope changes below still require Guillaume’s validation.
+2026-10-24 and 2026-10-26. On 2026-12-14 Guillaume delegated the choice
+of the four experimental scopes below. Retain the captured-input boundary
+for 49, ES2015 controls for 12–14, the recovery and diagnostic pair for
+145 and structural relations for 166. All 240 obligations remain in scope.
+This decision leaves the original cases, expected results and receipts intact.
+It supplies neither an independent protocol freeze nor qualification credit.
 This contract applies to the T00 experiment only. It does not migrate the delivered
 profiles in accepted ADRs [0034](../../adr/0034-javascript-static-esm.md) and
 [0035](../../adr/0035-qualified-static-analysis-admission.md), grant admission,
@@ -118,10 +123,9 @@ Semctx configuration refusals and distinguish them from compiler code 6046.
 
 ## Owner scope decisions of 2026-10-24
 
-Sébastien authorized the following experimental scope changes. **Guillaume must
-still validate both changes** before they can be presented as maintainer-approved
-contract changes. A local qualification result under this scope does not supply
-that validation or authorize delivery.
+The two experimental scope changes proposed by Sébastien are retained
+under the 2026-12-14 delegation. A local qualification result under this
+scope cannot authorize delivery.
 
 For obligation **49**, API checkpoints **49:2, 49:4 and 49:5**, which require
 invocation without a captured snapshot or source path, are outside the Rust
@@ -151,9 +155,8 @@ Uncommitted live-fs, extraction and semantic continuation work is excluded.
 
 ## Owner scope decision of 2026-10-26 — obligation 145
 
-Sébastien selected **option A** for obligation **145**. **Guillaume must still
-validate this contract change**; an experimental local qualification does not
-supply that validation or authorize delivery.
+Retain Sébastien’s **option A** for obligation **145** under the 2026-12-14
+delegation. An experimental local qualification does not authorize delivery.
 
 The visitor witness is an immediate file-scope `YieldExpression` in the recovered
 TS7 AST for `const value = yield 1;`. The independent AST oracle must observe the
@@ -171,9 +174,9 @@ its requirement for an accepted file-scope yield specimen for the TS7 experiment
 
 ## Owner scope decision of 2026-10-26 — obligation 166
 
-Sébastien selected **option A** for obligation **166**. **Guillaume must still
-validate this contract change**; the same experimental qualification and delivery
-limits as for 145 apply.
+Retain Sébastien’s **option A** for obligation **166** under the 2026-12-14
+delegation. The same experimental qualification and delivery limits as for
+145 apply.
 
 Only equality/difference relations of structural digests are contractual for the
 pinned TS7 reference. The independent oracle derives structural sequences from

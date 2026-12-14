@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tomllib
 import zipfile
 
 NOTICE = "docs/research/rust-ts-r0/evidence/typed-admission-20261023/"
@@ -41,13 +42,29 @@ LIMITS = {
     "qualification_credit": 0,
     "R0_decision": None,
 }
-# All tracked files in these trees are inventoried by Git object ID. Only
-# public source/build files also get content digests. This is not a claim
-# of transitive dependency coverage.
-TREES = ("rust/", "tools/rust-ts-r0/", "tools/gates/", "tools/qualification/",
-         "tools/t00-ts7-oracle-emit-helpers/", "scripts/", ".github/workflows/")
-SOURCE_SUFFIXES = (".rs", ".toml", ".lock", ".py", ".js", ".cjs", ".mjs",
-                   ".ts", ".cts", ".mts", ".yml", ".yaml", ".sh", ".ps1")
+# Inventory complete public trees rather than a source-extension allowlist.
+# The historical cases, evidence and submissions are not source trees.
+NATIVE = "tools/rust-ts-r0/"
+TS7 = "tools/rust-ts-r0-ts7-experimental/"
+QUALIFICATION = NATIVE + "qualification/"
+GENERATOR = QUALIFICATION + "successor/propose_protocol.py"
+RESEARCH = "docs/research/rust-ts-r0/"
+PUBLIC_INPUTS = (
+    RESEARCH + "contract-ts7.md", RESEARCH + "oracle-ts7.json",
+    RESEARCH + "resumption/existing-semantic-reason-assertions-20261021.json",
+    RESEARCH + "resumption/obligation-closure-registry.json",
+)
+TREES = ("rust/", "tools/", "packages/", "apps/", "scripts/", "plugins/",
+         ".github/", ".cargo/", ".devcontainer/", "examples/", "benchmarks/", "docs/adr/")
+PUBLIC_RUNNERS = {
+    "apps/cli/test/ordinary-reserved-report.test.ts",
+    "scripts/t00-holdout-runner.test.ts",
+    QUALIFICATION + "holdout_runner.mjs",
+}
+PUBLIC_WINDOWS = {
+    RESEARCH + "cases/supplement-as-expression-20261022/capsule.tar.gz",
+    RESEARCH + "cases/supplement-as-expression-20261022/manifest.frozen.json",
+}
 
 
 def require(ok, message):
@@ -105,10 +122,19 @@ def inventory(repo, head):
     return {"commit": head, "tree": tree}, files
 
 
+def require_public_input(path):
+    name = path.lower()
+    if name.startswith(RESEARCH + "cases/"):
+        require(path in PUBLIC_WINDOWS, "unexpected case payload: " + path)
+    if any(marker in name for marker in ("reserved", "holdout", "private")):
+        require(path in PUBLIC_RUNNERS, "unclassified non-public input: " + path)
+
+
 def blobs(repo, files, paths):
     # No working-tree files, filters, replacement objects or lazy network reads.
     paths = sorted(set(paths))
     for path in paths:
+        require_public_input(path)
         entry = files.get(safe(path))
         require(entry and entry["kind"] == "blob" and entry["mode"] in ("100644", "100755"),
                 "missing or irregular Git source: " + path)
@@ -225,11 +251,21 @@ def source_pins(repo, tree, names):
             for name, raw in blobs(repo, tree, names)}
 
 
+def generator_pin(repo, current):
+    # This disk read is a rejection check only. No disk bytes enter the receipt.
+    raw = dict(blobs(repo, current, [GENERATOR]))[GENERATOR]
+    require(Path(__file__).read_bytes() == raw, "running generator differs from requested Git blob")
+    return pin(raw)
+
+
 def supplemental(repo, prior, current, fixed):
-    paths = sorted(p for p in (prior.keys() | current.keys()) - fixed if p.startswith(TREES))
-    code = [p for p in paths if p in current and p.endswith(SOURCE_SUFFIXES)
-            and not any(k in p.lower() for k in ("reserved", "holdout", "private/")) and current[p]["mode"] in ("100644", "100755")]
-    pins = source_pins(repo, current, code)
+    def public_path(name):
+        return "/" not in name or name.startswith(TREES) or name in PUBLIC_INPUTS
+
+    paths = sorted(p for p in (prior.keys() | current.keys()) - fixed if public_path(p))
+    for path in paths:
+        require_public_input(path)
+    pins = source_pins(repo, current, [p for p in paths if p in current])
     records = {}
     for p in paths:
         before, after = prior.get(p), current.get(p)
@@ -237,24 +273,107 @@ def supplemental(repo, prior, current, fixed):
                   else "unchanged" if before == after else "modified")
         records[p] = {"change": change, "before_git": before, "after_git": after,
                       "candidate_source": pins.get(p)}
-    return {"roots": TREES, "source_extensions": SOURCE_SUFFIXES, "members": records,
-            "note": "Git inventory only. These paths are outside the 139-source map. "
-                    "No new coverage, dependency completeness or admission is implied."}
+    return {"roots": TREES, "top_level_files": True, "public_inputs": PUBLIC_INPUTS,
+            "members": records, "note": "Git objects and bytes outside the 139-source map. "
+            "Includes fixtures, runtime assets and build metadata regardless of extension. "
+            "No new qualification coverage or admission is implied."}
 
 
-def windows_dependency(repo, current, protocol, subject, native_ref):
+def compiler_lineage(repo, current, members):
+    """Report Cargo and SDK inputs independently from any prior attribution."""
+    result = {}
+    for profile, root in (("historical_sdk", NATIVE), ("ts7_experiment", TS7)):
+        sdk = root + "sdk/sdk-input.json"
+        files = [root + name for name in ("Cargo.toml", "Cargo.lock", "provenance.json")]
+        data = dict(blobs(repo, current, files))
+        dependency = tomllib.loads(data[files[0]].decode())["dependencies"]["ts_goport"]
+        source = f"git+{dependency['git']}?rev={dependency['rev']}#{dependency['rev']}"
+        locked = tomllib.loads(data[files[1]].decode())["package"]
+        require([pkg["source"] for pkg in locked if pkg["name"] == "ts_goport"] == [source],
+                "compiler lock differs: " + root)
+        provenance = load_json(data[files[2]])
+        require(members[sdk] == provenance["sdk"]["descriptor_sha256"], "SDK pin differs: " + root)
+        result[profile] = {
+            "root": root, "locked_compiler": source,
+            "provenance_revision": provenance["composition"]["rev"],
+            "provenance_matches_compiler": provenance["composition"]["rev"] == dependency["rev"],
+            "sdk_version": provenance["sdk"]["version"], "inputs": {f: members[f] for f in files + [sdk]},
+        }
+    require(result["historical_sdk"]["sdk_version"] == "5.9.3" and
+            result["ts7_experiment"]["sdk_version"] == "7.1.0-dev", "unexpected SDK lineage")
+    result.update({
+        "scope": "Historical 5.9.3 SDK comparison only. TS7 requires a separate qualification.",
+        "ts7_contract": members[RESEARCH + "contract-ts7.md"],
+        "ts7_scope_decisions_to_reconcile": [[49], [12, 13, 14], [145], [166]],
+        "qualification_transferred": False,
+    })
+    return result
+
+
+def review_closure(repo, current, fixed, additional):
+    # Bind the overinclusive public input map directly in the native proposal.
+    # Do not extend or relabel the 139-entry historical verifier map.
+    members = {path: item["sha256"] for path, item in fixed.items()}
+    for path, row in additional["members"].items():
+        if row["after_git"] is not None:
+            require(path not in members and row["after_git"] == current[path] and
+                    row["candidate_source"]["git_blob_id"] == current[path]["oid"],
+                    "supplemental source differs: " + path)
+            members[path] = row["candidate_source"]["sha256"]
+    expected = {p for p in current if "/" not in p or p.startswith(TREES)}
+    require(set(members) == expected | set(PUBLIC_INPUTS) | set(fixed), "review source set differs")
+    runtime = QUALIFICATION + "supplement/runtime-manifest.json"
+    manifest = load_json(dict(blobs(repo, current, [runtime]))[runtime])
+    for dependency in manifest["files"]:
+        path = QUALIFICATION + "supplement/" + safe(dependency["path"])
+        require(members.get(path) == dependency["sha256"], "runtime dependency differs: " + path)
+    return {"status": "PROPOSED", "members": members, "count": len(members),
+            "members_sha256": sha(encode(members)),
+            "lineage": compiler_lineage(repo, current, members),
+            "note": "Bounded public Git inputs for independent review. Neither a proof of "
+                    "runtime dependency completeness nor an executable verifier map."}
+
+
+def transport_sources(members):
+    # Keep the entire qualification and Windows tooling trees, including
+    # shared imports and non-script assets. Other build inputs are bound via
+    # the complete native proposal, on which the transport depends.
+    return {path: digest for path, digest in members.items()
+            if path.startswith((QUALIFICATION, "tools/windows-public-bundles/", "tools/gates/"))
+            or "windows" in path.lower()}
+
+
+def windows_dependency(repo, current, protocol, subject, native_ref, closure):
     bindings = {"runner": protocol["windows_runner_source_binding"]}
     for key, binding in protocol["additional_public_witness"].items():
         if key.endswith("_source_binding"):
             bindings[key] = binding
     require(len(bindings) == 4, "incomplete Windows witness inventory")
-    active = source_pins(repo, current, [b["path"] for b in bindings.values()])
+    # Only the historical public witness pair, never the frozen native case
+    # payloads. Validate object identities before the existing byte checks.
+    paths = {b["path"] for b in bindings.values()}
+    require(paths - closure["members"].keys() == PUBLIC_WINDOWS, "unexpected Windows witness scope")
+    for binding in bindings.values():
+        path = binding["path"]
+        if path in PUBLIC_WINDOWS:
+            require(current[path]["oid"] == binding["git_blob_id"] and
+                    current[path]["mode"] == "100644", "Windows witness object differs")
+    active = source_pins(repo, current, paths)
     rows = {}
     for role, binding in bindings.items():
         candidate = active[binding["path"]]
+        if binding["path"] in PUBLIC_WINDOWS:
+            require(candidate["sha256"] == binding["sha256"] and candidate["bytes"] == binding["bytes"],
+                    "Windows witness bytes differ")
+        else:
+            require(candidate["sha256"] == closure["members"][binding["path"]],
+                    "Windows source unbound")
         rows[role] = {"parent": binding, "candidate": candidate,
                       "same_content": candidate["sha256"] == binding["sha256"]}
+    sources = transport_sources(closure["members"])
     return {"native_proposal": native_ref, "proposed_source": subject,
+            "review_sources_sha256": closure["members_sha256"],
+            "transport_sources": sources, "transport_sources_sha256": sha(encode(sources)),
             "parent_transport_sha256": TRANSPORT, "parent_scope_sha256": SCOPE,
             "parent_transport_files": protocol["package_files"],
             "parent_transform_scope": protocol["transform_scope"],
@@ -266,6 +385,7 @@ def windows_dependency(repo, current, protocol, subject, native_ref):
 
 def documents(repo, head):
     subject, current = inventory(repo, head)
+    generator = generator_pin(repo, current)
     archive_bytes = {p[len(NOTICE):]: raw for p, raw in blobs(
         repo, current, [NOTICE + name for name in ARCHIVES])}
     scope, transport, parent = parents(archive_bytes)
@@ -285,21 +405,25 @@ def documents(repo, head):
         return encode({**common, "kind": kind, "proposal": value}) + b"\n"
 
     docs = {}
+    additional = supplemental(repo, prior, current, fixed)
+    docs["additional.proposed.json"] = envelope("PROPOSED_ADDITIONAL_INVENTORY", additional)
+    closure = review_closure(repo, current, after, additional)
     docs["native.proposed.json"] = envelope("PROPOSED_NATIVE_SOURCE_MAP", {
         "parent_scope_sha256": SCOPE, "candidate_map": candidate,
+        "review_closure": closure, "additional_inventory": pin(docs["additional.proposed.json"]),
         "proposed_canonical_json_sha256": sha(encode(candidate)),
         "note": "Only source digest values are substituted. Inherited source_epoch and kind "
                 "labels describe the parent, never a new freeze. No reader-ready map is emitted."})
     docs["windows.proposed.json"] = envelope("PROPOSED_WINDOWS_DEPENDENCY",
-        windows_dependency(repo, current, transport, subject, pin(docs["native.proposed.json"])))
+        windows_dependency(repo, current, transport, subject, pin(docs["native.proposed.json"]), closure))
     docs["sources.proposed.json"] = envelope("PROPOSED_SOURCE_DELTA", {
         "inventory": rows, "changed": changes, "count": len(rows),
         "changed_count": len(changes), "unchanged_count": len(rows)-len(changes),
         "review_required_for": changes})
-    docs["additional.proposed.json"] = envelope("PROPOSED_ADDITIONAL_INVENTORY",
-        supplemental(repo, prior, current, fixed))
     docs["receipt.proposed.json"] = envelope("PROPOSED_RECEIPT", {
-        "parent": parent, "generator": pin(Path(__file__).read_bytes()),
+        "parent": parent, "generator": generator,
+        "generator_git_blob_id": current[GENERATOR]["oid"],
+        "review_sources_sha256": closure["members_sha256"], "review_source_count": closure["count"],
         "files": {name: pin(data) for name, data in docs.items()},
         "source_count": len(rows), "changed_count": len(changes),
         "case_inventory": cases,

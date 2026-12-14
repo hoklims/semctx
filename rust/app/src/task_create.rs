@@ -127,11 +127,27 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let database = checkpointed_database_path(root).ok()?;
     let index = capture_index_generation(&database).ok()?;
     let rows = index.raw_repository_rows().ok()?;
+    #[cfg(feature = "native-analysis-preview")]
+    let (config_source, python_context) = {
+        use semctx_config_projection::{ConfigProjection, ConfigVersion, project_config};
+        let source = crate::cli_readiness_refusal::read_config(&root.join(".semctx")).ok()?;
+        let ConfigProjection::Parsed(config) = project_config(&source) else {
+            return None;
+        };
+        let python_context = config.version() == ConfigVersion::V2;
+        let config = config.into_json();
+        if config["semanticProvider"] != "none"
+            || python_context
+                && (config["selectionMode"] != "globs-v1" || config["languages"]["python"] != "on")
+        {
+            return None;
+        }
+        (source, python_context)
+    };
     let facts = match decode_index_fact_rows(rows.nodes, rows.edges, rows.evidence, rows.claims) {
         Ok(facts) => facts,
         #[cfg(feature = "native-analysis-preview")]
-        Err(_) => crate::context_prepare::mixed_facts(root, &index)?,
-        #[cfg(not(feature = "native-analysis-preview"))]
+        Err(_) if !python_context => crate::context_prepare::mixed_facts(root, &index)?,
         Err(_) => return None,
     };
     let invariants: Vec<_> = facts["graph"]["nodes"]
@@ -146,6 +162,17 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         .format(ISO_MILLISECONDS)
         .ok()?;
     let frame = extract(&task, valid_mode, &invariants, &now);
+    #[cfg(feature = "native-analysis-preview")]
+    {
+        // Decoding an index is not proof that the v2 context builder accepts
+        // its language mix. Validate the same frame before persisting it.
+        if python_context {
+            semctx_context_pack::build_python_context_pack(&facts, &frame, &now, "none").ok()?;
+        }
+        if crate::cli_readiness_refusal::read_config(&root.join(".semctx")).ok()? != config_source {
+            return None;
+        }
+    }
     if let Some(invalid) = mode.filter(|_| valid_mode.is_none()) {
         eprintln!(
             "{} ignoring invalid --mode \"{invalid}\"",

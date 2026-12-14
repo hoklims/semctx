@@ -304,7 +304,10 @@ fn observe_inputs(
     })
 }
 
-fn binding(snapshot: &IndexHealthSnapshot, raw: &str) -> Result<(IndexedInputs, String), Failure> {
+pub(super) fn binding(
+    snapshot: &IndexHealthSnapshot,
+    raw: &str,
+) -> Result<(IndexedInputs, String), Failure> {
     let indexed: IndexedInputs = serde_json::from_str(raw)?;
     let plane: Value = serde_json::from_str(
         snapshot
