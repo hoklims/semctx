@@ -621,7 +621,6 @@ pub(crate) fn build_bound_sidecar(
     // A selected but disabled source contributes its path and the exact
     // discovery outcome, never source text, a producer, or a fact batch.
     if capture.multi_language()
-        && capture.config["languages"]["rust"] == "off"
         && let Some(discovery) = discovered
     {
         for candidate in array(discovery, "candidates")?
@@ -629,18 +628,21 @@ pub(crate) fn build_bound_sidecar(
             .filter(|row| row["analysisOutcome"] == "disabled")
         {
             let path = text(candidate, "relPath")?;
-            if !path.ends_with(".rs")
-                || candidate["language"] != "rust"
-                || candidate["selectionDecision"] != "selected"
-                || candidate["reason"] != "LANGUAGE_DISABLED"
-                || input.contains_key(path)
-            {
-                return Err("invalid disabled Rust candidate".into());
+            let language = crate::protocol::disabled_language(&capture.config, path)
+                .ok_or("unconfigured disabled source")?;
+            crate::protocol::validate_disabled(candidate, language)?;
+            if input.contains_key(path) {
+                return Err("disabled source supplied facts".into());
             }
             paths.push(path);
-            let disabled_scope = scope(&repository, &[path], candidate, "rust", None)?;
+            let version = match language {
+                "typescript" | "javascript" => Some(dialect),
+                "python" => Some("<=3.12"),
+                _ => None,
+            };
+            let disabled_scope = scope(&repository, &[path], candidate, language, version)?;
             parts.ledger.push(
-                json!({"candidateIdentity":format!("rust:{path}"),"scope":disabled_scope,
+                json!({"candidateIdentity":format!("{language}:{path}"),"scope":disabled_scope,
                 "selectionDecision":"selected","analysisOutcome":"disabled",
                 "selectionReasons":["LANGUAGE_DISABLED"],"analysisReasons":["LANGUAGE_DISABLED"]}),
             );
@@ -671,6 +673,85 @@ pub(crate) fn build_bound_sidecar(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "partial-index")]
+    fn assert_not_produced(result: &Value, path: &str) -> Result<()> {
+        for field in ["capabilityProfiles", "factBatches", "producerResults"] {
+            for item in array(result, field)? {
+                assert!(
+                    !array(&item["scope"], "selectedPaths")?
+                        .iter()
+                        .any(|p| p == path)
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "partial-index")]
+    #[test]
+    fn disabled_candidates_bind_paths_without_producers_or_fact_batches() -> Result<()> {
+        let temp = tempfile::tempdir().unwrap();
+        let root = crate::acquire::normal_root(temp.path().canonicalize().unwrap())?;
+        let config = json!({"repositoryRoot":root,"version":2,"selectionMode":"globs-v1",
+            "languages":{"typescript":"off","javascript":"off","python":"off","rust":"off","sql":"off","markdown":"on"}});
+        std::fs::write(root.join("readme.md"), "# Example\n").unwrap();
+        let mut discovery = json!({"candidates":[
+            {"relPath":"readme.md","language":"markdown","selectionDecision":"selected","reason":"SELECTED"}],
+            "files":[{"relPath":"readme.md","language":"markdown","role":"document","content":"# Example\n"}],
+            "dependencies":[]});
+        let disabled = [
+            ("old.ts", "typescript"),
+            ("old.js", "javascript"),
+            ("old.py", "python"),
+            ("old.rs", "rust"),
+            ("old.sql", "sql"),
+        ];
+        for (path, language) in disabled {
+            std::fs::write(root.join(path), [0xff]).unwrap();
+            discovery["candidates"].as_array_mut().unwrap().push(
+                json!({"relPath":path,"language":language,"selectionDecision":"selected","reason":"LANGUAGE_DISABLED","analysisOutcome":"disabled"}));
+        }
+        for partial in [true, false] {
+            let capture = crate::acquire::retain_mixed(&root, &config, &discovery, true, partial)?;
+            let build = |d: &Value| {
+                build_bound_sidecar(
+                    &capture,
+                    None,
+                    "5.9.3",
+                    "empty",
+                    Some(d),
+                    Some(&json!({"nodes":[]})),
+                )
+            };
+            let result = build(&discovery)?.0;
+            assert_eq!(
+                array(&result["scope"], "selectedPaths")?.len(),
+                disabled.len() + 1
+            );
+            for (path, language) in disabled {
+                let id = format!("{language}:{path}");
+                let matching = array(&result, "discoveryLedger")?
+                    .iter()
+                    .filter(|e| e["candidateIdentity"] == id)
+                    .collect::<Vec<_>>();
+                assert_eq!(matching.len(), 1);
+                let row = matching[0];
+                assert_eq!(row["scope"]["language"], language);
+                assert_eq!(row["scope"]["selectedPaths"], json!([path]));
+                assert_eq!(row["selectionDecision"], "selected");
+                assert_eq!(row["analysisOutcome"], "disabled");
+                assert_eq!(row["analysisReasons"], json!(["LANGUAGE_DISABLED"]));
+                assert_eq!(row["selectionReasons"], json!(["LANGUAGE_DISABLED"]));
+                assert!(row.get("selectedProducer").is_none());
+                assert_not_produced(&result, path)?;
+            }
+            let mut forged = discovery.clone();
+            forged["candidates"][1]["language"] = json!("javascript");
+            assert!(build(&forged).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn workspace_scope_follows_containment_and_changes_all_bound_identities() -> Result<()> {

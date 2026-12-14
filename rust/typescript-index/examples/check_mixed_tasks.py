@@ -397,6 +397,27 @@ def run_task_cases(cli, sandbox, env, command, require, cases=None):
         root = setup("replay", source)
         frame = run(root, "task", "create", "--text", task, "--mode", "bugfix", "--json")
 
+        reject_replay(root, task, frame)
+
+    def mixed_v1_replay():
+        root = sandbox / "mixed-task-replay-v1"
+        example = ROOT / "examples/sample-typescript-repo"
+        for path in git(example, "ls-files").splitlines():
+            write(root / path, (example / path).read_text(encoding="utf-8"))
+        git(root, "init", "-q")
+        write(root / ".git/info/exclude", ".semctx/\n")
+        write(root / ".semctx/config.json", json.loads(
+            (ROOT / "packages/core/src/config-defaults-v1.json").read_bytes()))
+        git(root, "add", ".")
+        git(root, "commit", "-qm", "Booking replay witness")
+        run(root, "index", "--json")
+        text = "Fix overbooking when reservations are confirmed concurrently"
+        frame = run(root, "task", "create", "--text", text, "--mode", "bugfix", "--json")
+        prepared = run(root, "context", "prepare", frame["id"], "--json")
+        require(prepared["recommendedReads"], "mixed v1 positive control failed")
+        reject_replay(root, text, frame)
+
+    def reject_replay(root, text, frame):
         def hashed(value):
             # This small ASCII fixture contains no fractional or numeric object keys.
             encoded = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
@@ -415,15 +436,15 @@ def run_task_cases(cli, sandbox, env, command, require, cases=None):
             db.execute("update meta set value=? where key='control_index_snapshot_v1'", (json.dumps(control),))
             db.commit()
         require(run(root, "status", "--json")["verdict"] == "FRESH", "replay witness must have matching live inputs")
+        refuse(root, text, frame["id"])
         result = run(root, "index-health", "--json", expected=3)
         require(result["binding"]["status"] == "invalid" and not result["candidates"],
                 "inconsistent replay exposed stored candidates")
-        refuse(root, task, frame["id"])
 
     all_cases = (typescript, javascript, python, rust, pure_python, homonyms, wrong_target, stale,
                  navigation, unsupported, corrupt, incidental_name, punctuation, nested_methods,
                  incidental_tokens, unrelated_failure, profile, reindexed_edit, call_graph,
-                 decorated_paths, incomplete_paths, fresh_not_reproduced)
+                 decorated_paths, incomplete_paths, fresh_not_reproduced, mixed_v1_replay)
     if cases is not None:
         require(set(cases) <= {case.__name__ for case in all_cases}, "unknown task scenario")
     for case in all_cases:

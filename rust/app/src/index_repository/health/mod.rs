@@ -315,7 +315,7 @@ fn report(
     #[cfg(not(feature = "native-analysis-preview"))]
     let replay_missing = false;
     #[cfg(feature = "native-analysis-preview")]
-    if config["version"] == 2
+    if matches!(config["version"].as_u64(), Some(1 | 2))
         && replay_missing
         && (!valid || !historical_binding(snapshot, &plane, status, config, allow_working_tree)?)
     {

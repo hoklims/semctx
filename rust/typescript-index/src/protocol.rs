@@ -27,6 +27,33 @@ fn bytes_id(text: &str) -> String {
     format!("sha256:{:x}", Sha256::digest(text.as_bytes()))
 }
 
+// Keep this extension map aligned with the pinned physical discovery producer.
+// Never trust a row's declared language to decide whether its bytes can be read.
+pub(crate) fn disabled_language(config: &Value, path: &str) -> Option<&'static str> {
+    let language = match path.rsplit_once('.')?.1 {
+        "ts" | "tsx" | "mts" | "cts" => "typescript",
+        "js" | "jsx" | "mjs" | "cjs" => "javascript",
+        "py" => "python",
+        "md" | "mdx" => "markdown",
+        "sql" => "sql",
+        "rs" => "rust",
+        _ => return None,
+    };
+    (config["languages"][language] == "off").then_some(language)
+}
+
+pub(crate) fn validate_disabled(row: &Value, language: &str) -> Result<()> {
+    if row["language"] != language
+        || row["selectionDecision"] != "selected"
+        || row["analysisOutcome"] != "disabled"
+        || row["reason"] != "LANGUAGE_DISABLED"
+        || row.as_object().map(|object| object.len()) != Some(5)
+    {
+        return Err("invalid disabled candidate".into());
+    }
+    Ok(())
+}
+
 fn has_mixed_sources(discovery: &Value) -> bool {
     discovery["files"].as_array().is_some_and(|files| {
         files
@@ -36,9 +63,7 @@ fn has_mixed_sources(discovery: &Value) -> bool {
         // Disabled sources have no content in files. Bind their selection
         // in the mixed inventory as well, including for verification replay.
         rows.iter().any(|row| {
-            row["language"] == "rust"
-                && row["selectionDecision"] == "selected"
-                && row["analysisOutcome"] == "disabled"
+            row["selectionDecision"] == "selected" && row["analysisOutcome"] == "disabled"
         })
     })
 }
@@ -216,7 +241,10 @@ fn capture(
         && config["version"] == 2
         && config["selectionMode"] == "globs-v1"
         && (config["languages"]["python"] == "on"
-            || matches!(config["languages"]["rust"].as_str(), Some("on" | "off")));
+            || config["languages"]["rust"] == "on"
+            || config["languages"]
+                .as_object()
+                .is_some_and(|settings| settings.values().any(|mode| mode == "off")));
     let discovery = match previous {
         Some(discovery) => discovery.clone(),
         None => discover(&root, config, compiler, artifact, partial, mixed)?,

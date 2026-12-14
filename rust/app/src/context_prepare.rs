@@ -22,16 +22,7 @@ pub(crate) fn mixed_facts(
     root: &Path,
     generation: &semctx_index_write::IndexGeneration,
 ) -> Option<Value> {
-    let metadata = generation.metadata();
-    let expected = metadata.get("indexed_repository_graph_hash")?;
-    let (report, observed) = crate::index_repository::status::observe_graph(root).ok()?;
-    if report["verdict"] != "FRESH"
-        || report["canRunHighRiskControl"] != true
-        || report["freshnessSeal"]["repositoryGraphHash"] != expected.as_str()
-    {
-        return None;
-    }
-    let rows = observed?.facts;
+    let rows = crate::index_repository::health::task_graph(root, generation)?.facts;
     let nodes = rows["graph"]["nodes"].as_array()?;
     if !nodes.iter().any(|n| n["kind"] == "function")
         || !nodes

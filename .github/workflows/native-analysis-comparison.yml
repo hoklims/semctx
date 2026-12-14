@@ -91,6 +91,10 @@ jobs:
           SEMCTX_PINNED_RUST_BUILD_INPUT="$(python -c 'import pathlib; print(pathlib.Path("packages/rust-analyzer/vendor").resolve(strict=True))')"
           export SEMCTX_PINNED_RUST_BUILD_INPUT
           cargo +1.95.0 build --release --locked --manifest-path rust/app/Cargo.toml --features "$app_features" --bin semctx
+          # Reuse the CLI target directory to avoid rebuilding Wasmtime for each test binary.
+          cargo +1.95.0 test --release --locked --manifest-path rust/app/Cargo.toml --features "$app_features" --bin semctx -- --test-threads=3
+          cargo +1.95.0 test --release --locked --manifest-path rust/typescript-index/Cargo.toml --target-dir rust/app/target --features partial-rust --lib -- --test-threads=3
+          cargo +1.95.0 test --release --locked --manifest-path rust/context-pack/Cargo.toml --target-dir rust/app/target --lib
       - name: Compare ordinary inputs, syntax errors, changed assets and 150-file workloads
         run: |
           set -euo pipefail

@@ -31,24 +31,22 @@ pub(crate) fn retain_mixed(
     let mut subjects = BTreeMap::new();
     let mut inputs = BTreeSet::new();
     let mut known = BTreeMap::new();
+    let mut disabled = BTreeSet::new();
     for row in candidates {
         let path = crate::text(row, "relPath")?;
         retained::check_relative(path)?;
         let excluded = row["reason"] == "EXCLUDE_MATCH";
-        let disabled = config["languages"]["rust"] == "off" && path.ends_with(".rs");
-        if known.insert(path, excluded || disabled).is_some() {
+        let off = crate::protocol::disabled_language(config, path);
+        if known.insert(path, excluded || off.is_some()).is_some() {
             return Err("duplicate native candidate".into());
         }
-        if disabled && row["selectionDecision"] == "selected" {
-            if row["language"] != "rust"
-                || row["analysisOutcome"] != "disabled"
-                || row["reason"] != "LANGUAGE_DISABLED"
-            {
-                return Err(format!("invalid disabled Rust selection: {path}"));
+        if let Some(language) = off {
+            disabled.insert(path);
+            if row["selectionDecision"] == "selected" {
+                crate::protocol::validate_disabled(row, language)?;
+                // Bind the path and reason, never its bytes.
+                continue;
             }
-            // Keep the candidate in discovery, without ever capturing its
-            // bytes as an analyzed source or a resolution dependency.
-            continue;
         }
         let name = path.rsplit('/').next().unwrap_or(path);
         let configuration = compiler_configuration(name) && name != "node_modules"
@@ -58,7 +56,11 @@ pub(crate) fn retain_mixed(
             if row["reason"] != "SELECTED" || row.get("analysisOutcome").is_some() {
                 return Err(format!("unsupported mixed selection: {path}"));
             }
-            subjects.insert(path, crate::text(row, "language")?);
+            let language = crate::text(row, "language")?;
+            if config["languages"][language] == "off" {
+                return Err(format!("disabled language mismatch: {path}"));
+            }
+            subjects.insert(path, language);
         } else if row["selectionDecision"] != "excluded"
             || row["analysisOutcome"] != "not_applicable"
             || !(excluded || row["reason"] == "INCLUDE_MISS")
@@ -76,6 +78,20 @@ pub(crate) fn retain_mixed(
             inputs.insert(path);
         }
     }
+    if !sensitive && !disabled.is_empty() {
+        let folded = disabled
+            .iter()
+            .map(|p| p.to_lowercase())
+            .collect::<BTreeSet<_>>();
+        if known
+            .keys()
+            .filter(|p| folded.contains(&p.to_lowercase()))
+            .count()
+            != folded.len()
+        {
+            return Err("ambiguous disabled path spelling".into());
+        }
+    }
     for p in discovery["dependencies"]
         .as_array()
         .ok_or("missing resolution inputs")?
@@ -85,7 +101,7 @@ pub(crate) fn retain_mixed(
             Some(false) => {
                 inputs.insert(path);
             }
-            Some(true) if partial => continue,
+            Some(true) if partial && !disabled.contains(path) => continue,
             Some(true) => return Err(format!("excluded or disabled dependency: {path}")),
             None => return Err(format!("dependency outside captured inventory: {path}")),
         }
@@ -192,6 +208,100 @@ mod tests {
             retain_mixed(&root, &config, &discovery, true, false)
                 .is_err_and(|e| e == "empty mixed discovery")
         );
+    }
+
+    #[cfg(feature = "partial-rust")]
+    #[test]
+    fn disabled_inputs_are_inventory_only_across_languages() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = normal_root(temp.path().canonicalize().unwrap()).unwrap();
+        let config = json!({"repositoryRoot":root, "version":2, "selectionMode":"globs-v1",
+            "languages":{"typescript":"off","javascript":"off","python":"off","markdown":"off","sql":"off","rust":"on"}});
+        let mut discovery = json!({"candidates":[
+            {"relPath":"lib.rs","language":"rust","selectionDecision":"selected","reason":"SELECTED"}],
+            "files":[{"relPath":"lib.rs","language":"rust","role":"source","content":"pub fn example() {}"}],
+            "dependencies":[]});
+        fs::write(root.join("lib.rs"), "pub fn example() {}").unwrap();
+        let cases = [
+            ("a.ts", "typescript"),
+            ("b.tsx", "typescript"),
+            ("c.mts", "typescript"),
+            ("d.cts", "typescript"),
+            ("d.d.ts", "typescript"),
+            ("a.js", "javascript"),
+            ("b.jsx", "javascript"),
+            ("c.mjs", "javascript"),
+            ("d.cjs", "javascript"),
+            ("a.py", "python"),
+            ("a.md", "markdown"),
+            ("a.mdx", "markdown"),
+            ("a.sql", "sql"),
+        ];
+        for (path, language) in cases {
+            fs::write(root.join(path), [0xff]).unwrap();
+            discovery["candidates"].as_array_mut().unwrap().push(json!({
+                "relPath":path, "language":language, "selectionDecision":"selected",
+                "reason":"LANGUAGE_DISABLED", "analysisOutcome":"disabled"
+            }));
+        }
+        for partial in [true, false] {
+            let capture = retain_mixed(&root, &config, &discovery, true, partial).unwrap();
+            assert!(capture.files.is_empty() && capture.roots.is_empty());
+            for (path, _) in cases {
+                let mut invalid = discovery.clone();
+                invalid["dependencies"] = json!([path]);
+                assert!(
+                    retain_mixed(&root, &config, &invalid, true, partial)
+                        .is_err_and(|e| e.starts_with("excluded or disabled dependency:"))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ambiguous_disabled_inputs_and_injected_contents_are_refused() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = normal_root(temp.path().canonicalize().unwrap()).unwrap();
+        let config = json!({"repositoryRoot":root,"version":2,"selectionMode":"globs-v1",
+            "languages":{"typescript":"on","python":"off","javascript":"off"}});
+        fs::write(root.join("main.ts"), "export const x = 1;").unwrap();
+        fs::write(root.join("old.py"), [0xff]).unwrap();
+        let discovery = json!({"candidates":[
+            {"relPath":"old.py","language":"python","selectionDecision":"selected","reason":"LANGUAGE_DISABLED","analysisOutcome":"disabled"},
+            {"relPath":"main.ts","language":"typescript","selectionDecision":"selected","reason":"SELECTED"}],
+            "files":[{"relPath":"main.ts","language":"typescript","role":"source","content":"export const x = 1;"}],
+            "dependencies":[]});
+        for partial in [true, false] {
+            let capture = retain_mixed(&root, &config, &discovery, true, partial).unwrap();
+            assert_eq!(capture.files.len(), 1);
+            for (key, value) in [
+                ("language", "javascript"),
+                ("reason", "SELECTED"),
+                ("analysisOutcome", "unsupported"),
+                ("content", "secret"),
+                ("relPath", "old.txt"),
+                ("selectionDecision", "excluded"),
+            ] {
+                let mut invalid = discovery.clone();
+                invalid["candidates"][0][key] = json!(value);
+                assert!(retain_mixed(&root, &config, &invalid, true, partial).is_err());
+            }
+            let mut invalid = discovery.clone();
+            invalid["files"].as_array_mut().unwrap().push(
+                json!({"relPath":"old.py","language":"python","role":"source","content":"secret"}),
+            );
+            assert!(
+                retain_mixed(&root, &config, &invalid, true, partial)
+                    .is_err_and(|e| e == "unexpected selected source")
+            );
+            let mut alias = discovery.clone();
+            alias["candidates"].as_array_mut().unwrap().push(
+                json!({"relPath":"OLD.py","language":"python","selectionDecision":"selected","reason":"LANGUAGE_DISABLED","analysisOutcome":"disabled"}));
+            assert!(
+                retain_mixed(&root, &config, &alias, false, partial)
+                    .is_err_and(|e| e == "ambiguous disabled path spelling")
+            );
+        }
     }
 
     #[test]

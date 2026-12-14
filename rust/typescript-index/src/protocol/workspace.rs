@@ -40,6 +40,64 @@ fn member_pattern(
     ))
 }
 
+// An exclusion suppresses declarations from one manifest only. It never
+// removes a package's own name or an independent declaration elsewhere.
+#[derive(Default)]
+struct Declarations {
+    members: Vec<(String, bool, Value)>,
+    excluded: BTreeSet<String>,
+    excluded_children: BTreeSet<String>,
+}
+
+impl Declarations {
+    #[cfg(feature = "partial-index")]
+    fn apply_exclusions(
+        &mut self,
+        root: &str,
+        path: &str,
+        field: &str,
+        value: &toml::Value,
+        sensitive: bool,
+        diagnostics: &mut Vec<Value>,
+    ) {
+        let Some(list) = value.as_array() else {
+            self.members.clear();
+            diagnostics.push(json!({"code":"AMBIGUOUS_LAYOUT","roots":[root],
+                "message":"Invalid workspace exclusion list",
+                "evidence":[{"manifestPath":path,"field":field,"value":"expected an array of strings"}]}));
+            return;
+        };
+        for (i, item) in list.iter().enumerate() {
+            let pattern = item.as_str();
+            let parsed = pattern.and_then(|p| {
+                member_pattern(root, path, field, i, p.strip_prefix("./").unwrap_or(p)).ok()
+            });
+            let Some((base, glob, _)) = parsed else {
+                // A single unknown exclusion could apply to any member.
+                self.members.clear();
+                diagnostics.push(json!({"code":"AMBIGUOUS_LAYOUT","roots":[root],
+                    "message":"Unsupported workspace exclusion",
+                    "evidence":[{"manifestPath":path,"field":format!("{field}[{i}]"),
+                        "value":pattern.unwrap_or("expected a string")}]}));
+                continue;
+            };
+            let targets = if glob {
+                &mut self.excluded_children
+            } else {
+                &mut self.excluded
+            };
+            targets.insert(if sensitive { base } else { base.to_lowercase() });
+        }
+    }
+
+    fn excludes(&self, key: &str) -> bool {
+        self.excluded.contains(key)
+            || key
+                .rsplit_once('/')
+                .is_some_and(|(directory, _)| self.excluded_children.contains(directory))
+    }
+}
+
 // Workspace identities and Rust target eligibility are independent. The
 // former needs a named package (or a virtual workspace declaring members).
 // The latter checks package version, edition and target ownership separately.
@@ -86,7 +144,7 @@ pub(super) fn layout(sources: &CapturedSources) -> Result<Value> {
     let mut packages = BTreeMap::new();
     let mut malformed = BTreeSet::new();
     let mut conflicts = BTreeSet::new();
-    let mut patterns = Vec::new();
+    let mut declarations = Vec::new();
     let mut candidates = Vec::new();
     let mut diagnostics = Vec::new();
     for (path, contents) in &sources.files {
@@ -105,6 +163,8 @@ pub(super) fn layout(sources: &CapturedSources) -> Result<Value> {
             .ok_or("invalid package path")?
             .replace('\\', "/");
         let root = path.rsplit_once('/').map_or(".", |(parent, _)| parent);
+        let mut group = Declarations::default();
+        let patterns = &mut group.members;
         #[cfg(feature = "partial-index")]
         if leaf != "package.json" {
             let Ok(value) = contents.parse::<toml::Table>() else {
@@ -148,8 +208,7 @@ pub(super) fn layout(sources: &CapturedSources) -> Result<Value> {
                         continue;
                     }
                 };
-                let prior = patterns.len();
-                let expected = prior + members.len();
+                let expected = members.len();
                 for (i, item) in members.iter().enumerate() {
                     let pattern = item.as_str().ok_or("invalid Cargo workspace member")?;
                     match member_pattern(root, &path, "workspace.members", i, pattern) {
@@ -159,7 +218,7 @@ pub(super) fn layout(sources: &CapturedSources) -> Result<Value> {
                     }
                 }
                 if patterns.len() != expected {
-                    patterns.truncate(prior);
+                    patterns.clear();
                 }
             }
             if let Some(name) = identity {
@@ -167,13 +226,20 @@ pub(super) fn layout(sources: &CapturedSources) -> Result<Value> {
                     json!({"manifestPath":path,"field":format!("{section}.name"),"value":name});
                 register(&mut packages, &mut conflicts, root, name, evidence);
             }
+            let (workspace, exclusion_field) = if leaf == "Cargo.toml" {
+                (value.get("workspace"), "workspace.exclude")
+            } else {
+                (
+                    value
+                        .get("tool")
+                        .and_then(|t| t.get("uv"))
+                        .and_then(|uv| uv.get("workspace")),
+                    "tool.uv.workspace.exclude",
+                )
+            };
             // A virtual uv workspace can declare members without a project name.
             if leaf == "pyproject.toml"
-                && let Some(members) = value
-                    .get("tool")
-                    .and_then(|t| t.get("uv"))
-                    .and_then(|uv| uv.get("workspace"))
-                    .and_then(|workspace| workspace.get("members"))
+                && let Some(members) = workspace.and_then(|table| table.get("members"))
             {
                 let list = members.as_array().ok_or("unsupported uv workspace list")?;
                 for (i, item) in list.iter().enumerate() {
@@ -186,6 +252,19 @@ pub(super) fn layout(sources: &CapturedSources) -> Result<Value> {
                         pattern,
                     )?);
                 }
+            }
+            if let Some(exclude) = workspace.and_then(|table| table.get("exclude")) {
+                group.apply_exclusions(
+                    root,
+                    &path,
+                    exclusion_field,
+                    exclude,
+                    sources.case_sensitive,
+                    &mut diagnostics,
+                );
+            }
+            if !group.members.is_empty() {
+                declarations.push(group);
             }
             continue;
         }
@@ -214,8 +293,7 @@ pub(super) fn layout(sources: &CapturedSources) -> Result<Value> {
         }
         // A partial list could select one of several equally named roots.
         // Retain every diagnostic, but only use a fully understood list.
-        let start = patterns.len();
-        let expected = start + list.len();
+        let expected = list.len();
         for (i, pattern) in list.into_iter().enumerate() {
             match member_pattern(root, &path, field, i, pattern) {
                 Ok(record) => patterns.push(record),
@@ -225,8 +303,8 @@ pub(super) fn layout(sources: &CapturedSources) -> Result<Value> {
                 }
             }
         }
-        if patterns.len() != expected {
-            patterns.truncate(start);
+        if !patterns.is_empty() && patterns.len() == expected {
+            declarations.push(group);
         }
     }
     for root in malformed {
@@ -243,7 +321,18 @@ pub(super) fn layout(sources: &CapturedSources) -> Result<Value> {
     // unambiguous identity at that root across the captured manifests.
     let mut declared = BTreeSet::new();
     for (root, (identity, evidence)) in &mut packages {
-        for (base, glob, record) in &patterns {
+        let folded;
+        let key = if sources.case_sensitive {
+            root.as_str()
+        } else {
+            folded = root.to_lowercase();
+            folded.as_str()
+        };
+        for (base, glob, record) in declarations
+            .iter()
+            .filter(|group| !group.excludes(key))
+            .flat_map(|group| &group.members)
+        {
             if (!glob && base == root)
                 || (*glob
                     && root
@@ -787,6 +876,149 @@ mod tests {
                 .unwrap()
                 .iter()
                 .all(|d| d["code"] == "AMBIGUOUS_LAYOUT")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn excluded_manifest_member_cannot_win_a_name_collision() -> Result<()> {
+        for (leaf, header, name) in [
+            ("Cargo.toml", "workspace", "[package]\nname='shared'"),
+            ("pyproject.toml", "tool.uv.workspace", CLAIM),
+        ] {
+            let manifest = format!(
+                "[{header}]\nmembers=['crates/*','crates/fixtures']\nexclude=['crates/fixtures']"
+            );
+            let fixture = format!("crates/fixtures/{leaf}");
+            let other = format!("other/{leaf}");
+            let result = workspace(&[(leaf, &manifest), (&fixture, name), (&other, name)], None)?;
+            assert_eq!(result["nodes"], json!([]));
+            let diagnostics = result["diagnostics"].as_array().unwrap();
+            assert_eq!(diagnostics.len(), 1);
+            assert_eq!(diagnostics[0]["code"], "AMBIGUOUS_LAYOUT");
+            assert_eq!(diagnostics[0]["roots"], json!(["crates/fixtures", "other"]));
+            let evidence = diagnostics[0]["evidence"].as_array().unwrap();
+            assert_eq!(evidence.len(), 2);
+            assert!(
+                evidence
+                    .iter()
+                    .all(|e| e["field"].as_str().unwrap().ends_with(".name"))
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn direct_and_child_exclusions_are_relative_and_preserve_package_names() -> Result<()> {
+        for (manifest, header) in [
+            ("web/Cargo.toml", "workspace"),
+            ("web/pyproject.toml", "tool.uv.workspace"),
+        ] {
+            let body = format!(
+                "[{header}]\nmembers=['libs/*','skip/*','skip/nested/*']\nexclude=['./libs/disabled','skip/*']"
+            );
+            let result = workspace(
+                &[
+                    (manifest, &body),
+                    ("web/libs/disabled/package.json", r#"{"name":"disabled"}"#),
+                    ("web/libs/active/package.json", r#"{"name":"primary"}"#),
+                    ("copy/package.json", r#"{"name":"primary"}"#),
+                    ("web/skip/demo/package.json", r#"{"name":"demo"}"#),
+                    ("web/skip/nested/site/package.json", r#"{"name":"site"}"#),
+                ],
+                None,
+            )?;
+            let nodes = result["nodes"].as_array().unwrap();
+            assert_eq!(nodes.len(), 4);
+            let unit = |name: &str| nodes.iter().find(|n| n["identity"] == name).unwrap();
+            assert_eq!(unit("disabled")["evidence"].as_array().unwrap().len(), 1);
+            assert_eq!(unit("demo")["evidence"].as_array().unwrap().len(), 1);
+            assert_eq!(unit("primary")["root"], "web/libs/active");
+            for (name, i) in [("primary", 0), ("site", 2)] {
+                assert!(
+                    unit(name)["evidence"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|e| e["manifestPath"] == manifest
+                            && e["field"] == format!("{header}.members[{i}]"))
+                );
+            }
+            assert_eq!(result["diagnostics"][0]["roots"], json!(["copy"]));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unsupported_exclusion_withdraws_only_the_affected_manifest_priority() -> Result<()> {
+        for (leaf, header, project) in [
+            ("Cargo.toml", "workspace", "package"),
+            ("pyproject.toml", "tool.uv.workspace", "project"),
+        ] {
+            for exclude in [
+                "'lib/*'",
+                "[7]",
+                "['lib/a','lib/**']",
+                "['../lib']",
+                "['lib/{a,b}']",
+            ] {
+                let body = format!(
+                    "[{project}]\nname='root'\n[{header}]\nmembers=['lib/*']\nexclude={exclude}"
+                );
+                let result = workspace(
+                    &[
+                        (leaf, &body),
+                        ("lib/a/package.json", r#"{"name":"shared"}"#),
+                        ("copy/package.json", r#"{"name":"shared"}"#),
+                        ("lib/ok/package.json", r#"{"name":"ok"}"#),
+                    ],
+                    None,
+                )?;
+                let nodes = result["nodes"].as_array().unwrap();
+                assert_eq!(nodes.len(), 2);
+                assert_eq!(nodes[0]["identity"], "root");
+                assert_eq!(nodes[1]["identity"], "ok");
+                assert_eq!(nodes[1]["evidence"].as_array().unwrap().len(), 1);
+                let warnings = result["diagnostics"].as_array().unwrap();
+                assert_eq!(warnings.len(), 2);
+                assert_eq!(warnings[0]["code"], "AMBIGUOUS_LAYOUT");
+                assert_eq!(warnings[0]["evidence"][0]["manifestPath"], leaf);
+                assert!(
+                    warnings[0]["evidence"][0]["field"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with(&format!("{header}.exclude"))
+                );
+                assert_eq!(warnings[1]["roots"], json!(["copy", "lib/a"]));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn one_manifest_cannot_cancel_another_manifest_declaration() -> Result<()> {
+        let result = workspace(
+            &[
+                (
+                    "Cargo.toml",
+                    "[workspace]\nmembers=['lib/*']\nexclude=['lib/a']",
+                ),
+                (
+                    "pyproject.toml",
+                    "[tool.uv.workspace]\nmembers=['lib/a']\nexclude=[]",
+                ),
+                ("lib/a/pyproject.toml", CLAIM),
+                ("copy/pyproject.toml", CLAIM),
+            ],
+            None,
+        )?;
+        assert_eq!(result["nodes"][0]["root"], "lib/a");
+        assert_eq!(
+            result["nodes"][0]["evidence"],
+            json!([
+                {"manifestPath":"lib/a/pyproject.toml","field":"project.name","value":"shared"},
+                {"manifestPath":"pyproject.toml","field":"tool.uv.workspace.members[0]","value":"lib/a"}
+            ])
         );
         Ok(())
     }

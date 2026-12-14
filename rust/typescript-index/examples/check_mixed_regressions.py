@@ -152,7 +152,75 @@ def run_cases(cli, sandbox, env, command, require, cases=None):
         health = observe(root, "index-health", "--json", expected=3)
         require("CAPABILITY_MISSING" in health["reasonSummary"] and health["coverage"]["analyzed"] == 3,
                 "partial CommonJS capability not observed")
+        commonjs = next(v for v in health["candidates"] if v["candidateIdentity"] == "javascript:src/cjs.js")
+        require("JAVASCRIPT_COMMONJS_UNSUPPORTED" in commonjs["analysisReasons"],
+                "the CommonJS-specific diagnostic is missing")
         blocked_recording(root, db, "CommonJS")
+
+        clean = setup("ordinary-esm", {**mixed, "src/esm.js": "export const x = 1;\n"})
+        index(clean)
+        esm = observe(clean, "index-health", "--json", expected=3)
+        candidate = next(v for v in esm["candidates"] if v["candidateIdentity"] == "javascript:src/esm.js")
+        require(candidate["analysisOutcome"] == "analyzed"
+                and "JAVASCRIPT_PARTIAL_STATIC_ONLY" in candidate["analysisReasons"]
+                and "JAVASCRIPT_COMMONJS_UNSUPPORTED" not in candidate["analysisReasons"],
+                "the ESM control was classified as CommonJS")
+
+    def disabled_languages():
+        languages = {"typescript": "ts", "javascript": "js", "python": "py",
+                     "markdown": "md", "sql": "sql", "rust": "rs"}
+        for partial in (False, True):
+            root = setup("off-" + str(partial), {"src/main.ts": value})
+            cfg = root / ".semctx/config.json"
+            doc = json.loads(cfg.read_bytes())
+            doc["include"] = ["**/*.{ts,js,py,md,sql,rs}"]
+            doc["languages"] = {name: "off" for name in languages}
+            doc["languages"]["typescript"] = "on"
+            write(cfg, doc)
+            disabled = {"disabled." + ext: name for name, ext in languages.items() if name != "typescript"}
+            for path in disabled:
+                (root / path).write_bytes(b"\xff")
+            git(root, "add", ".")
+            git(root, "commit", "-qm", "Opaque disabled sources")
+            db = index(root, partial)
+            sidecar = snapshot(db)["sidecar"]
+            rows = {r["candidateIdentity"]: r for r in sidecar["discoveryLedger"]}
+            for path, lang in disabled.items():
+                entry = rows[lang + ":" + path]
+                require(entry["selectionDecision"] == "selected" and entry["analysisOutcome"] == "disabled"
+                        and entry["analysisReasons"] == ["LANGUAGE_DISABLED"] and "selectedProducer" not in entry,
+                        "disabled language was analyzed or lost")
+                for key in ("capabilityProfiles", "producerResults", "factBatches"):
+                    require(not any(path in e["scope"]["selectedPaths"] for e in sidecar[key]),
+                            "disabled source published " + key)
+            with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+                require(not conn.execute("select 1 from nodes where file_path like 'disabled.%'").fetchone(),
+                        "disabled source published facts")
+            if not partial:
+                blocked_recording(root, db, "disabled sources")
+
+    def excluded_members():
+        for family in ("cargo", "uv"):
+            cargo = family == "cargo"
+            manifest = "Cargo.toml" if cargo else "pyproject.toml"
+            parent = "[workspace]" if cargo else "[tool.uv.workspace]"
+            child = ("[package]\nname='svc'\nversion='1.0.0'\nedition='2021'" if cargo
+                     else "[project]\nname='svc'")
+            path = "src/lib.rs" if cargo else "src/lib.py"
+            body = "pub fn example() {}\n" if cargo else "def example(): return 42\n"
+            files = {**mixed, manifest: parent + "\nmembers=['packages/*']\nexclude=['packages/fixtures']\n",
+                     "packages/fixtures/" + manifest: child, "other/" + manifest: child,
+                     "packages/fixtures/" + path: body, "other/" + path: body}
+            for partial in (False, True):
+                root = setup(f"excluded-member-{family}-{partial}", files)
+                db = index(root, partial)
+                result = snapshot(db)["workspace"]
+                require(not any(item["identity"] == "svc" for item in result["nodes"]),
+                        "excluded workspace member received priority")
+                require(any(d["code"] == "AMBIGUOUS_LAYOUT" and set(d["roots"]) == {"packages/fixtures", "other"}
+                            for d in result["diagnostics"]), "unresolved package collision was hidden")
+                if not partial:
+                    blocked_recording(root, db, family + " exclusion")
 
     def node_next():
         files = {**mixed, "tsconfig.json": {"compilerOptions": {"module": "NodeNext", "moduleResolution": "NodeNext"}},
@@ -741,7 +809,7 @@ def run_cases(cli, sandbox, env, command, require, cases=None):
                 else:
                     require(item["analysisOutcome"] == "analyzed", "valid inherited parent was lost")
 
-    for case in (incomplete_members, negated_member, config_chain, config_parent, package_patterns, missing_reference_data,
+    for case in (disabled_languages, excluded_members, incomplete_members, negated_member, config_chain, config_parent, package_patterns, missing_reference_data,
                  history, dirty, navigation, declarations, excluded, inline_rust, cjs, node_next,
                  stale_baseline, failed_files, workspace, unsupported_rust, task_scope,
                  divergent, javascript_config, rust_off, ambiguous_record, semantic_history, recovered_import,
