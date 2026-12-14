@@ -1851,8 +1851,31 @@ fn analyze_for_output(
             }
         })?;
         if recover_declarations {
-            // Keep historical navigation coordinates, without authored claims,
-            // inferred relationships or coverage from malformed syntax.
+            // A literal, top-level import is a file coordinate, not proof
+            // that a binding works. Keep it only for navigation, stripping
+            // all bindings so a recovered test cannot establish coverage.
+            let starts = ast::source_file_ecma_line_map(file);
+            let mut literals = BTreeSet::new();
+            for statement in file.statements().iter() {
+                if statement.kind() != SyntaxKind::ImportDeclaration {
+                    continue;
+                }
+                let specifier = statement.module_specifier();
+                if !specifier.is_nil() && specifier.kind() == SyntaxKind::StringLiteral {
+                    let pos = astnav::get_start_of_node(statement, file, false);
+                    let line = starts.partition_point(|start| *start <= pos).max(1) as u32;
+                    literals.insert((line, specifier.text().to_string()));
+                }
+            }
+            for mut import in raw.imports {
+                if import.resolved_rel_path.is_some()
+                    && literals.remove(&(import.line, import.module_specifier.clone()))
+                {
+                    import.names.clear();
+                    import.binding_targets = Some(Vec::new());
+                    extraction.imports.push(import);
+                }
+            }
             for symbol in &mut raw.symbols {
                 symbol.markers.clear();
             }

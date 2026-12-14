@@ -337,6 +337,29 @@ def run_cases(cli, sandbox, env, command, require, cases=None):
                 "workspace ambiguity fixture not detected")
         blocked_recording(root, db, "ambiguous workspace")
 
+    def recovered_import():
+        root = setup("recovered-import", {
+            "src/value.ts": value,
+            "test/invalid.test.ts": "import {value} from '../src/value';\\n"
+                                    "/** @invariant test-only: do not infer coverage */\\n"
+                                    "export function broken() { value();\\n"})
+        db = index(root, partial=True)
+        sidecar = snapshot(db)["sidecar"]
+        path = "test/invalid.test.ts"
+        require(any(e["scope"]["selectedPaths"] == [path] and e["analysisOutcome"] == "failed"
+                    for e in sidecar["discoveryLedger"]), "recovered test must remain failed")
+        for key in ("capabilityProfiles", "producerResults", "factBatches"):
+            require(all(e["scope"]["selectedPaths"] != [path] for e in sidecar[key]),
+                    "recovered source published " + key)
+        with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            links = set(conn.execute("select kind, from_id, to_id from edges"))
+            require(("imports", "test:" + path, "mod:src/value.ts") in links, "literal navigation import lost")
+            require(not any(k in ("calls", "covers", "tested_by") for k, _, _ in links)
+                    and not conn.execute("select id from nodes where id='inv:test-only'").fetchone(),
+                    "parser recovery claimed calls, coverage or an invariant")
+        require(observe(root, "verify", "diff", "--format", "json", expected=3)["verdict"] == "BLOCK",
+                "parser recovery authorized verification")
+
     def semantic_history():
         for name, file, content in (
             ("model", ".semctx/semantic/broken.sem", "goal\n  statement: Missing identifier\n"),
@@ -359,7 +382,7 @@ def run_cases(cli, sandbox, env, command, require, cases=None):
 
     for case in (history, dirty, navigation, declarations, excluded, inline_rust, cjs, node_next,
                  stale_baseline, failed_files, workspace, unsupported_rust, task_scope,
-                 divergent, javascript_config, rust_off, ambiguous_record, semantic_history):
+                 divergent, javascript_config, rust_off, ambiguous_record, semantic_history, recovered_import):
         if cases is None or case.__name__ in cases:
             case()
             print("Passed mixed regression", case.__name__, flush=True)

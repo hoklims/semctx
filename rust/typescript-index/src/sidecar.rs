@@ -441,6 +441,13 @@ pub(crate) fn build_bound_sidecar(
             });
         if recovered
             && facts.iter().any(|f| {
+                if f["kind"] == "imports" {
+                    return !(f["from"] == format!("mod:{relative}")
+                        || f["from"] == format!("test:{relative}"))
+                        || !f["to"]
+                            .as_str()
+                            .is_some_and(|id| id.starts_with("mod:") || id.starts_with("test:"));
+                }
                 !matches!(
                     f["kind"].as_str(),
                     Some(

@@ -77,9 +77,10 @@ Rust source stays in the inventory without contributing facts. Verification
 recording is unavailable on ambiguous mixed layouts. Historical metadata
 can explain an unsealed semantic state without authorizing current facts.
 
-Only navigation can display local TypeScript declaration coordinates
-recovered from malformed syntax. They have no completed producer result,
-capability profile, imports, calls, markers or test coverage. Configuration
+Only explicit navigation can display local TypeScript declaration coordinates
+and top-level literal import paths recovered from malformed syntax. These
+file links carry no binding targets. They have no completed producer result,
+capability profile, calls, markers or test coverage. Configuration
 failures remain file-only where the private mixed inspection applies.
 No internal verification operation selects preview behavior from a case
 identifier. Keep the 139 historical protocol members separate from the
