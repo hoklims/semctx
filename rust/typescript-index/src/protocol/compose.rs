@@ -53,6 +53,17 @@ fn merge_record(rows: &mut Records, id: String, mut row: Value, node: bool) -> R
     fields.remove("factType");
     fields.remove("provenance");
     row["id"] = json!(id);
+    // A contested marker cannot contribute a statement, even as the first
+    // occurrence. An empty string is not a statement sighting.
+    if node
+        && (row["metadata"]["statement"] == ""
+            || row["tags"]
+                .as_array()
+                .is_some_and(|tags| tags.iter().any(|tag| tag == "statement-divergent")))
+        && let Some(metadata) = row["metadata"].as_object_mut()
+    {
+        metadata.remove("statement");
+    }
     let Some(prior) = rows.get_mut(&id) else {
         rows.insert(id, row);
         return Ok(());
@@ -76,17 +87,31 @@ fn merge_record(rows: &mut Records, id: String, mut row: Value, node: bool) -> R
                 .cloned(),
         );
     let divergent = if node {
+        // The compiler only sees its own declarations. Compare statements
+        // across producers before the first-wins metadata merge hides one.
+        let conflict = prior["metadata"]["statement"]
+            .as_str()
+            .zip(row["metadata"]["statement"].as_str())
+            .is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && a != b);
         let tags = prior["tags"].as_array_mut().ok_or("missing node tags")?;
         for tag in row["tags"].as_array().ok_or("invalid node tags")? {
             if !tags.contains(tag) {
                 tags.push(tag.clone());
             }
         }
-        let divergent = tags.iter().any(|tag| tag == "statement-divergent");
-        if divergent {
-            tags.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+        let already_divergent = tags.iter().any(|tag| tag == "statement-divergent");
+        if conflict && !already_divergent {
+            tags.push(json!("statement-divergent"));
         }
-        divergent
+        if conflict || already_divergent {
+            tags.sort_by(|a, b| {
+                a.as_str()
+                    .unwrap_or_default()
+                    .encode_utf16()
+                    .cmp(b.as_str().unwrap_or_default().encode_utf16())
+            });
+        }
+        conflict || already_divergent
     } else {
         false
     };
@@ -234,6 +259,61 @@ pub(super) fn structural(rows: &mut Value, sidecar: &Value) -> Result<Vec<Value>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn invariant(tag: &str, statement: &str) -> Value {
+        json!({"kind":"invariant","name":"seats","tags":[tag],
+            "metadata":{"statement":statement},"evidence":[{"filePath":tag}]})
+    }
+
+    #[test]
+    fn disagreement_across_producers_is_sticky_and_order_independent() -> Result<()> {
+        let id = "inv:seats";
+        let code = invariant("from-code", "A");
+        let sql = invariant("from-migration", "B");
+        for (one, two) in [(&code, &sql), (&sql, &code)] {
+            let mut rows = Records::new();
+            for occurrence in [one, two, one] {
+                merge_record(&mut rows, id.into(), occurrence.clone(), true)?;
+            }
+            assert_eq!(
+                rows[id]["tags"],
+                json!(["from-code", "from-migration", "statement-divergent"])
+            );
+            assert!(rows[id]["metadata"].get("statement").is_none());
+            assert_eq!(rows[id]["evidence"].as_array().unwrap().len(), 3);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn agreement_preserves_the_statement_and_prior_conflicts_cannot_be_undone() -> Result<()> {
+        let id = "inv:seats";
+        let mut rows = Records::new();
+        for statement in ["", "A", "A"] {
+            merge_record(
+                &mut rows,
+                id.into(),
+                invariant("from-code", statement),
+                true,
+            )?;
+        }
+        assert_eq!(rows[id]["metadata"]["statement"], "A");
+        assert_eq!(rows[id]["tags"], json!(["from-code"]));
+        let mut mismatch = invariant("from-code", "B");
+        mismatch["kind"] = json!("capability");
+        assert!(merge_record(&mut rows, id.into(), mismatch, true).is_err());
+        let mut contested = Records::new();
+        merge_record(
+            &mut contested,
+            id.into(),
+            invariant("statement-divergent", "A"),
+            true,
+        )?;
+        assert!(contested[id]["metadata"].get("statement").is_none());
+        merge_record(&mut contested, id.into(), invariant("from-code", "A"), true)?;
+        assert!(contested[id]["metadata"].get("statement").is_none());
+        Ok(())
+    }
 
     #[test]
     fn both_colliding_rust_sources_keep_their_own_repository_edges() {

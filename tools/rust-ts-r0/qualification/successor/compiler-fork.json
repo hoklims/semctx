@@ -1,0 +1,26 @@
+{
+  "status": "PROPOSED",
+  "qualification_approved": false,
+  "upstream": {
+    "repository": "https://github.com/pingdotgg/ts-rust",
+    "rev": "780dc512d64f40afebffa6a7028207649fb7ed1c"
+  },
+  "fork": {
+    "repository": "https://github.com/hoklims/ts-rust",
+    "rev": "d1f3c0c442ab71a2fce7a01980ed892bd27b9842"
+  },
+  "relationship": "direct_child",
+  "comparison_command": "git diff --no-ext-diff --no-textconv --full-index --binary 780dc512d64f40afebffa6a7028207649fb7ed1c..d1f3c0c442ab71a2fce7a01980ed892bd27b9842",
+  "diff_sha256": "23b5f0f5196aa31946253d1fc7a83108831429a03178ed219927a4becf7c0315",
+  "files": {
+    "crates/ts_goport/src/frontend/scanner/scanner_p1.rs": {
+      "before": "5551657db44179a7d081b6e7d69619e862d32919f38f897603d33bdf7f2fab64",
+      "after": "f41bc40b48cb75c345b6e47194ae7fd264c3ba534e08fd2bedf3f52eb88e93cf"
+    },
+    "crates/ts_goport/src/frontend/scanner/t00_utf16_source_tests.rs": {
+      "before": null,
+      "after": "9cb9b8633041d3ddf6b5655f4ddf11a9d6e11905c46bb2f652512ef9797a2a22"
+    }
+  },
+  "note": "The historical SDK build uses the fork. The TS7 experiment uses upstream. Independently verify the parent, exact files, binary diff and compiler behavior before qualification. The offline generator checks declared identities only."
+}

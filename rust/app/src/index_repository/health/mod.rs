@@ -124,6 +124,37 @@ fn binding(snapshot: &IndexHealthSnapshot, plane: &Value, rows: &Value) -> Resul
     )
 }
 
+// Only semantic preflight failures that occur before seal assembly can
+// explain an absent seal here. A missing or malformed store is never one.
+#[cfg(feature = "native-analysis-preview")]
+fn semantic_preflight_failed(status: &Value) -> bool {
+    if status == &crate::index_read::stale_baseline_status() {
+        return true;
+    }
+    let Some([explanation]) = status["explanation"].as_array().map(Vec::as_slice) else {
+        return false;
+    };
+    status["canRunHighRiskControl"] == false
+        && status.get("freshnessSeal").is_some_and(Value::is_null)
+        && status["reasons"] == json!([explanation["reason"]])
+        && matches!(
+            (explanation["reason"].as_str(), explanation["code"].as_str()),
+            (
+                Some("SEMANTIC_MODEL_INVALID"),
+                Some("SEMANTIC_MODEL_INVALID")
+            ) | (
+                Some("SEMANTIC_LIFECYCLE_INVALID"),
+                Some(
+                    "SEMANTIC_LIFECYCLE_INVALID"
+                        | "ACTIVE_CHANGE_POINTER_INVALID"
+                        | "ACTIVE_CHANGE_OBSOLETE"
+                        | "ACTIVE_CHANGE_POINTER_MISMATCH"
+                        | "EVIDENCE_BASELINE_INVALID"
+                )
+            )
+        )
+}
+
 #[cfg(feature = "native-analysis-preview")]
 fn historical_binding(
     snapshot: &IndexHealthSnapshot,
@@ -138,10 +169,9 @@ fn historical_binding(
         Some("STALE") => {}
         Some("DIRTY_KNOWN") if qualified || !allow_working_tree => {}
         Some("FRESH") if qualified => {}
-        Some("UNSEALED") if status == &crate::index_read::stale_baseline_status() => {
-            // A stale verification baseline stops status before seal assembly.
-            // Check the persisted hunks, references and attestations separately.
-            // Do not recover, replace or reinterpret the baseline as current.
+        Some("UNSEALED") if semantic_preflight_failed(status) => {
+            // Recheck stored hunks, references and attestations independently.
+            // Never construct a current seal or recover a baseline from history.
             let Some(raw) = snapshot.control_index_snapshot.as_deref() else {
                 return Ok(false);
             };
@@ -151,7 +181,15 @@ fn historical_binding(
             let Some(root) = config["repositoryRoot"].as_str() else {
                 return Ok(false);
             };
-            return Ok(indexed.inputs.repository_root == root.replace('\\', "/")
+            // Match the optional commit syntax normally enforced by assemble_seal.
+            let valid_head = indexed.inputs.head_commit.as_deref().is_none_or(|head| {
+                matches!(head.len(), 40 | 64)
+                    && head
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+            });
+            return Ok(valid_head
+                && indexed.inputs.repository_root == root.replace('\\', "/")
                 && plane["repositoryGraphHash"] == indexed.inputs.repository_graph_hash
                 && snapshot
                     .schema_version

@@ -47,7 +47,7 @@ pub(super) fn publish_baseline(
                     "navigation indexes cannot record verification",
                 ));
             }
-            super::super::require_recordable_sources(&plane["sidecar"])?;
+            super::super::require_recordable_sources(&plane["sidecar"], &plane["workspace"])?;
         }
     }
     let analyzed_source_hash = fingerprint_verification_source(resolved_head, resolved_diff);

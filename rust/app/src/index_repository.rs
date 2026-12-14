@@ -326,9 +326,14 @@ fn recordable_compiler_scopes(sidecar: &Value) -> bool {
         })
 }
 
-fn require_recordable_sources(sidecar: &Value) -> Result<(), Failure> {
+fn require_recordable_sources(sidecar: &Value, _workspace: &Value) -> Result<(), Failure> {
     #[cfg(feature = "native-analysis-preview")]
-    if sidecar["ordinaryMixed"] == true && !recordable_compiler_scopes(sidecar) {
+    if sidecar["ordinaryMixed"] == true
+        && (!recordable_compiler_scopes(sidecar)
+            || _workspace["diagnostics"]
+                .as_array()
+                .is_none_or(|rows| !rows.is_empty()))
+    {
         return Err(coded(
             "INVALID_TASK_INPUT",
             "incomplete ordinary sources cannot record verification",
@@ -410,7 +415,7 @@ fn build_index(
     let analysis =
         backend::extract(&captured.request).map_err(|error| coded("INVALID_TASK_INPUT", error))?;
     if mode == IndexMode::Record {
-        require_recordable_sources(&analysis.sidecar)?;
+        require_recordable_sources(&analysis.sidecar, &analysis.workspace)?;
     }
     let captured_at = time::OffsetDateTime::now_utc().format(ISO_MILLISECONDS)?;
     let plane = prepare_plane_a_with_head(

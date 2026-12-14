@@ -311,9 +311,16 @@ fn observe_paths(
     {
         return Err("PRIVATE_RUST_SELECTION_REQUIRED".into());
     }
+    // Explicitly disabling Rust still requires an accurate discovery ledger,
+    // but does not activate the Rust reader or the larger navigation bound.
+    let rust_disabled = config.version == 2
+        && !qualified_physical
+        && retained_paths.is_none()
+        && matches!(config.languages.get("rust"), Some(Mode::Off));
+    let recognize_rust = rust != RustSelection::None || rust_disabled;
     if config.languages.keys().any(|name| {
         !(["typescript", "javascript", "python", "markdown", "sql"].contains(&name.as_str())
-            || rust != RustSelection::None && name == "rust")
+            || recognize_rust && name == "rust")
     }) {
         return Err("DISCOVERY_LANGUAGE_UNKNOWN".into());
     }
@@ -370,7 +377,7 @@ fn observe_paths(
             path.strip_prefix(&root)
                 .map_err(|_| "DISCOVERY_SOURCE_OUTSIDE_REPOSITORY")?,
         )?;
-        let lang = if rust != RustSelection::None && relative.ends_with(".rs") {
+        let lang = if recognize_rust && relative.ends_with(".rs") {
             "rust"
         } else {
             language(&relative)

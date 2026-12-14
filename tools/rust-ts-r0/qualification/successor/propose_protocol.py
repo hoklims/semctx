@@ -49,6 +49,9 @@ TS7 = "tools/rust-ts-r0-ts7-experimental/"
 QUALIFICATION = NATIVE + "qualification/"
 GENERATOR = QUALIFICATION + "successor/propose_protocol.py"
 RESEARCH = "docs/research/rust-ts-r0/"
+FORK_FILE = QUALIFICATION + "successor/compiler-fork.json"
+FORK_SHA256 = "bababad63ea6a38adcbb80aec63985f88f49e38b566c6c3d01910df5bb1d8287"
+CASE_TREE_SHA256 = "1cd73746de04d340829299048c61e556f0b7ad192afd236b54b748067fd947ad"
 PUBLIC_INPUTS = (
     RESEARCH + "contract-ts7.md", RESEARCH + "oracle-ts7.json",
     RESEARCH + "resumption/existing-semantic-reason-assertions-20261021.json",
@@ -210,16 +213,16 @@ def parents(archives):
 
 
 def check_cases(scope, prior, current):
-    # Compare object IDs without opening any case payload. The corrected
-    # parent already binds the SHA-256 values in the source map.
-    root = "docs/research/rust-ts-r0/cases/"
+    # Compare every tracked path, mode, object type and object ID. No payload reads.
+    root = RESEARCH + "cases/"
     expected = set(scope["frozen_case_files"])
-    require(all(p.startswith(root) for p in expected), "unexpected case prefix")
-    for path in expected:
-        require(path in prior and prior[path] == current.get(path), "case object changed: " + path)
-    before = {name for name in prior if name.startswith(root)}
-    after = {name for name in current if name.startswith(root)}
-    require(before == after, "case inventory changed")
+    before = {p: v for p, v in prior.items() if p.startswith(root)}
+    after = {p: v for p, v in current.items() if p.startswith(root)}
+    require(before == after, "case inventory or object changed")
+    digest = sha(encode(before))
+    require(len(before) == 1390 and digest == CASE_TREE_SHA256 and len(expected) == 1386
+            and expected.isdisjoint(PUBLIC_WINDOWS) and expected | PUBLIC_WINDOWS <= before.keys(),
+            "unexpected historical case tree")
     return {"unchanged_git_objects": len(expected), "case_payloads_opened": 0}
 
 
@@ -279,9 +282,47 @@ def supplemental(repo, prior, current, fixed):
             "No new qualification coverage or admission is implied."}
 
 
+def compiler_source(profile, declared, dependency, declaration):
+    # Only an optional terminal ".git" differs between equivalent public URLs.
+    def identity(url, revision):
+        return url.removesuffix(".git"), revision
+
+    upstream = declaration["upstream"]
+    expected = declaration["fork"] if profile == "historical_sdk" else upstream
+    original = identity(declared["repository"], declared["rev"])
+    compiler = identity(dependency["git"], dependency["rev"])
+    require(original == identity(upstream["repository"], upstream["rev"]),
+            "unexpected compiler provenance: " + profile)
+    require(compiler == identity(expected["repository"], expected["rev"]),
+            "undeclared compiler source: " + profile)
+    return {
+        "compiler_repository": dependency["git"], "compiler_revision": dependency["rev"],
+        "provenance_repository": declared["repository"], "provenance_revision": declared["rev"],
+        "same_repository": original[0] == compiler[0], "same_revision": original[1] == compiler[1],
+        "provenance_matches_compiler": original == compiler,
+        "provenance_review": "REQUIRED", "qualification_approved": False,
+    }
+
+
+def compiler_declaration(repo, current, members):
+    rust = NATIVE + "src/identity.rs"
+    python = QUALIFICATION + "native_compiler_identity.py"
+    sources = dict(blobs(repo, current, [FORK_FILE, rust, python]))
+    require(sha(sources[FORK_FILE]) == members[FORK_FILE] == FORK_SHA256, "fork declaration differs")
+    declaration = load_json(sources[FORK_FILE])
+    for key, name, revision in (("ENGINE_REVISION", "REVISION", declaration["fork"]["rev"]),
+                                ("ENGINE_UPSTREAM_REVISION", "UPSTREAM_BASE_REVISION",
+                                 declaration["upstream"]["rev"])):
+        require(f'pub const {key}: &str = "{revision}";' in sources[rust].decode().splitlines()
+                and f"{name} = '{revision}'" in sources[python].decode().splitlines(),
+                "compiler revision constants differ")
+    return declaration
+
+
 def compiler_lineage(repo, current, members):
     """Report Cargo and SDK inputs independently from any prior attribution."""
-    result = {}
+    declaration = compiler_declaration(repo, current, members)
+    result = {"fork_declaration": declaration, "fork_declaration_sha256": FORK_SHA256}
     for profile, root in (("historical_sdk", NATIVE), ("ts7_experiment", TS7)):
         sdk = root + "sdk/sdk-input.json"
         files = [root + name for name in ("Cargo.toml", "Cargo.lock", "provenance.json")]
@@ -295,8 +336,7 @@ def compiler_lineage(repo, current, members):
         require(members[sdk] == provenance["sdk"]["descriptor_sha256"], "SDK pin differs: " + root)
         result[profile] = {
             "root": root, "locked_compiler": source,
-            "provenance_revision": provenance["composition"]["rev"],
-            "provenance_matches_compiler": provenance["composition"]["rev"] == dependency["rev"],
+            **compiler_source(profile, provenance["composition"], dependency, declaration),
             "sdk_version": provenance["sdk"]["version"], "inputs": {f: members[f] for f in files + [sdk]},
         }
     require(result["historical_sdk"]["sdk_version"] == "5.9.3" and
@@ -343,6 +383,45 @@ def transport_sources(members):
             or "windows" in path.lower()}
 
 
+def review_delta(prior, current, members):
+    # Review the whole declared public scope, including removals and mode changes.
+    paths = {p for p in prior.keys() | current.keys()
+             if "/" not in p or p.startswith(TREES) or p in PUBLIC_INPUTS}
+    require(paths & current.keys() == members.keys(), "review scope differs")
+    transport = transport_sources(members)
+    result = {}
+    for path in sorted(paths):
+        before, after = prior.get(path), current.get(path)
+        if before == after:
+            continue
+        result[path] = {
+            "before_git": before, "after_git": after,
+            "change": "added" if before is None else "removed" if after is None else "modified",
+            "proposed_sha256": members.get(path), "transport": path in transport,
+        }
+    return result
+
+
+def check_review_delta(required, rows, extra):
+    historical = {name for name, pair in rows.items() if pair["before"] != pair["after"]}
+    additional = {name for name, pair in extra.items() if pair["change"] != "unchanged"}
+    require(required.keys() == historical | additional, "incomplete review delta")
+    for path, entry in required.items():
+        if path in historical:
+            require(entry["change"] == "modified", "historical review status differs")
+            for side in ("before", "after"):
+                pin = rows[path][side]
+                require(entry[side + "_git"] == {"kind": "blob", "mode": pin["mode"],
+                                                "oid": pin["git_blob_id"]}, "historical review entry differs")
+            digest = rows[path]["after"]["sha256"]
+        else:
+            row = extra[path]
+            require(entry["change"] == row["change"] and entry["before_git"] == row["before_git"]
+                    and entry["after_git"] == row["after_git"], "review entry differs")
+            digest = row["candidate_source"]["sha256"] if row["after_git"] else None
+        require(entry["proposed_sha256"] == digest, "review digest differs")
+
+
 def windows_dependency(repo, current, protocol, subject, native_ref, closure):
     bindings = {"runner": protocol["windows_runner_source_binding"]}
     for key, binding in protocol["additional_public_witness"].items():
@@ -373,6 +452,7 @@ def windows_dependency(repo, current, protocol, subject, native_ref, closure):
     sources = transport_sources(closure["members"])
     return {"native_proposal": native_ref, "proposed_source": subject,
             "review_sources_sha256": closure["members_sha256"],
+            "review_required_for_sha256": closure["review_required_for_sha256"],
             "transport_sources": sources, "transport_sources_sha256": sha(encode(sources)),
             "parent_transport_sha256": TRANSPORT, "parent_scope_sha256": SCOPE,
             "parent_transport_files": protocol["package_files"],
@@ -408,6 +488,9 @@ def documents(repo, head):
     additional = supplemental(repo, prior, current, fixed)
     docs["additional.proposed.json"] = envelope("PROPOSED_ADDITIONAL_INVENTORY", additional)
     closure = review_closure(repo, current, after, additional)
+    required = review_delta(prior, current, closure["members"])
+    check_review_delta(required, rows, additional["members"])
+    closure["review_required_for_sha256"] = sha(encode(required))
     docs["native.proposed.json"] = envelope("PROPOSED_NATIVE_SOURCE_MAP", {
         "parent_scope_sha256": SCOPE, "candidate_map": candidate,
         "review_closure": closure, "additional_inventory": pin(docs["additional.proposed.json"]),
@@ -419,14 +502,19 @@ def documents(repo, head):
     docs["sources.proposed.json"] = envelope("PROPOSED_SOURCE_DELTA", {
         "inventory": rows, "changed": changes, "count": len(rows),
         "changed_count": len(changes), "unchanged_count": len(rows)-len(changes),
-        "review_required_for": changes})
+        "historical_review_required_for": changes,
+        "review_required_for": required, "review_required_count": len(required),
+        "review_required_for_sha256": closure["review_required_for_sha256"]})
     docs["receipt.proposed.json"] = envelope("PROPOSED_RECEIPT", {
         "parent": parent, "generator": generator,
         "generator_git_blob_id": current[GENERATOR]["oid"],
         "review_sources_sha256": closure["members_sha256"], "review_source_count": closure["count"],
         "files": {name: pin(data) for name, data in docs.items()},
         "source_count": len(rows), "changed_count": len(changes),
-        "case_inventory": cases,
+        "review_required_for_sha256": closure["review_required_for_sha256"],
+        "review_required_count": len(required), "case_inventory": cases,
+        "case_tree": {"unchanged_git_objects": 1390, "inventory_sha256": CASE_TREE_SHA256,
+                      "historical": 1386, "public_windows": 2, "other": 2},
         "scope_invariants": {"rows": 446, "properties": 395, "supports": 51,
                              "checks": 590, "parent_frozen_case_pins": 1386},
         "note": "For review only. Frozen cases are compared by Git object identity. "

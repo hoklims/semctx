@@ -265,8 +265,101 @@ def run_cases(cli, sandbox, env, command, require, cases=None):
 
 
 
+    def divergent():
+        root = setup("divergent", {
+            "src/value.ts": "/** @invariant paid-once: never repeat a charge */\n" + value,
+            "src/tool.py": mixed["src/tool.py"],
+            "migrations/initial.sql": "-- @constraint paid-once: require an approval\nCREATE TABLE slots (id TEXT);\n"})
+        cfg = root / ".semctx/config.json"
+        doc = json.loads(cfg.read_bytes())
+        doc["include"].append("**/*.sql")
+        doc["languages"]["sql"] = "on"
+        write(cfg, doc)
+        db = index(root)
+        with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            row = conn.execute("select tags,metadata,evidence from nodes where id='inv:paid-once'").fetchone()
+        require(row and len(json.loads(row[2])) == 2, "both invariant observations required")
+        require(json.loads(row[0]).count("statement-divergent") == 1 and "statement" not in json.loads(row[1]),
+                "conflicting statements kept one assertion")
+
+    def javascript_config():
+        files = {**mixed, "bad/tsconfig.json": {"extends": "./absent.json"},
+                 "lib/ok.mjs": "export const valid = 1;\n"}
+        failed = {f"bad/invalid.{ext}" for ext in ("js", "mjs", "cjs", "jsx", "ts")}
+        files.update({p: "export function hidden() { return 2; }\n" for p in failed})
+        for partial in (False, True):
+            root = setup("js-config-" + str(partial), files)
+            cfg = root / ".semctx/config.json"
+            doc = json.loads(cfg.read_bytes())
+            doc["include"].append("**/*.{mjs,cjs,jsx}")
+            write(cfg, doc)
+            db = index(root, partial)
+            helper = snapshot(db)["sidecar"]
+            observed = {e["scope"]["selectedPaths"][0] for e in helper["discoveryLedger"]
+                        if e["analysisOutcome"] == "failed"
+                        and any(r.startswith("SOURCE_CONFIGURATION_") for r in e["analysisReasons"])}
+            require(observed == failed, f"invalid JS or TS configuration failures {sorted(observed)}")
+            for key in ("capabilityProfiles", "producerResults", "factBatches"):
+                require(not any(e["scope"]["selectedPaths"] == [p] for e in helper[key] for p in failed),
+                        "invalid configuration published " + key)
+            with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+                symbols = {row[0] for row in conn.execute("select id from nodes where kind='function'")}
+            require("sym:function:src/value.ts:value" in symbols and not any("bad/invalid" in v for v in symbols),
+                    "failed file provided symbols or a valid file disappeared")
+
+    def rust_off():
+        root = setup("rust-off", {"src/value.ts": value, "src/hidden.rs": "pub fn hidden() {}\n"})
+        cfg = root / ".semctx/config.json"
+        doc = json.loads(cfg.read_bytes())
+        doc["languages"] = {"typescript": "on", "rust": "off"}
+        doc["include"] = ["**/*.ts"]
+        write(cfg, doc)
+        db = index(root)
+        require(not any(e["selectionDecision"] == "selected" and e["scope"]["language"] == "rust"
+                        for e in snapshot(db)["sidecar"]["discoveryLedger"]), "disabled excluded Rust became selected")
+        doc["include"].append("**/*.rs")
+        write(cfg, doc)
+        db = index(root)
+        rows = snapshot(db)["sidecar"]["discoveryLedger"]
+        require(any(e["candidateIdentity"] == "rust:src/hidden.rs" and e["selectionDecision"] == "selected"
+                    and e["analysisOutcome"] == "disabled" for e in rows), "missing disabled Rust outcome")
+        with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            require(not conn.execute("select 1 from nodes where file_path='src/hidden.rs'").fetchone(),
+                    "disabled Rust source contributed facts")
+        blocked_recording(root, db, "disabled Rust")
+
+    def ambiguous_record():
+        root = setup("ambiguous-record", {**mixed, "src/package.json": {"name": "same"},
+                                         "lib/package.json": {"name": "same"}, "lib/other.ts": value})
+        db = index(root)
+        health = observe(root, "index-health", "--json", expected=3)
+        require(health["coverage"]["analyzed"] == 3 and "AMBIGUOUS_LAYOUT" in health["reasonSummary"],
+                "workspace ambiguity fixture not detected")
+        blocked_recording(root, db, "ambiguous workspace")
+
+    def semantic_history():
+        for name, file, content in (
+            ("model", ".semctx/semantic/broken.sem", "goal\n  statement: Missing identifier\n"),
+            ("baseline", ".semctx/verification-state.json", "{}\n"),
+        ):
+            root = setup("semantic-" + name, mixed)
+            db = index(root)
+            before = observe(root, "index-health", "--json", expected=2)
+            saved = digest(db)
+            write(root / file, content)
+            now = observe(root, "index-health", "--json", expected=3)
+            require(now["freshness"]["verdict"] == "UNSEALED" and now["freshness"]["canRunHighRiskControl"] is False,
+                    "invalid semantic state authorized control")
+            require(before["binding"] == now["binding"] and now["coverage"]["analyzed"] == 2
+                    and now["coverage"]["status"] == "insufficient" and "BINDING_INVALID" not in now["reasonSummary"]
+                    and "CURRENT_STATE_UNSEALED" in now["reasonSummary"], "semantic error erased historical binding")
+            check = command(cli, root, env, "verify", "diff", "--format", "json")
+            require(check.returncode != 0 and digest(db) == saved, "semantic error granted verification")
+
+
     for case in (history, dirty, navigation, declarations, excluded, inline_rust, cjs, node_next,
-                 stale_baseline, failed_files, workspace, unsupported_rust, task_scope):
+                 stale_baseline, failed_files, workspace, unsupported_rust, task_scope,
+                 divergent, javascript_config, rust_off, ambiguous_record, semantic_history):
         if cases is None or case.__name__ in cases:
             case()
             print("Passed mixed regression", case.__name__, flush=True)

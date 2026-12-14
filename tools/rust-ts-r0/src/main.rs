@@ -1384,7 +1384,7 @@ fn analyze_internal(
     declaration_roots: bool,
     source_components: bool,
 ) -> Result<serde_json::Value, String> {
-    analyze_for_output(request, sdk, declaration_roots, source_components, false)
+    analyze_for_output(request, sdk, declaration_roots, source_components, None)
 }
 
 #[expect(
@@ -1396,7 +1396,7 @@ fn analyze_for_output(
     sdk: Sdk,
     declaration_roots: bool,
     source_components: bool,
-    batch_output: bool,
+    output_mode: Option<batch::Mode>,
 ) -> Result<serde_json::Value, String> {
     if declaration_roots {
         validate_declaration_roots(&request)?;
@@ -1434,9 +1434,11 @@ fn analyze_for_output(
     let roots = request.roots.clone();
     let retained = request.retained;
     let qualified = request.qualified;
-    let mixed = batch_output && retained && !qualified && request.id == "native-mixed-preview";
-    let inventory =
-        mixed || batch_output && retained && !qualified && request.id == "native-partial-preview";
+    let batch_output = output_mode.is_some();
+    let mode = output_mode.unwrap_or(batch::Mode::Strict);
+    mode.validate(&request)?;
+    let mixed = mode == batch::Mode::Mixed;
+    let inventory = mode != batch::Mode::Strict;
     let mut configuration_limits = BTreeMap::new();
     let mut js_limits = BTreeMap::new();
     let mut roles = BTreeMap::new();
@@ -1731,14 +1733,15 @@ fn analyze_for_output(
         if file.is_nil() {
             return Err(format!("source not loaded: {path}"));
         }
+        let mut recover_declarations = false;
         if inventory {
             let mut subject = partial_subject(file, &relative, &roles[&relative], &frontend);
-            // Resolution is directory-specific. Mixed indexing binds invalid
-            // configurations for diagnostics without extracting their symbols.
-            if (javascript_enabled || mixed)
-                && subject["outcome"] == "analyzed"
-                && !ast::is_in_js_file(file)
-            {
+            // Only explicit navigation may retain local TypeScript declarations
+            // from parser recovery. Configuration failures are never recovered.
+            recover_declarations =
+                !mixed && subject["outcome"] == "failed" && !ast::is_in_js_file(file);
+            // A nearest tsconfig applies to JavaScript and TypeScript alike.
+            if (javascript_enabled || mixed) && subject["outcome"] == "analyzed" {
                 let directory = ts_goport::frontend::tspath::get_directory_path(path);
                 if !partial_configs.contains_key(&directory) {
                     let config = configuration::inspect(fs.clone(), path, &repository_root)?;
@@ -1772,6 +1775,13 @@ fn analyze_for_output(
                 } else if !issues.is_empty() {
                     subject["outcome"] = serde_json::json!("failed");
                     subject["reasons"] = serde_json::json!(issues);
+                }
+            }
+            if subject["outcome"] == "failed" {
+                isolated_modules.insert(relative.clone());
+                if !recover_declarations {
+                    partial_subjects.push(subject);
+                    continue;
                 }
             }
             if mixed && subject["outcome"] == "analyzed" && ast::is_in_js_file(file) {
@@ -1840,6 +1850,15 @@ fn analyze_for_output(
                 None => ordinary::extract(file, checker, &relative, &context),
             }
         })?;
+        if recover_declarations {
+            // Keep historical navigation coordinates, without authored claims,
+            // inferred relationships or coverage from malformed syntax.
+            for symbol in &mut raw.symbols {
+                symbol.markers.clear();
+            }
+            extraction.symbols.append(&mut raw.symbols);
+            continue;
+        }
         extraction.modules.append(&mut raw.modules);
         extraction.symbols.append(&mut raw.symbols);
         extraction.imports.append(&mut raw.imports);
@@ -1912,11 +1931,21 @@ fn analyze_for_output(
     result.sort();
 
     if !isolated_modules.is_empty() {
-        // A test importing a failed barrel must not gain coverage through
-        // that barrel. Assembly still emits each file node and belongs_to.
+        // Do not link isolated files, including via re-exports and test bindings.
+        // Assembly still emits each file node and its belongs_to edge.
         extraction.imports.retain(|import| {
             import
                 .resolved_rel_path
+                .as_ref()
+                .is_none_or(|target| !isolated_modules.contains(target))
+        });
+        for import in &mut extraction.imports {
+            if let Some(targets) = &mut import.binding_targets {
+                targets.retain(|target| !isolated_modules.contains(&target.rel_path));
+            }
+        }
+        extraction.calls.retain(|call| {
+            call.callee_rel_path
                 .as_ref()
                 .is_none_or(|target| !isolated_modules.contains(target))
         });
@@ -2372,8 +2401,15 @@ fn main() {
         {
             return Err("ordinary index requires a retained preview request".into());
         }
+        let mode = if mixed_mode {
+            batch::Mode::Mixed
+        } else if partial_mode {
+            batch::Mode::Navigation
+        } else {
+            batch::Mode::Strict
+        };
         let observed = if batch_mode {
-            analyze_for_output(request.clone(), sdk.clone(), false, false, true)?
+            analyze_for_output(request.clone(), sdk.clone(), false, false, Some(mode))?
         } else if source_components {
             analyze_internal(request.clone(), sdk.clone(), false, true)?
         } else if declaration_roots {
@@ -2382,8 +2418,9 @@ fn main() {
             analyze(request.clone(), sdk.clone())?
         };
         if batch_mode {
-            let mut batch = serde_json::to_value(batch::build(&request, &sdk, &observed)?)
-                .map_err(|error| error.to_string())?;
+            let mut batch =
+                serde_json::to_value(batch::build_for_mode(&request, &sdk, &observed, mode)?)
+                    .map_err(|error| error.to_string())?;
             if index_mode && (partial_mode || batch["terminal"] == "complete") {
                 batch["index_markers"] = assembly::index_markers(&observed["assembly"])?;
             }

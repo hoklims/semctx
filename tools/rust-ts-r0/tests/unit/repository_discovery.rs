@@ -144,3 +144,56 @@ fn explicit_exclusions_reach_relative_package_resolution_before_reads() {
     assert!(!reads_manifest(&excluded_dir));
     assert!(!reads_manifest(&excluded_file));
 }
+
+#[test]
+fn explicit_rust_off_is_observed_only_in_ordinary_v2_without_reading_sources() {
+    let root = std::env::temp_dir().join(format!(
+        "semctx-discovery-disabled-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("a.rs"), "pub fn broken( {").unwrap();
+    fs::write(root.join("b.rs"), "pub fn ignored() {}").unwrap();
+    fs::write(root.join("main.ts"), "export const x = 1;").unwrap();
+    let mut request = serde_json::json!({"repositoryRoot":root,"config":{
+        "version":2,"include":["**/*.{ts,rs}"],"exclude":["b.rs"],
+        "languages":{"typescript":"on","rust":"off"},"migrationsDirs":[]
+    }});
+    let observed = run(request.clone());
+    let qualified = qualified_physical(request.clone());
+    let mismatched = ordinary_rust(request.clone());
+    request["config"]["version"] = serde_json::json!(1);
+    let legacy = run(request.clone());
+    request["config"]["version"] = serde_json::json!(2);
+    request["config"]["languages"]
+        .as_object_mut()
+        .unwrap()
+        .remove("rust");
+    let omitted = run(request);
+    for file in ["main.ts", "a.rs", "b.rs"] {
+        fs::remove_file(root.join(file)).unwrap();
+    }
+    fs::remove_dir(root).unwrap();
+    assert_eq!(observed["executed"], true);
+    assert_eq!(
+        observed["candidates"][0],
+        serde_json::json!({"relPath":"a.rs","language":"rust",
+        "selectionDecision":"selected","analysisOutcome":"disabled","reason":"LANGUAGE_DISABLED"})
+    );
+    assert_eq!(observed["candidates"][1]["selectionDecision"], "excluded");
+    assert_eq!(observed["candidates"][1]["reason"], "EXCLUDE_MATCH");
+    assert_eq!(observed["files"].as_array().unwrap().len(), 1);
+    assert_eq!(observed["files"][0]["relPath"], "main.ts");
+    assert_eq!(observed["reads"].as_array().unwrap().len(), 1);
+    assert_eq!(qualified["unsupported"][0], "DISCOVERY_LANGUAGE_UNKNOWN");
+    assert_eq!(legacy["unsupported"][0], "DISCOVERY_LANGUAGE_UNKNOWN");
+    assert_eq!(
+        mismatched["unsupported"][0],
+        "PRIVATE_RUST_SELECTION_REQUIRED"
+    );
+    assert_eq!(omitted["candidates"][0]["analysisOutcome"], "unsupported");
+}

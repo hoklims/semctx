@@ -277,6 +277,12 @@ fn declaration_is_bound(outline: &Value, digest: &str, coverage: &[Value]) -> bo
         && coverage[0]["negative_evidence_eligible"] == false
 }
 
+fn configuration_subject(path: &str) -> bool {
+    [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]
+        .iter()
+        .any(|suffix| path.ends_with(suffix))
+}
+
 fn configuration_limit_is_bound(limit: &Value, digest: &str, coverage: &[Value]) -> bool {
     let Some(reasons) = limit["reasons"].as_array() else {
         return false;
@@ -338,11 +344,7 @@ pub(super) fn validate(
             let id = text(issue, "subject_id")?;
             let outcome = match text(issue, "code")? {
                 code if code.starts_with("SOURCE_PARSE_ERROR:") => "failed",
-                code if code.starts_with("SOURCE_CONFIGURATION_")
-                    && [".ts", ".tsx", ".cts", ".mts"]
-                        .iter()
-                        .any(|suffix| id.ends_with(suffix)) =>
-                {
+                code if code.starts_with("SOURCE_CONFIGURATION_") && configuration_subject(id) => {
                     "failed"
                 }
                 _ => return Err("unsupported partial compiler diagnosis".into()),
@@ -406,11 +408,18 @@ pub(super) fn validate(
                 bytes_id(capture.files.get(path).ok_or("missing declaration file")?),
             );
         } else if limits.is_some_and(|items| items.contains_key(&name)) {
-            if ![".ts", ".tsx", ".mts", ".cts"]
-                .iter()
-                .any(|suffix| name.ends_with(suffix))
-            {
+            if !configuration_subject(&name) {
                 return Err("unsupported limited source".into());
+            }
+            if batch["configurationLimits"][&name]["reasons"]
+                .as_array()
+                .is_some_and(|reasons| {
+                    reasons
+                        .iter()
+                        .any(|r| r == "SOURCE_CONFIGURATION_OUTSIDE_REPOSITORY")
+                })
+            {
+                return Err(format!("SOURCE_CONFIGURATION_OUTSIDE_REPOSITORY: {name}"));
             }
             limited_inputs.insert(
                 name.clone(),

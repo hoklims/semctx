@@ -116,6 +116,87 @@ class ProposalTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "case"):
                 p.check_cases(self.scope, self.tree, bad)
 
+    def test_all_case_objects_and_modes_survive_including_unlisted_paths(self):
+        names = {path for path in self.tree if path.startswith(p.RESEARCH + "cases/")}
+        unlisted = names - set(self.scope["frozen_case_files"]) - p.PUBLIC_WINDOWS
+        self.assertEqual(len(names), 1390)
+        self.assertEqual(len(unlisted), 2)
+        receipt = p.load_json(self.docs["receipt.proposed.json"])["proposal"]
+        self.assertEqual(receipt["case_inventory"], {"unchanged_git_objects": 1386, "case_payloads_opened": 0})
+        self.assertEqual(receipt["case_tree"]["inventory_sha256"],
+                         p.sha(p.encode({path: self.tree[path] for path in names})))
+        for path in unlisted | p.PUBLIC_WINDOWS:
+            for field, value in (("oid", "0"*40), ("mode", "100755"), ("kind", "tree")):
+                altered = {**self.tree, path: {**self.tree[path], field: value}}
+                with self.subTest(path=path, field=field), self.assertRaisesRegex(ValueError, "case"):
+                    p.check_cases(self.scope, self.tree, altered)
+            with self.assertRaisesRegex(ValueError, "case"):
+                p.check_cases(self.scope, self.tree, {k: v for k, v in self.tree.items() if k != path})
+
+    def test_required_delta_includes_every_public_change_and_retains_historical_checks(self):
+        source = p.load_json(self.docs["sources.proposed.json"])["proposal"]
+        native = p.load_json(self.docs["native.proposed.json"])["proposal"]
+        win = p.load_json(self.docs["windows.proposed.json"])["proposal"]
+        receipt = p.load_json(self.docs["receipt.proposed.json"])["proposal"]
+        additional = p.load_json(self.docs["additional.proposed.json"])["proposal"]["members"]
+        required = source["review_required_for"]
+        historical = {name for name, row in self.rows.items() if row["before"] != row["after"]}
+        self.assertEqual(source["historical_review_required_for"], sorted(historical))
+        self.assertEqual(source["changed"], sorted(historical))
+        self.assertEqual(set(self.rows), set(self.scope["verifier_git_sources"]))
+        self.assertEqual(required.keys() & self.rows.keys(), historical)
+        for doc in (source, native["review_closure"], win, receipt):
+            self.assertEqual(doc["review_required_for_sha256"], p.sha(p.encode(required)))
+        self.assertEqual(len(required), receipt["review_required_count"])
+        self.assertEqual(len(required), source["review_required_count"])
+        _, prior = p.inventory(self.repo, p.PARENT)
+        scope = prior.keys() | self.tree.keys()
+        changed = {path for path in scope if prior.get(path) != self.tree.get(path)
+                   and ("/" not in path or path.startswith(p.TREES) or path in p.PUBLIC_INPUTS)}
+        self.assertEqual(set(required), changed)
+        for path, entry in required.items():
+            self.assertEqual(entry["before_git"], prior.get(path))
+            self.assertEqual(entry["after_git"], self.tree.get(path))
+            self.assertEqual(entry["proposed_sha256"], native["review_closure"]["members"].get(path))
+            self.assertEqual(entry["transport"], path in win["transport_sources"])
+        for path in (p.QUALIFICATION + "suite_replay.rs", p.NATIVE + "tests/unit/received_ownership.rs",
+                     p.QUALIFICATION + "supplement/lifecycle_adapter_29_strict.py",
+                     p.QUALIFICATION + "supplement/runtime-manifest.json",
+                     p.QUALIFICATION + "windows-lifecycle/collect_windows.py", next(iter(historical))):
+            wrong = dict(required)
+            del wrong[path]
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "incomplete review delta"):
+                p.check_review_delta(wrong, self.rows, additional)
+        for path in (p.QUALIFICATION + "suite_replay.rs", next(iter(historical))):
+            wrong = {**required, path: {**required[path], "proposed_sha256": "0"*64}}
+            with self.assertRaisesRegex(ValueError, "review digest"):
+                p.check_review_delta(wrong, self.rows, additional)
+
+    def test_compiler_identity_rejects_substituted_url_or_revision(self):
+        closure = p.load_json(self.docs["native.proposed.json"])["proposal"]["review_closure"]
+        lineage = closure["lineage"]
+        declaration = lineage["fork_declaration"]
+        self.assertEqual(lineage["fork_declaration_sha256"], closure["members"][p.FORK_FILE])
+        self.assertFalse(declaration["qualification_approved"])
+        self.assertEqual(declaration["relationship"], "direct_child")
+        for profile in ("historical_sdk", "ts7_experiment"):
+            item = lineage[profile]
+            self.assertEqual(item["provenance_matches_compiler"], profile == "ts7_experiment")
+            self.assertEqual(item["same_repository"], profile == "ts7_experiment")
+            self.assertEqual(item["same_revision"], profile == "ts7_experiment")
+            self.assertFalse(item["qualification_approved"])
+            dependency = {"git": item["compiler_repository"], "rev": item["compiler_revision"]}
+            original = declaration["upstream"]
+            for field, value in (("git", "https://example.invalid/ts-rust.git"), ("rev", "0"*40)):
+                with self.subTest(profile=profile, field=field), self.assertRaisesRegex(ValueError, "compiler source"):
+                    p.compiler_source(profile, original, {**dependency, field: value}, declaration)
+            with self.assertRaisesRegex(ValueError, "compiler provenance"):
+                p.compiler_source(profile, {**original, "repository": "https://example.invalid/ts-rust"},
+                                  dependency, declaration)
+        altered = {**closure["members"], p.FORK_FILE: "0"*64}
+        with self.assertRaisesRegex(ValueError, "fork declaration"):
+            p.compiler_declaration(self.repo, self.tree, altered)
+
     def test_native_semantics_and_types_immutable(self):
         candidate = p.revised_map(self.scope, self.rows)
         for field in ("counts", "scope_rows", "baseline_rows", "authority",
@@ -253,6 +334,13 @@ class ProposalTests(unittest.TestCase):
         self.assertEqual(inputs - members.keys(),
                          {p.RESEARCH + "cases/sources/development-cases.json"})
         self.assertTrue(inputs <= members.keys() | self.scope["frozen_case_files"].keys())
+        suffix = p.QUALIFICATION + "supplement/"
+        path = suffix + "runtime-manifest.json"
+        runtime = p.load_json(dict(p.blobs(self.repo, self.tree, [path]))[path])
+        referenced = inputs | {path} | {suffix + row["path"] for row in runtime["files"]}
+        _, prior = p.inventory(self.repo, p.PARENT)
+        required = p.load_json(self.docs["sources.proposed.json"])["proposal"]["review_required_for"]
+        self.assertTrue({name for name in referenced if self.tree[name] != prior.get(name)} <= required.keys())
 
     def test_omissions_drift_and_missing_runtime_dependencies_are_refused(self):
         additional = p.load_json(self.docs["additional.proposed.json"])["proposal"]

@@ -431,7 +431,35 @@ pub(crate) fn build_bound_sidecar(
             reasons.extend(array(limits, "reasons")?.iter().cloned());
         }
         let failed = !node_next && !reasons.is_empty();
-        if (declaration || capture.mixed() && failed)
+        let recovered = capture.partial()
+            && failed
+            && language == "typescript"
+            && !declaration
+            && reasons.iter().skip(1).all(|r| {
+                r.as_str()
+                    .is_some_and(|code| code.starts_with("SOURCE_PARSE_ERROR:"))
+            });
+        if recovered
+            && facts.iter().any(|f| {
+                !matches!(
+                    f["kind"].as_str(),
+                    Some(
+                        "module"
+                            | "test"
+                            | "belongs_to"
+                            | "declares"
+                            | "function"
+                            | "class"
+                            | "interface"
+                            | "type"
+                            | "enum"
+                    )
+                )
+            })
+        {
+            return Err("unexpected relationship in recovered navigation source".into());
+        }
+        if (declaration || failed && !recovered)
             && (facts.len() != 2
                 || !facts
                     .iter()
@@ -583,6 +611,35 @@ pub(crate) fn build_bound_sidecar(
         "analysis-input-manifest",
         &canonical_json(&json!({"config": capture.config, "files": manifest_files}))?,
     );
+    // A selected but disabled source contributes its path and the exact
+    // discovery outcome, never source text, a producer, or a fact batch.
+    if capture.multi_language()
+        && capture.config["languages"]["rust"] == "off"
+        && let Some(discovery) = discovered
+    {
+        for candidate in array(discovery, "candidates")?
+            .iter()
+            .filter(|row| row["analysisOutcome"] == "disabled")
+        {
+            let path = text(candidate, "relPath")?;
+            if !path.ends_with(".rs")
+                || candidate["language"] != "rust"
+                || candidate["selectionDecision"] != "selected"
+                || candidate["reason"] != "LANGUAGE_DISABLED"
+                || input.contains_key(path)
+            {
+                return Err("invalid disabled Rust candidate".into());
+            }
+            paths.push(path);
+            let disabled_scope = scope(&repository, &[path], candidate, "rust", None)?;
+            parts.ledger.push(
+                json!({"candidateIdentity":format!("rust:{path}"),"scope":disabled_scope,
+                "selectionDecision":"selected","analysisOutcome":"disabled",
+                "selectionReasons":["LANGUAGE_DISABLED"],"analysisReasons":["LANGUAGE_DISABLED"]}),
+            );
+        }
+        utf16_sort(&mut paths, |path| path);
+    }
     let repository_scope = scope(&repository, &paths, &files, "repository", None)?;
     utf16_sort(&mut parts.profiles, |row| {
         row["profileId"].as_str().unwrap_or_default()

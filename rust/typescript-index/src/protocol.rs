@@ -27,11 +27,19 @@ fn bytes_id(text: &str) -> String {
     format!("sha256:{:x}", Sha256::digest(text.as_bytes()))
 }
 
-fn has_mixed_sources(files: &Value) -> bool {
-    files.as_array().is_some_and(|files| {
+fn has_mixed_sources(discovery: &Value) -> bool {
+    discovery["files"].as_array().is_some_and(|files| {
         files
             .iter()
             .any(|file| matches!(file["language"].as_str(), Some("python" | "rust")))
+    }) || discovery["candidates"].as_array().is_some_and(|rows| {
+        // Disabled sources have no content in files. Bind their selection
+        // in the mixed inventory as well, including for verification replay.
+        rows.iter().any(|row| {
+            row["language"] == "rust"
+                && row["selectionDecision"] == "selected"
+                && row["analysisOutcome"] == "disabled"
+        })
     })
 }
 
@@ -148,7 +156,7 @@ fn discover(
             candidate["language"] = json!("rust");
         }
     }
-    let mixed = mixed && has_mixed_sources(&discovery["files"]);
+    let mixed = mixed && has_mixed_sources(&discovery);
     let mut dependencies = BTreeSet::new();
     let candidates = discovery["candidates"].clone();
     for probe in discovery["resolution_probes"]
@@ -207,12 +215,13 @@ fn capture(
         && !partial
         && config["version"] == 2
         && config["selectionMode"] == "globs-v1"
-        && (config["languages"]["python"] == "on" || config["languages"]["rust"] == "on");
+        && (config["languages"]["python"] == "on"
+            || matches!(config["languages"]["rust"].as_str(), Some("on" | "off")));
     let discovery = match previous {
         Some(discovery) => discovery.clone(),
         None => discover(&root, config, compiler, artifact, partial, mixed)?,
     };
-    let mixed = mixed && has_mixed_sources(&discovery["files"]);
+    let mixed = mixed && has_mixed_sources(&discovery);
     if mixed && config.get("rust").is_some() {
         return Err("ordinary structural capture cannot supply configured Rust navigation".into());
     }

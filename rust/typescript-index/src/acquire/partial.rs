@@ -33,8 +33,20 @@ pub(crate) fn retain_mixed(
         let path = crate::text(row, "relPath")?;
         retained::check_relative(path)?;
         let excluded = row["reason"] == "EXCLUDE_MATCH";
-        if known.insert(path, excluded).is_some() {
+        let disabled = config["languages"]["rust"] == "off" && path.ends_with(".rs");
+        if known.insert(path, excluded || disabled).is_some() {
             return Err("duplicate native candidate".into());
+        }
+        if disabled && row["selectionDecision"] == "selected" {
+            if row["language"] != "rust"
+                || row["analysisOutcome"] != "disabled"
+                || row["reason"] != "LANGUAGE_DISABLED"
+            {
+                return Err(format!("invalid disabled Rust selection: {path}"));
+            }
+            // Keep the candidate in discovery, without ever capturing its
+            // bytes as an analyzed source or a resolution dependency.
+            continue;
         }
         let name = path.rsplit('/').next().unwrap_or(path);
         let configuration = compiler_configuration(name) && name != "node_modules"
@@ -72,7 +84,7 @@ pub(crate) fn retain_mixed(
                 inputs.insert(path);
             }
             Some(true) if partial => continue,
-            Some(true) => return Err(format!("explicitly excluded dependency: {path}")),
+            Some(true) => return Err(format!("excluded or disabled dependency: {path}")),
             None => return Err(format!("dependency outside captured inventory: {path}")),
         }
     }
@@ -155,6 +167,39 @@ pub(crate) fn retain_mixed(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn disabled_rust_needs_an_active_source_and_cannot_supply_compiler_inputs() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = normal_root(temp.path().canonicalize().unwrap()).unwrap();
+        let config = json!({"repositoryRoot":root,"version":2,"selectionMode":"globs-v1",
+            "languages":{"typescript":"on","rust":"off"}});
+        fs::write(root.join("old.rs"), [0xff]).unwrap();
+        fs::write(root.join("main.ts"), "export const x = 1;").unwrap();
+        let mut discovery = json!({"candidates":[
+            {"relPath":"old.rs","language":"rust","selectionDecision":"selected","reason":"LANGUAGE_DISABLED","analysisOutcome":"disabled"},
+            {"relPath":"main.ts","language":"typescript","selectionDecision":"selected","reason":"SELECTED"}],
+            "files":[{"relPath":"main.ts","language":"typescript","role":"source","content":"export const x = 1;"}],
+            "dependencies":[]});
+        for partial in [true, false] {
+            let capture = retain_mixed(&root, &config, &discovery, true, partial).unwrap();
+            assert_eq!(capture.files.len(), 1);
+            assert!(capture.roots[0].ends_with("/main.ts"));
+        }
+        discovery["dependencies"] = json!(["old.rs"]);
+        assert!(retain_mixed(&root, &config, &discovery, true, false).is_err());
+        discovery["dependencies"] = json!([]);
+        discovery["candidates"][0]["reason"] = json!("SELECTED");
+        assert!(retain_mixed(&root, &config, &discovery, true, false).is_err());
+        discovery["candidates"][0]["reason"] = json!("LANGUAGE_DISABLED");
+        discovery["candidates"].as_array_mut().unwrap().pop();
+        discovery["files"] = json!([]);
+        fs::remove_file(root.join("main.ts")).unwrap();
+        assert!(
+            retain_mixed(&root, &config, &discovery, true, false)
+                .is_err_and(|e| e == "empty mixed discovery")
+        );
+    }
 
     #[test]
     fn excluded_inputs_stay_unread_even_when_probed_as_dependencies() {

@@ -42,15 +42,42 @@ pub fn capture_manifest(request: &Request) -> Result<Value, String> {
     input_identity::capture(request)
 }
 
+// Preview behavior is selected by a dedicated CLI operation only. Raw
+// observations, scope verification and qualification use the strict default,
+// even when the caller's case identifier happens to name a preview.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Strict,
+    Navigation,
+    Mixed,
+}
+
+impl Mode {
+    pub(super) fn validate(self, request: &Request) -> Result<(), String> {
+        let expected = match self {
+            Self::Strict => return Ok(()),
+            Self::Navigation => "native-partial-preview",
+            Self::Mixed => "native-mixed-preview",
+        };
+        if !request.retained || request.qualified || request.id != expected {
+            return Err("preview operation requires a matching retained ordinary request".into());
+        }
+        Ok(())
+    }
+}
+
 pub fn scope_manifest(request: &Request) -> Result<Value, String> {
+    scope_for_mode(request, Mode::Strict)
+}
+
+pub(super) fn scope_for_mode(request: &Request, mode: Mode) -> Result<Value, String> {
+    mode.validate(request)?;
     let mut subjects = BTreeMap::new();
     for path in &request.roots {
-        if !matches!(
-            request.id.as_str(),
-            "native-partial-preview" | "native-mixed-preview"
-        ) && [".d.ts", ".d.mts", ".d.cts"]
-            .iter()
-            .any(|suffix| path.ends_with(suffix))
+        if mode == Mode::Strict
+            && [".d.ts", ".d.mts", ".d.cts"]
+                .iter()
+                .any(|suffix| path.ends_with(suffix))
         {
             continue;
         }
@@ -136,6 +163,16 @@ fn node_range(symbol: &Value) -> Result<Option<wire::SourceRange>, String> {
 }
 
 pub fn build(request: &Request, sdk: &Sdk, observed: &Value) -> Result<wire::Batch, String> {
+    build_for_mode(request, sdk, observed, Mode::Strict)
+}
+
+pub(super) fn build_for_mode(
+    request: &Request,
+    sdk: &Sdk,
+    observed: &Value,
+    mode: Mode,
+) -> Result<wire::Batch, String> {
+    let scope = scope_for_mode(request, mode)?;
     let reports = observed["subjects"]
         .as_array()
         .ok_or("missing subject observations")?;
@@ -156,31 +193,30 @@ pub fn build(request: &Request, sdk: &Sdk, observed: &Value) -> Result<wire::Bat
             )
         };
         let analyzed = outcome == Some(wire::AnalysisOutcome::Analyzed);
-        let coverage =
-            if analyzed && report["syntaxOnly"] == true && request.id == "native-mixed-preview" {
-                vec![wire::Coverage {
-                    fact_kind: "source:syntax-only".into(),
-                    complete: false,
-                    negative_evidence_eligible: false,
-                }]
-            } else if analyzed && report["declarationOnly"] == true {
-                vec![wire::Coverage {
-                    fact_kind: "declaration:top-level".into(),
-                    complete: false,
-                    negative_evidence_eligible: false,
-                }]
-            } else if analyzed {
-                kinds
-                    .iter()
-                    .map(|kind| wire::Coverage {
-                        fact_kind: (*kind).into(),
-                        complete: true,
-                        negative_evidence_eligible: request.qualified && request.retained,
-                    })
-                    .collect()
-            } else {
-                vec![]
-            };
+        let coverage = if analyzed && report["syntaxOnly"] == true && mode == Mode::Mixed {
+            vec![wire::Coverage {
+                fact_kind: "source:syntax-only".into(),
+                complete: false,
+                negative_evidence_eligible: false,
+            }]
+        } else if analyzed && report["declarationOnly"] == true {
+            vec![wire::Coverage {
+                fact_kind: "declaration:top-level".into(),
+                complete: false,
+                negative_evidence_eligible: false,
+            }]
+        } else if analyzed {
+            kinds
+                .iter()
+                .map(|kind| wire::Coverage {
+                    fact_kind: (*kind).into(),
+                    complete: true,
+                    negative_evidence_eligible: request.qualified && request.retained,
+                })
+                .collect()
+        } else {
+            vec![]
+        };
         let unresolved = report
             .get("unresolvedImportReasonsUtf16")
             .map(|value| {
@@ -409,7 +445,7 @@ pub fn build(request: &Request, sdk: &Sdk, observed: &Value) -> Result<wire::Bat
         case_id: request.id.clone(),
         request_id: request.id.clone(),
         snapshot_id,
-        scope_id: identity::digest(&scope_manifest(request)?),
+        scope_id: identity::digest(&scope),
         profile: profile(request).into(),
         producer_artifact_id: text(observed, "producer_artifact_id")?.into(),
         input_manifest_id,

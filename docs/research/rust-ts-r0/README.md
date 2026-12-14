@@ -70,6 +70,22 @@ Windows transport sources in the offline proposal. Estimate one local build
 per correction and a fresh run of the same host comparisons, PR checks and
 review on the resulting commit. No credit transfers from TS5 to TS7.
 
+The next review increment retains the same build and host budget. Check
+cross-producer conflicts, disabled Rust selections, JS configuration
+failures, ambiguous workspaces and semantic preflight failures. A disabled
+Rust source stays in the inventory without contributing facts. Verification
+recording is unavailable on ambiguous mixed layouts. Historical metadata
+can explain an unsealed semantic state without authorizing current facts.
+
+Only navigation can display local TypeScript declaration coordinates
+recovered from malformed syntax. They have no completed producer result,
+capability profile, imports, calls, markers or test coverage. Configuration
+failures remain file-only where the private mixed inspection applies.
+No internal verification operation selects preview behavior from a case
+identifier. Keep the 139 historical protocol members separate from the
+complete change list, compiler fork declaration and all case object
+identities. The offline review package does not confer qualification.
+
 ## Public development scope, 2026-12-13
 
 The next public increment targets ordinary v2 indexing on four local source

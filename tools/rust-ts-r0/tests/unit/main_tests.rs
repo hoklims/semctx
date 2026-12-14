@@ -16,6 +16,39 @@ fn component_sdk() -> Sdk {
 }
 
 #[test]
+fn preview_ids_do_not_change_internal_scope_or_qualify_the_preview() {
+    let mut request = component_request(
+        "base",
+        "/repo/src/api.d.ts",
+        "export declare const amount: number;",
+    );
+    let strict = batch::scope_manifest(&request).unwrap();
+    assert!(strict["subjects"].as_object().unwrap().is_empty());
+    for (id, mode) in [
+        ("native-partial-preview", batch::Mode::Navigation),
+        ("native-mixed-preview", batch::Mode::Mixed),
+    ] {
+        request.id = id.into();
+        request.qualified = false;
+        request.retained = true;
+        assert_eq!(batch::scope_manifest(&request).unwrap(), strict);
+        let explicit = batch::scope_for_mode(&request, mode).unwrap();
+        assert_eq!(explicit["subjects"].as_object().unwrap().len(), 1);
+        request.qualified = true;
+        assert!(batch::scope_for_mode(&request, mode).is_err());
+        assert!(
+            batch::scope_manifest(&request).unwrap()["subjects"]
+                .as_object()
+                .unwrap()
+                .is_empty()
+        );
+        request.qualified = false;
+        request.retained = false;
+        assert!(batch::scope_for_mode(&request, mode).is_err());
+    }
+}
+
+#[test]
 fn shared_retained_program_preserves_the_complete_ordinary_batch() {
     let sdk = component_sdk();
     for (name, entry) in [
@@ -54,7 +87,14 @@ fn shared_retained_program_preserves_the_complete_ordinary_batch() {
             r#"{"compilerOptions":{"moduleResolution":"bundler","module":"esnext"}}"#.into(),
         );
         let fresh = analyze(request.clone(), sdk.clone()).unwrap();
-        let shared = analyze_for_output(request.clone(), sdk.clone(), false, false, true).unwrap();
+        let shared = analyze_for_output(
+            request.clone(),
+            sdk.clone(),
+            false,
+            false,
+            Some(batch::Mode::Strict),
+        )
+        .unwrap();
         let projected = |raw: &serde_json::Value| {
             serde_json::to_value(batch::build(&request, &sdk, raw).unwrap()).unwrap()
         };
