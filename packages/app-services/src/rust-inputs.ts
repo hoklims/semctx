@@ -20,12 +20,14 @@ export function rustMembershipByPath(
     range: { startOffset: number; endOffset: number; startLine: number; endLine: number } }[],
 ): { editionsByPath: Map<string, string>; testPaths: Set<string>;
   ambiguousPaths: Set<string>;
+  unsupportedEditionPaths: Set<string>;
   moduleLinks: { parent: string; child: string; range: { startOffset: number; endOffset: number; startLine: number; endLine: number } }[] } {
   const selected = new Set(paths);
   const source = new Map(files.map((file) => [file.path, file.content]));
   const editionsByPath = new Map<string, string>();
   const testPaths = new Set<string>();
   const ambiguousPaths = new Set<string>();
+  const unsupportedEditionPaths = new Set<string>();
   const worldsByPath = new Map<string, string>();
   const moduleLinks: { parent: string; child: string; range: { startOffset: number; endOffset: number; startLine: number; endLine: number } }[] = [];
   const manifests = files.flatMap((file) => {
@@ -65,9 +67,16 @@ export function rustMembershipByPath(
       || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version)) continue;
     if (["autolib", "autobins", "autotests", "autoexamples", "autobenches"].some((flag) =>
       packageFields[flag] !== undefined && typeof packageFields[flag] !== "boolean")) continue;
-    const edition = inheritedField("edition");
-    if (edition !== "2018" && edition !== "2021" && edition !== "2024") continue;
+    const buildField = packageFields["build"];
+    if (buildField !== undefined && typeof buildField !== "boolean" && typeof buildField !== "string") continue;
     const within = (path: string): boolean => root === "" || path.startsWith(`${root}/`);
+    const edition = inheritedField("edition");
+    if (edition !== "2018" && edition !== "2021" && edition !== "2024") {
+      for (const candidatePath of paths) {
+        if (within(candidatePath)) unsupportedEditionPaths.add(candidatePath);
+      }
+      continue;
+    }
     const target = (value: string): string | undefined => {
       if (posix.isAbsolute(value) || /^[A-Za-z]:/.test(value) || value.includes("\\")) return undefined;
       const path = posix.normalize(posix.join(root, value));
@@ -105,6 +114,13 @@ export function rustMembershipByPath(
       const path = target(conventionalPath);
       if (path !== undefined) addTarget(path, false, conventionalPath === "src/lib.rs"
         ? `lib:${(packageFields["name"] as string).replaceAll("-", "_")}` : `bin:${packageFields["name"]}`);
+    }
+    if (typeof buildField === "string") {
+      const buildPath = target(buildField);
+      if (buildPath !== undefined) addTarget(buildPath, false, "build:build-script-build", true);
+    } else if (buildField !== false) {
+      const buildPath = target("build.rs");
+      if (buildPath !== undefined) addTarget(buildPath, false, "build:build-script-build", false);
     }
     for (const relativePath of paths.filter(within).map((path) => posix.relative(root, path))) {
       const directory = automaticDirectories.find(([candidate, flag]) =>
@@ -173,7 +189,8 @@ export function rustMembershipByPath(
       }
     }
   }
-  return { editionsByPath, testPaths, ambiguousPaths, moduleLinks };
+  for (const resolvedPath of editionsByPath.keys()) unsupportedEditionPaths.delete(resolvedPath);
+  return { editionsByPath, testPaths, ambiguousPaths, unsupportedEditionPaths, moduleLinks };
 }
 
 export function captureRustInputs(config: SemctxConfig, retained?: ReadonlyMap<string, string>): RustInputCapture {
