@@ -281,6 +281,7 @@ jobs:
           python -m unittest discover -s tools/rust-ts-r0/qualification -p 'test_*.py'
           python -m unittest discover -s tools/rust-ts-r0/qualification/supplement -p 'test_*.py'
           python -B tools/rust-ts-r0/qualification/successor/test_propose_protocol.py -v
+          python -B rust/typescript-index/examples/test_usage_report.py
       - name: Require the tested source to remain unchanged
         run: git diff --exit-code HEAD
 

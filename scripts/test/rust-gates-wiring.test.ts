@@ -110,6 +110,7 @@ function wiringProblems(text: string): string[] {
     "python -m unittest discover -s tools/rust-ts-r0/qualification -p 'test_*.py'",
     "python -m unittest discover -s tools/rust-ts-r0/qualification/supplement -p 'test_*.py'",
     "python -B tools/rust-ts-r0/qualification/successor/test_propose_protocol.py -v",
+    "python -B rust/typescript-index/examples/test_usage_report.py",
   ]);
   const observer = (native.steps ?? []).find(step => step.name === "Exercise T00 observer comparators and recipe CLI");
   if (observer?.env?.GOPORT_LIB_PARSE_SNAPSHOT !== "0" || observer?.env?.GOPORT_LIB_SNAPSHOT !== "0") problems.push("observer comparators must run with both snapshot switches at 0");
@@ -303,6 +304,11 @@ describe("Rust gate invocation and admission", () => {
     expect(source).toContain(proposal);
     for (const replacement of ["", proposal + " || true", proposal.replace(" -v", " --help")]) {
       expect(wiringProblems(source.replace(proposal, replacement))).toContain(invocation);
+    }
+    const usage = "python -B rust/typescript-index/examples/test_usage_report.py";
+    expect(source).toContain(usage);
+    for (const replacement of ["", usage + " || true", usage + " --help"]) {
+      expect(wiringProblems(source.replace(usage, replacement))).toContain(invocation);
     }
     expect(source.includes(name)).toBe(true);
     expect(wiringProblems(source.replace(name, name + "        if: matrix.os == 'windows-latest'\n")))
