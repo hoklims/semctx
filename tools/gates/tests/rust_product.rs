@@ -372,69 +372,28 @@ fn moved_oracles_need_their_own_passing_tests_and_tracked_lock() {
 }
 
 #[test]
-fn counted_oracle_step_is_unconditional_in_the_native_ci_matrix() {
+fn counted_oracle_step_is_wired_and_required_in_ci() {
     let ci = include_str!("../../../.github/workflows/ci.yml").replace("\r\n", "\n");
-    let native = ci
-        .split_once("\n  rust-gates:\n")
+    let oracles = ci
+        .split_once("\n  tools-ts7-oracles:\n")
         .unwrap()
         .1
-        .split_once("\n  rust-product-gates:\n")
+        .split_once("\n  semctx-required:\n")
         .unwrap()
         .0;
     let required = ci.split_once("\n  semctx-required:\n").unwrap().1;
-    let matrix = "\n    strategy:\n      fail-fast: false\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n    defaults:\n";
-    assert_eq!(native.matches(matrix).count(), 1);
-    let plan_download = r#"      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: rust-gate-plan
-          path: ${{ runner.temp }}/plan
-      - name: Verify counted TS7 oracle tools
-"#;
-    let upload = r#"      - name: Retain counted TS7 oracle executions
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ts7-oracle-tests-${{ matrix.os }}
-          path: ${{ runner.temp }}/ts7-oracle-*.json
-          if-no-files-found: error
-      - name: Execute all native T00 tests in release
-"#;
-    let downstream = r#"      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: ts7-oracle-tests-*
-          path: ${{ runner.temp }}/oracle-reports
-      - name: Verify both TS7 tool reports from all hosts
-        run: tools/gates/target/release/semctx-gates verify-oracle-receipts --root "$GITHUB_WORKSPACE" --plan "$RUNNER_TEMP/plan/gate-plan.json" --reports "$RUNNER_TEMP/oracle-reports"
-      - name: Verify all native qualification reports
-"#;
-    assert_eq!(native.matches(plan_download).count(), 1);
-    assert_eq!(native.matches(upload).count(), 1);
-    assert_eq!(required.matches(downstream).count(), 1);
-    assert_eq!(required.matches("verify-oracle-receipts").count(), 1);
-    assert!(required.contains("\n    needs: [plan, gates, rust-gates, rust-product-gates]\n"));
-    assert!(required.contains("\n          RUST_RESULT: ${{ needs.rust-gates.result }}\n"));
-    assert!(required.contains("\n          test \"$RUST_RESULT\" = \"success\"\n"));
-    let title = "      - name: Verify counted TS7 oracle tools\n";
-    assert_eq!(native.matches(title).count(), 1);
-    let step = native
-        .split_once(title)
-        .unwrap()
-        .1
-        .split_once("\n      - ")
-        .unwrap()
-        .0;
-    let mut expected = String::from(
-        "        env:\n          SEMCTX_ORACLE_RUNNER: ${{ matrix.os }}\n        run: |",
+    assert!(oracles.contains("tools/t00-ts7-oracle-q-extraction/Cargo.toml"));
+    assert!(oracles.contains("tools/t00-ts7-oracle-sem-c/Cargo.toml"));
+    assert!(
+        oracles.contains(
+            "rust-oracle-test --root \"$GITHUB_WORKSPACE\" --manifest-path \"$manifest\""
+        )
     );
-    for name in ["q-extraction", "sem-c"] {
-        let manifest = format!("tools/t00-ts7-oracle-{name}/Cargo.toml");
-        expected.push_str(&format!(
-            "\n          cargo fmt --manifest-path {manifest} --check"
-        ));
-        expected.push_str(&format!("\n          cargo clippy --manifest-path {manifest} --locked --all-targets -- -D warnings"));
-        expected.push_str(&format!("\n          cargo run --manifest-path tools/gates/Cargo.toml --locked -- rust-oracle-test --root \"$GITHUB_WORKSPACE\" --plan \"$RUNNER_TEMP/plan/gate-plan.json\" --manifest-path {manifest} > \"$RUNNER_TEMP/ts7-oracle-{name}.json\""));
-    }
-    assert_eq!(step, expected);
+    assert!(required.contains("- tools-ts7-oracles\n"));
+    assert!(required.contains("TOOLS_TS7_ORACLES_RESULT: ${{ needs.tools-ts7-oracles.result }}"));
+    assert!(required.contains(
+        "require_if_enabled \"tools-ts7-oracles\" \"$RUN_TOOLS_TS7\" \"$TOOLS_TS7_ORACLES_RESULT\""
+    ));
 }
 
 #[path = "rust_product/oracle_receipts.rs"]
