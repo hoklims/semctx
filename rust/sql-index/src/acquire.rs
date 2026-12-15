@@ -157,6 +157,23 @@ pub(crate) fn capture_for_setup(
     )
 }
 
+pub(crate) fn require_worktree_identity(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    require_no_replacement_refs(root)?;
+    let git_root = git(root, &["rev-parse", "--show-toplevel"])?;
+    let common = git(
+        root,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    if Path::new(std::str::from_utf8(&git_root)?.trim_end()).canonicalize()?
+        != root.canonicalize()?
+        || Path::new(std::str::from_utf8(&common)?.trim_end()).canonicalize()?
+            != root.join(".git").canonicalize()?
+    {
+        return Err("expected Git worktree rooted at the requested directory".into());
+    }
+    Ok(())
+}
+
 fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std::error::Error>> {
     if !root.symlink_metadata()?.is_dir() {
         return Err("unsupported repository root".into());
@@ -189,19 +206,7 @@ fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std
             _ => return Err("unsupported context packs workspace entry".into()),
         }
     }
-    require_no_replacement_refs(root)?;
-    let git_root = git(root, &["rev-parse", "--show-toplevel"])?;
-    let common = git(
-        root,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )?;
-    if Path::new(std::str::from_utf8(&git_root)?.trim_end()).canonicalize()?
-        != root.canonicalize()?
-        || Path::new(std::str::from_utf8(&common)?.trim_end()).canonicalize()?
-            != root.join(".git").canonicalize()?
-    {
-        return Err("expected Git worktree rooted at the requested directory".into());
-    }
+    require_worktree_identity(root)?;
     let captured = match mode {
         CaptureMode::SetupBefore(policy) => {
             let default = include_str!("../../../packages/core/src/config-defaults-v1.json");

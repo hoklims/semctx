@@ -117,6 +117,37 @@ pub fn analysis_input_hash(capture: &Value) -> Result<String, Box<dyn std::error
     publication_metadata::hash_analysis_capture(&capture["config"], &files)
 }
 
+/// Read-only input digest for the existing v1 SQL inventory. Git and the
+/// stored graph must be checked separately. This cannot prepare a publication.
+pub fn observe_sql_v1_input_hash(
+    root: &Path,
+    config: &Value,
+    paths: &[String],
+) -> Result<String, Box<dyn std::error::Error>> {
+    acquire::require_worktree_identity(root)?;
+    if config["version"] != 1
+        || paths.is_empty()
+        || acquire::read_workspace_config(root)? != *config
+    {
+        return Err("expected the current v1 configuration and a non-empty SQL scope".into());
+    }
+    acquire::require_empty_workspace_projection(root, root)?;
+    let (files, candidates) = acquire::observe_files(root)?;
+    if files.len() != paths.len()
+        || candidates.len() != paths.len()
+        || candidates.iter().zip(paths).any(|(row, path)| {
+            row["language"] != "sql"
+                || row["selectionDecision"] != "selected"
+                || row["relPath"] != *path
+        })
+    {
+        return Err("SQL selection differs from the indexed scope".into());
+    }
+    let observation = json!({"config":config,"files":files,"candidates":candidates});
+    acquire::revalidate_ordinary_local(root, &observation)?;
+    analysis_input_hash(&observation)
+}
+
 #[derive(Clone, Copy)]
 enum PublicationMode<'a> {
     Ordinary,

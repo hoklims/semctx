@@ -130,5 +130,46 @@ fn rust_written_sql_index_roundtrips_generation_and_facts() -> Result<(), Box<dy
                 == Some("mig:migrations/001.sql"))
     );
     assert!(rows.claims.is_empty());
+
+    // The diagnostic can read an edited migration without preparing another
+    // index, but only for the same configuration and the entire SQL inventory.
+    let before = fs::read(&database)?;
+    let paths = ["migrations/001.sql".to_string()];
+    let config = &captured["config"];
+    let root = Path::new(config["repositoryRoot"].as_str().ok_or("missing root")?);
+    let observe = || semctx_sql_index::observe_sql_v1_input_hash(root, config, &paths);
+    let initial = observe()?;
+    assert_eq!(initial, prepared.seal["analysisInputHash"]);
+    fs::write(
+        root.join("migrations/001.sql"),
+        "CREATE TABLE account (id text);\n",
+    )?;
+    let edited = observe()?;
+    assert_ne!(edited, initial);
+    assert_eq!(
+        edited,
+        semctx_sql_index::analysis_input_hash(&semctx_sql_index::capture(root)?)?
+    );
+    // Staging changes the Git evidence. Reading the source still works, but
+    // the ordinary publication path keeps its original refusal.
+    let stage = Command::new("git")
+        .current_dir(root)
+        .args(["add", "--", "migrations/001.sql"])
+        .output()?;
+    assert!(stage.status.success());
+    assert!(semctx_sql_index::capture(root).is_err());
+    assert_eq!(observe()?, edited);
+    assert!(
+        semctx_sql_index::observe_sql_v1_input_hash(root, config, &["other.sql".into()]).is_err()
+    );
+    for extra in ["migrations/002.sql", "extra.ts", "README.md"] {
+        fs::write(root.join(extra), "extra\n")?;
+        assert!(observe().is_err(), "accepted additional source {extra}");
+        fs::remove_file(root.join(extra))?;
+    }
+    assert_eq!(observe()?, edited);
+    fs::write(root.join(".semctx/config.json"), "{}")?;
+    assert!(observe().is_err());
+    assert_eq!(fs::read(&database)?, before);
     Ok(())
 }

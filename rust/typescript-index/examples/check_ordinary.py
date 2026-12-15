@@ -101,6 +101,63 @@ def check_edits(cli, root, env, version, extension):
     return root
 
 
+def check_sql_v1_edit(reference, cli, sandbox, env):
+    """Observe the same worktree with each CLI's own unrecorded SQL index."""
+    root = sandbox / "sql-edit"
+    root.mkdir()
+    git(root, "init", "-q")
+    write(root / ".gitignore", ".semctx/\n")
+    config = json.loads((ROOT / "packages/core/src/config-defaults-v1.json").read_bytes())
+    source = root / "001.sql"
+    migration = "CREATE TABLE account (id integer);\n-- @constraint account-unique: Each account is unique.\n"
+    write(source, migration)
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "Initial migration")
+    workspace = root / ".semctx"
+    db = workspace / "semctx.db"
+    for phase in ("initial", "edited", "reindexed"):
+        stale = phase == "edited"
+        if stale:
+            write(source, migration + "-- source edit\n")
+        elif phase == "reindexed":
+            git(root, "add", "001.sql")
+            git(root, "commit", "-qm", "Change migration")
+        reasons = ["ANALYSIS_INPUT_MISMATCH", "WORKING_DIFF_MISMATCH"] if stale else []
+        inputs = []
+        for label, exe in (("published", reference), ("integrated", cli)):
+            state = sandbox / ("sql-" + label)
+            if phase == "initial":
+                write(workspace / "config.json", config)
+            else:
+                state.rename(workspace)
+            if not stale:
+                indexed = command(exe, root, env, "index", "--json")
+                require(indexed.returncode == 0 and json.loads(indexed.stdout)["indexed"], label + " SQL index failed")
+            saved = digest(db)
+            result = command(exe, root, env, "status", "--json")
+            require(result.returncode == (3 if stale else 0), label + " SQL status failed at " + phase)
+            report = json.loads(result.stdout)
+            require(report["verdict"] == ("STALE" if stale else "FRESH") and report["reasons"] == reasons
+                    and report["canRunHighRiskControl"] is (not stale), label + " SQL freshness mismatch")
+            seal = report["freshnessSeal"]
+            inputs.append([seal[k] for k in ("headAtCapture", "indexedHeadCommit", "analysisInputHash",
+                                             "indexedAnalysisInputHash", "workingDiffHash", "indexedWorkingDiffHash")])
+            if label == "integrated":
+                trace = command(cli, root, env, "control", "trace", "repo:mig:001.sql", "--json")
+                require(trace.returncode == result.returncode, "SQL trace disagrees with status")
+                body = json.loads(trace.stdout)
+                if stale:
+                    require(b"CONTROL_INPUTS_UNSAFE" in trace.stderr
+                            and body == {"verdict": "STALE", "reasons": reasons}, "unsafe SQL trace after edit")
+                else:
+                    require(body["terminalStatus"] == "empty" and body["reasonCode"] == "MAPPING_MISSING"
+                            and body["freshnessSeal"]["analysisInputHash"] == seal["analysisInputHash"]
+                            and not body["paths"] and not body["proofs"], "unexpected SQL trace")
+            require(digest(db) == saved, label + " SQL observation changed the index")
+            workspace.rename(state)
+        require(inputs[0] == inputs[1], "the two SQL observations differ at " + phase)
+
+
 def reject_changed_assets(cli, root, env):
     db = root / ".semctx/semctx.db"
     saved = digest(db)
@@ -534,6 +591,7 @@ def main():
         env = environment(sandbox)
         regressions = run_cases(cli, sandbox, env, command, require)
         tasks = run_task_cases(cli, sandbox, env, command, require)
+        check_sql_v1_edit(reference, cli, sandbox, env)
         consumer = check_consumer(reference, cli, sandbox, env)
         write(output / "consumer.json", consumer)
         booking, complete, scenarios = check_booking(reference, cli, sandbox, env)

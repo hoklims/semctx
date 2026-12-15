@@ -12,6 +12,9 @@ use serde_json::{Value, json};
 use super::{Failure, backend, load_config};
 use crate::semantic_slice::indexing::{IndexingSemantics, SemanticReadError};
 
+#[cfg(feature = "native-analysis-preview")]
+mod sql_edit;
+
 pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let tokens = args
         .iter()
@@ -237,10 +240,22 @@ pub(super) fn observe_inputs(
             ));
         }
     };
-    let request =
-        json!({"schemaVersion": 1, "operation": "capture", "config": config, "workers": "auto"});
-    let captured =
-        backend::capture(&request).map_err(|error| super::coded("INVALID_TASK_INPUT", error))?;
+    #[cfg(feature = "native-analysis-preview")]
+    let sql = if ignore_stale_baseline {
+        None
+    } else {
+        sql_edit::scope(&root, &config, &git, &snapshot, &indexed)
+    };
+    let read = |config: Value| {
+        #[cfg(feature = "native-analysis-preview")]
+        if let Some(paths) = &sql {
+            return sql_edit::observe(&root, &config, paths).map(|hash| (hash, None));
+        }
+        let request = json!({"schemaVersion": 1, "operation": "capture", "config": config, "workers": "auto"});
+        backend::capture(&request).map(|capture| (capture.input_hash.clone(), Some(capture)))
+    };
+    let (input_hash, captured) =
+        read(config).map_err(|error| super::coded("INVALID_TASK_INPUT", error))?;
     let current = ObservedInputs {
         repository_root: root
             .to_str()
@@ -249,7 +264,7 @@ pub(super) fn observe_inputs(
         head_commit: git.head_commit.clone(),
         repository_graph_hash: semctx_index_publication::repository_facts_hash(&rows)?,
         semantic_model_hash: semantics.model_hash.clone(),
-        analysis_input_hash: captured.input_hash.clone(),
+        analysis_input_hash: input_hash.clone(),
         working_diff_hash: git.working_diff_hash.clone(),
         plane_a_index_snapshot_hash: plane_hash,
         store_schema_version: schema,
@@ -258,15 +273,16 @@ pub(super) fn observe_inputs(
     let attestation_set_hash = indexed.attestation_set_hash.clone();
     let seal = assemble_seal(&SealInput { current, indexed })
         .map_err(|error| format!("invalid control seal: {error:?}"))?;
-    let mut request_after = request;
-    request_after["config"] = load_config(&root)?;
-    let after =
-        backend::capture(&request_after).map_err(|error| super::coded("GIT_ERROR", error))?;
+    let (after_hash, after) =
+        read(load_config(&root)?).map_err(|error| super::coded("GIT_ERROR", error))?;
     semantics
         .require_current(&root)
         .map_err(|error| super::coded("GIT_ERROR", error))?;
-    if after.input_hash != captured.input_hash
-        || after.request["discovery"]["candidates"] != captured.request["discovery"]["candidates"]
+    fn candidates(capture: &semctx_typescript_index::CapturedAnalysisInputs) -> &Value {
+        &capture.request["discovery"]["candidates"]
+    }
+    if after_hash != input_hash
+        || after.as_ref().map(candidates) != captured.as_ref().map(candidates)
         || semctx_index_publication::capture_index_git_state(&root)
             .map_err(|error| super::coded("GIT_ERROR", error))?
             != git
@@ -301,6 +317,18 @@ pub(super) fn observe_inputs(
         ));
     }
     let report = crate::index_read::status_report(seal)?;
+    // SQL-only edits can explain a stale seal. They supply neither a compiler
+    // capture nor a graph to any decision requiring current evidence.
+    #[cfg(feature = "native-analysis-preview")]
+    if after.is_none() {
+        if report["verdict"] != "STALE" || report["canRunHighRiskControl"] != false {
+            return Err(super::coded(
+                "GIT_ERROR",
+                "expected a stale SQL observation",
+            ));
+        }
+        return Ok(ObservedStatus::diagnostic(report, semantic_input_hash));
+    }
     // Keep graph projection bound to the exact inputs checked above, including the
     // versioned model rather than the mutable active-change pointer.
     capture(GraphInputs {
@@ -314,7 +342,7 @@ pub(super) fn observe_inputs(
         // Move the last live capture into this observation only. The replay
         // still checks the physical inputs and repeats compiler discovery.
         #[cfg(feature = "native-analysis-preview")]
-        capture: Some(after),
+        capture: after,
     })
 }
 
