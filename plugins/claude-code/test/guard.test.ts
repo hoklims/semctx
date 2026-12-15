@@ -701,8 +701,10 @@ describe("guardDecision — diff-hash gate (ADR 0007)", () => {
       const launcher = join(dist, "semctx.js");
       writeFileSync(launcher, [
         'import { writeFileSync } from "node:fs";',
-        `writeFileSync(${JSON.stringify(trace)}, JSON.stringify({ args: process.argv.slice(2), offline: process.env.SEMCTX_DISABLE_AUTO_DOWNLOAD }));`,
-        `globalThis.fetch = () => { writeFileSync(${JSON.stringify(attempted)}, "called"); throw Error("offline fixture"); };`,
+        'const trace = new URL("../version-probe", import.meta.url);',
+        'const attempted = new URL("../fetch-attempt", import.meta.url);',
+        'writeFileSync(trace, JSON.stringify({ args: process.argv.slice(2), offline: process.env.SEMCTX_DISABLE_AUTO_DOWNLOAD }));',
+        'globalThis.fetch = () => { writeFileSync(attempted, "called"); throw Error("offline fixture"); };',
         'await import("./launcher.mjs");',
       ].join("\n"));
       const env = {
@@ -1208,7 +1210,7 @@ describe("guardDecision — verify, commit, push replay", () => {
 });
 
 describe("guard runtime — large working diffs", () => {
-  it("blocks every push source that is not exactly the verified HEAD", () => {
+  it("blocks every push source that is not exactly the verified HEAD", async () => {
     const repo = mkdtempSync(join(tmpdir(), "semctx-guard-push-source-"));
     const git = (args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
     try {
@@ -1244,8 +1246,7 @@ describe("guard runtime — large working diffs", () => {
       expect(pushSourceMatchesHead("git push . verified-tag:refs/tags/target", repo, verified.headCommit)).toBe(false);
       expect(pushSourceMatchesHead("git push . HEAD~0:refs/heads/target", repo, verified.headCommit)).toBe(false);
       expect(pushSourceMatchesHead("git push . verified-tag^{}:refs/heads/target", repo, verified.headCommit)).toBe(false);
-      const guard = resolve(import.meta.dir, "../hooks/semctx-guard.mjs");
-      for (const command of [
+      const commands = [
         "git push . other:refs/heads/target",
         "git push . --signed other:refs/heads/target",
         'git push --"all" .',
@@ -1274,18 +1275,23 @@ describe("guard runtime — large working diffs", () => {
         "git -c push.default=matching push .",
         "git -c remote.origin.push=refs/heads/*:refs/heads/* push origin",
         "git -c push.followTags=true push .",
-      ]) {
-        const result = spawnSync("node", [guard], {
-          cwd: repo,
-          input: JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd: repo }),
-          encoding: "utf8",
-        });
-        expect(result.status, command).toBe(2);
-        expect(result.stderr).toContain(
-          isIsolatedTerminalGitCommand(command)
-            ? "may publish only the verified HEAD"
-            : "must be an isolated command",
-        );
+      ];
+      // These probes only read the same verified checkout. Join each pair
+      // before changing its Git configuration or removing the fixture.
+      for (let i = 0; i < commands.length; i += 2) {
+        const probes = await Promise.allSettled(commands.slice(i, i + 2).map(async (command) => ({
+          command, result: await runGuardHook(repo, command, process.env),
+        })));
+        for (const probe of probes) {
+          if (probe.status === "rejected") throw probe.reason;
+          const { command, result } = probe.value;
+          expect(result.status, command).toBe(2);
+          expect(result.stderr, command).toContain(
+            isIsolatedTerminalGitCommand(command)
+              ? "may publish only the verified HEAD"
+              : "must be an isolated command",
+          );
+        }
       }
 
       expect(pushSourceMatchesHead("git push .${IFS}--all", repo, verified.headCommit)).toBe(false);
