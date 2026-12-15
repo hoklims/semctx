@@ -444,6 +444,17 @@ test("native comparison exercises the shipping commands in an isolated Rust bund
   expect(rehearsal[0]?.run).toContain('python -B rust/typescript-index/examples/qualify_bundle.py "$TARGET"');
   expect(commands(comparison)).toContain('app_features="$distribution,$app_features"');
   expect(commands(comparison)).toContain('--features "$app_features" --bin semctx --test task_create --test change_lists --test change_inspect');
+  // The parser is a dependency of the mixed index. Cargo does not run
+  // its unit tests when testing the consumer, even with partial-rust.
+  const build = comparison.steps!.filter(step => step.name === "Build the Rust compiler and pin its bytes into the private CLI");
+  expect(build).toHaveLength(1);
+  expect(build[0]?.if).toBeUndefined();
+  expect(build[0]?.["continue-on-error"]).toBeUndefined();
+  const lines = build[0]?.run?.trimEnd().split("\n") ?? [];
+  expect(lines[0]).toBe("set -euo pipefail");
+  expect(lines.filter(line => line.includes("rust/rust-extract/Cargo.toml"))).toEqual([
+    "cargo +1.95.0 test --release --locked --manifest-path rust/rust-extract/Cargo.toml --target-dir rust/app/target --package semctx-rust-extract --features pinned-wasm --lib --test frozen_input --test recorded_extraction -- --test-threads=3",
+  ]);
 });
 
 test("native comparison uses the three supported release targets with their frozen references", () => {
