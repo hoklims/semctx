@@ -497,17 +497,35 @@ describe("release governance", () => {
     });
     expect(rehearsal.steps.every(unconditionalReleaseStep)).toBe(true);
     expect(rehearsal.steps[call + 1]?.run).toContain("sym:function:src/value.ts:value");
-    expect(rehearsal.steps[call + 2]?.name).toBe("Wait for the report in this workflow run");
-    const download = rehearsal.steps[call + 3];
+    expect(rehearsal["timeout-minutes"]).toBe(25);
+    expect(rehearsal.steps[call + 1]).toMatchObject({ id: "reference" });
+    expect(rehearsal.steps[call + 1]?.run).toContain('bytes.toString("base64")');
+    expect(rehearsal).toMatchObject({
+      outputs: { report_bytes: "${{ steps.reference.outputs.report_bytes }}" },
+    });
+    const readback = job(releaseWorkflow, "action-readback");
+    expect(readback.needs).toEqual(["verify", "action-rehearsal"]);
+    expect(readback.if).toBe(rehearsal.if);
+    expect(readback.permissions).toEqual({});
+    expect(readback["timeout-minutes"]).toBe(5);
+    expect(readback["continue-on-error"]).toBeUndefined();
+    expect(readback.steps.every(unconditionalReleaseStep)).toBe(true);
+    expect(readback.steps[1]?.name).toBe("Wait for the report in this workflow run");
+    const download = readback.steps[2];
     expect(download?.uses).toBe(DOWNLOAD_ARTIFACT.replace(/ # .*/, ""));
     expect(download?.with).toEqual({ name: "semctx-report", path: "${{ runner.temp }}/rehearsal-report" });
-    expect(rehearsal.steps[call + 4]?.run?.trim()).toBe(
-      'cmp consumer-fixture/verify.json "$RUNNER_TEMP/rehearsal-report/verify.json"',
-    );
+    expect(readback.steps[3]?.env).toEqual({ VERIFIED_REPORT: "${{ needs.action-rehearsal.outputs.report_bytes }}" });
+    expect(readback.steps[3]?.run?.trim().split("\n")).toEqual([
+      "set -euo pipefail",
+      'test -n "$VERIFIED_REPORT"',
+      'printf \'%s\' "$VERIFIED_REPORT" | base64 --decode > "$RUNNER_TEMP/verified-report.json"',
+      'test -s "$RUNNER_TEMP/verified-report.json"',
+      'cmp "$RUNNER_TEMP/verified-report.json" "$RUNNER_TEMP/rehearsal-report/verify.json"',
+    ]);
   });
 
   test("release report visibility waits for this run and refuses ambiguous or foreign results", () => {
-    const steps = job(releaseWorkflow, "action-rehearsal").steps;
+    const steps = job(releaseWorkflow, "action-readback").steps;
     const checks = steps.filter(s => s.name === "Wait for the report in this workflow run");
     expect(checks).toHaveLength(1);
     const script = checks[0]?.run?.trim().match(/^node --input-type=module <<'JS'\n([\s\S]+)\nJS$/)?.[1];
