@@ -145,7 +145,7 @@ function wiringProblems(text: string): string[] {
       needs: "plan",
       if: "needs.plan.outputs.native_preview == 'required'",
       permissions: { contents: "read" },
-      uses: "./.github/workflows/native-analysis-comparison.yml",
+      uses: "$/.github/workflows/native-analysis-comparison.yml",
     })) problems.push("native preview scope is not bound to the PR");
   const previewResult = required.steps?.find(step => step.name === "Check native preview result");
   if (!isDeepStrictEqual(previewResult?.env, {

@@ -497,12 +497,60 @@ describe("release governance", () => {
     });
     expect(rehearsal.steps.every(unconditionalReleaseStep)).toBe(true);
     expect(rehearsal.steps[call + 1]?.run).toContain("sym:function:src/value.ts:value");
-    const download = rehearsal.steps[call + 2];
+    expect(rehearsal.steps[call + 2]?.name).toBe("Wait for the report in this workflow run");
+    const download = rehearsal.steps[call + 3];
     expect(download?.uses).toBe(DOWNLOAD_ARTIFACT.replace(/ # .*/, ""));
     expect(download?.with).toEqual({ name: "semctx-report", path: "${{ runner.temp }}/rehearsal-report" });
-    expect(rehearsal.steps[call + 3]?.run?.trim()).toBe(
+    expect(rehearsal.steps[call + 4]?.run?.trim()).toBe(
       'cmp consumer-fixture/verify.json "$RUNNER_TEMP/rehearsal-report/verify.json"',
     );
+  });
+
+  test("release report visibility waits for this run and refuses ambiguous or foreign results", () => {
+    const steps = job(releaseWorkflow, "action-rehearsal").steps;
+    const checks = steps.filter(s => s.name === "Wait for the report in this workflow run");
+    expect(checks).toHaveLength(1);
+    const script = checks[0]?.run?.trim().match(/^node --input-type=module <<'JS'\n([\s\S]+)\nJS$/)?.[1];
+    if (!script) throw new Error("Missing report visibility check");
+    const sha = "a".repeat(40);
+    const artifact = { id: 21, name: "semctx-report", size_in_bytes: 420, expired: false,
+      workflow_run: { id: 42, head_sha: sha }, digest: "sha256:" + "b".repeat(64) };
+    const empty = { total_count: 0, artifacts: [] };
+    const reply = (change: object = {}) => ({ total_count: 1, artifacts: [{ ...artifact, ...change }] });
+    const check = (pages: object[], expected: boolean, calls: number) => {
+      const probe = `
+        const pages = ${JSON.stringify(pages)};
+        const requests = [];
+        globalThis.setTimeout = cb => cb();
+        globalThis.fetch = async (url, opts) => {
+          requests.push(url);
+          if (opts.redirect !== "error" || !opts.signal || opts.headers?.authorization) throw new Error("unexpected request");
+          const page = pages.shift();
+          return { ok: !page.error, status: page.error ?? 200, json: async () => page };
+        };
+        let success = true;
+        try { await (async () => { ${script} })(); } catch { success = false; }
+        console.log(JSON.stringify({success, requests}));
+      `;
+      const result = Bun.spawnSync(["node", "--input-type=module", "-e", probe], {
+        env: { PATH: process.env.PATH, GITHUB_API_URL: "https://api.example.invalid",
+          GITHUB_REPOSITORY: "test/project", GITHUB_RUN_ID: "42", GITHUB_SHA: sha },
+        stdout: "pipe", stderr: "pipe", timeout: 5000,
+      });
+      expect(result.exitCode).toBe(0);
+      expect(JSON.parse(result.stdout.toString().trim().split("\n").at(-1)!)).toEqual({
+        success: expected,
+        requests: Array(calls).fill("https://api.example.invalid/repos/test/project/actions/runs/42/artifacts?name=semctx-report"),
+      });
+    };
+    check([reply()], true, 1);
+    check([empty, empty, reply()], true, 3);
+    check(Array(5).fill(empty), false, 5);
+    for (const invalid of [
+      { error: 403 }, { total_count: 2, artifacts: [artifact, artifact] }, { total_count: 0, artifacts: [artifact] },
+      reply({ name: "other" }), reply({ expired: true }), reply({ size_in_bytes: 0 }), reply({ digest: null }),
+      reply({ workflow_run: { id: 41, head_sha: sha } }), reply({ workflow_run: { id: 42, head_sha: "other" } }),
+    ]) check([invalid, reply()], false, 1);
   });
 
   test("replays published delivery proof without publication authority", () => {

@@ -185,6 +185,34 @@ jobs:
                 !report.changedSymbols?.some(s => s.id === "sym:function:src/value.ts:value")) {
               throw new Error("unexpected release branch verification result");
             }'
+      - name: Wait for the report in this workflow run
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          // Upload can finish before the public run lists the report.
+          const { GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_SHA } = process.env;
+          const url = GITHUB_API_URL + "/repos/" + GITHUB_REPOSITORY + "/actions/runs/" + GITHUB_RUN_ID + "/artifacts?name=semctx-report";
+          let visible = false;
+          for (const delay of [0, 1000, 2000, 4000, 8000]) {
+            if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+            const response = await fetch(url, { signal: AbortSignal.timeout(5000), redirect: "error" });
+            if (!response.ok) throw new Error("Report lookup failed with HTTP " + response.status);
+            const { total_count: count, artifacts } = await response.json();
+            if (count === 0 && Array.isArray(artifacts) && artifacts.length === 0) continue;
+            const report = artifacts?.[0];
+            if (count !== 1 || !Array.isArray(artifacts) || artifacts.length !== 1 ||
+                report?.name !== "semctx-report" || report.expired !== false ||
+                !Number.isSafeInteger(report.size_in_bytes) || report.size_in_bytes <= 0 ||
+                !/^sha256:[0-9a-f]{64}$/.test(report.digest) ||
+                String(report.workflow_run?.id) !== GITHUB_RUN_ID || report.workflow_run?.head_sha !== GITHUB_SHA) {
+              throw new Error("Unexpected report metadata");
+            }
+            console.log("Located semctx-report for this run and commit");
+            visible = true;
+            break;
+          }
+          if (!visible) throw new Error("Report missing after five observations");
+          JS
       - name: Download the report uploaded by the Action
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

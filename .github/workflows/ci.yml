@@ -383,7 +383,7 @@ jobs:
     if: needs.plan.outputs.native_preview == 'required'
     permissions:
       contents: read
-    uses: ./.github/workflows/native-analysis-comparison.yml
+    uses: $/.github/workflows/native-analysis-comparison.yml
 
   semctx-required:
     name: semctx-required
