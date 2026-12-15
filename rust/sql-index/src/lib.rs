@@ -124,15 +124,11 @@ pub fn observe_sql_v1_input_hash(
     config: &Value,
     paths: &[String],
 ) -> Result<String, Box<dyn std::error::Error>> {
-    acquire::require_worktree_identity(root)?;
-    if config["version"] != 1
-        || paths.is_empty()
-        || acquire::read_workspace_config(root)? != *config
-    {
-        return Err("expected the current v1 configuration and a non-empty SQL scope".into());
-    }
-    acquire::require_empty_workspace_projection(root, root)?;
-    let (files, candidates) = acquire::observe_files(root)?;
+    let observation = observe_migration_inputs(root, config)?;
+    let files = observation["files"].as_array().ok_or("missing SQL files")?;
+    let candidates = observation["candidates"]
+        .as_array()
+        .ok_or("missing SQL candidates")?;
     if files.len() != paths.len()
         || candidates.len() != paths.len()
         || candidates.iter().zip(paths).any(|(row, path)| {
@@ -143,9 +139,66 @@ pub fn observe_sql_v1_input_hash(
     {
         return Err("SQL selection differs from the indexed scope".into());
     }
+    analysis_input_hash(&observation)
+}
+
+/// Read physical v1 inputs for freshness, including excluded files such as a
+/// plan target. No Git baseline or authority to publish follows from this read.
+pub fn observe_migration_inputs(
+    root: &Path,
+    config: &Value,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    acquire::require_worktree_identity(root)?;
+    if config["version"] != 1 || acquire::read_workspace_config(root)? != *config {
+        return Err("expected the current v1 configuration and a non-empty SQL scope".into());
+    }
+    acquire::require_empty_workspace_projection(root, root)?;
+    let (files, candidates) = acquire::observe_files(root)?;
+    if files.is_empty() || files.iter().any(|file| file["role"] != "migration") {
+        return Err("expected a nonempty selection of migrations".into());
+    }
     let observation = json!({"config":config,"files":files,"candidates":candidates});
     acquire::revalidate_ordinary_local(root, &observation)?;
-    analysis_input_hash(&observation)
+    Ok(observation)
+}
+
+/// Recover only structural SQL rows from a materialized Git preimage. Never
+/// publish an index or claim a compiler observation for this temporary tree.
+pub fn migration_preimage(
+    root: &Path,
+    config: &Value,
+) -> Result<Option<Value>, Box<dyn std::error::Error>> {
+    if config["version"] != 1
+        || config.get("analysisProfile").is_some()
+        || config["repositoryRoot"].as_str() != root.to_str()
+        || config["exclude"] != json!(["node_modules", "dist", ".semctx", ".git", "coverage"])
+        || [".git", ".semctx"].iter().any(|name| {
+            !root
+                .join(name)
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        })
+    {
+        return Ok(None);
+    }
+    // The legacy SQL inventory refuses any TypeScript source. A mixed base
+    // must keep its full discovery, resolution and compiler checks.
+    let Ok((files, candidates)) = acquire::observe_files(root) else {
+        return Ok(None);
+    };
+    if files.is_empty() || files.iter().any(|file| file["role"] != "migration") {
+        return Ok(None);
+    }
+    let capture = json!({"config":config,"files":files,"candidates":candidates});
+    let projection = analyze(root, &capture, PublicationMode::Ordinary)?;
+    let (after, ledger) = acquire::observe_files(root)?;
+    acquire::require_empty_workspace_projection(root, root)?;
+    if capture["files"].as_array() != Some(&after)
+        || capture["candidates"].as_array() != Some(&ledger)
+    {
+        return Err("materialized SQL inputs changed while computing impact".into());
+    }
+    Ok(Some(projection.rows))
 }
 
 #[derive(Clone, Copy)]

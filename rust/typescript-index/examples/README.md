@@ -97,6 +97,33 @@ Compare two preparations of the same task after removing only the generation
 timestamp. Preserve the contradictory notes separately from the recommended
 reads and check every recommended source against its evidence.
 
+## Versioned declarations on SQL projects
+
+The private CLI can build or replace the ordinary v1 index for a clean
+repository with the default configuration, versioned semantic declarations
+and only migrations selected. It uses the canonical Rust SQL projection that
+the change and planning readers reconstruct. The stored legacy SQL producer
+identifier remains compatible with these readers. No TypeScript program runs
+for this selection. The published package still has its original build.
+
+The input check covers the actual migrations in Git and every versioned
+semantic source, including verified CRLF checkouts. The working change pointer
+is rechecked separately. An edited migration or declaration makes the index
+stale. An uncommitted input cannot replace a clean generation. A fresh index
+retains the partial coverage warning. This path does not record verification,
+replace an attested generation or carry forward an existing baseline.
+An ordinary v1 comparison retains both paths of a migration move, even when
+the only content edit is in a semantic declaration or TypeScript file.
+With a fresh replay, an edit outside the selected sources and versioned
+declarations blocks verification and names the uncovered file. Adding a
+TypeScript source cannot confer coverage on an excluded file.
+
+The comparison also exercises two different SQL configuration proposals.
+The Linux planner must bind its JSON plan to the proposal. When the planner
+does not support the request, including on Windows, the private CLI exits
+with code 2 before a generic configuration summary can hide the omission.
+The test checks that no configuration changed. It never applies a migration.
+
 ## Ordinary mixed projects
 
 The private CLI uses `index --json` on v2 glob selections with actual Python

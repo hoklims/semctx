@@ -109,6 +109,31 @@ impl IndexingSemantics {
         Ok(())
     }
 
+    #[cfg(feature = "native-analysis-preview")]
+    pub(crate) fn has_versioned_sources(&self) -> bool {
+        !self.inputs.versioned.is_empty()
+    }
+
+    #[cfg(feature = "native-analysis-preview")]
+    pub(crate) fn versioned_paths(&self) -> impl Iterator<Item = &str> {
+        self.inputs.versioned.iter().map(|(path, _)| path.as_str())
+    }
+
+    #[cfg(feature = "native-analysis-preview")]
+    pub(crate) fn authored_sql_capture(
+        &self,
+        root: &Path,
+        model: &Value,
+        head: Option<&str>,
+    ) -> Option<Value> {
+        if self.baseline.is_some() || !self.has_versioned_sources() {
+            return None;
+        }
+        let ((git, _), capture) =
+            super::verify::capture_authored_sql_inputs(root, &self.inputs, model)?;
+        (git["headCommit"].as_str()? == head?).then_some(capture)
+    }
+
     pub(crate) fn semantic_input_hash(&self) -> Result<String, Failure> {
         let mut digest = Sha256::new();
         digest.update(b"semctx:semantic-recovery-input:v1\0");

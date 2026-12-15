@@ -40,6 +40,8 @@ pub(crate) fn inspect_private_analysis() -> Result<(), Failure> {
     target.flush()?;
     Ok(())
 }
+#[cfg(feature = "native-analysis-preview")]
+mod authored_sql;
 pub(crate) mod health;
 mod record;
 pub(crate) mod status;
@@ -418,8 +420,12 @@ fn build_index(
     } else {
         generation
     };
+    #[cfg(not(feature = "native-analysis-preview"))]
     let semantics =
         IndexingSemantics::read(&root).map_err(|error| coded("CONFIG_INVALID", error))?;
+    #[cfg(feature = "native-analysis-preview")]
+    let (semantics, model) = IndexingSemantics::read_with_model(&root)
+        .map_err(|error| coded("CONFIG_INVALID", error))?;
     let git = capture_index_git_state(&root).map_err(|error| coded("GIT_ERROR", error))?;
     let attestation_hash = attestations::set_hash(
         generation
@@ -427,6 +433,35 @@ fn build_index(
             .and_then(|generation| generation.metadata().get("control_attestation_index_v1"))
             .map(String::as_str),
     )?;
+    #[cfg(feature = "native-analysis-preview")]
+    if mode != IndexMode::Navigation
+        && config["version"] == 1
+        && semantics.has_versioned_sources()
+        && !semctx_sql_index::legacy_sql_excluded_by_typescript(&root)
+        && let Ok(selection) = semctx_sql_index::observe_migration_inputs(&root, &config)
+    {
+        if mode == IndexMode::Record {
+            return Err(coded(
+                "INVALID_TASK_INPUT",
+                "the authored SQL preview cannot record verification",
+            ));
+        }
+        let sources = semantics.authored_sql_capture(&root, &model, git.head_commit.as_deref())
+            .filter(|s| s["files"] == selection["files"] && s["candidates"] == selection["candidates"])
+            .ok_or_else(|| coded("INVALID_TASK_INPUT",
+                "SQL v1 requires the default configuration, committed migrations and semantic files, a clean checkout and no verification baseline"))?;
+        let input = authored_sql::Inputs {
+            root: &root,
+            config: &config,
+            git: &git,
+            semantics: &semantics,
+            model: &model,
+            sources: &sources,
+        };
+        let payload = input.publish(&anchor, generation.as_ref(), workers)?;
+        let inventory = json!({"files":sources["files"],"candidates":sources["candidates"]});
+        return Ok((payload, false, config, inventory));
+    }
     let request = json!({"schemaVersion": 1, "operation": if partial {"capture-partial"}else{"capture"}, "config": config, "workers": workers});
     let captured =
         backend::capture(&request).map_err(|error| coded("INVALID_TASK_INPUT", error))?;

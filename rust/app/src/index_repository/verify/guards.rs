@@ -61,6 +61,17 @@ pub(super) fn apply_lost_guards(
     let base_root = canonical_repository_path(temp.path())?;
     let mut base_config = config.clone();
     base_config["repositoryRoot"] = json!(base_root);
+    #[cfg(feature = "native-analysis-preview")]
+    if names_only.is_empty()
+        && let Some(base_rows) = semctx_sql_index::migration_preimage(&base_root, &base_config)
+            .map_err(|error| coded("ANALYSIS_FAILED", error))?
+    {
+        let base_diff = compute_range_base(changes, &base_rows, head_rows, report, config)
+            .map_err(|error| coded("INVALID_TASK_INPUT", error))?;
+        merge_lost_findings(report, &base_diff, &base_rows, head_rows);
+        removed.retain_migrations(&base_rows, head_rows);
+        return Ok(());
+    }
     let request = json!({
         "schemaVersion": 1,
         "operation": "capture",
@@ -75,7 +86,7 @@ pub(super) fn apply_lost_guards(
         .map_err(|error| coded("INVALID_TASK_INPUT", error))?;
     merge_lost_findings(report, &base_diff, &extracted.rows, head_rows);
     #[cfg(feature = "native-analysis-preview")]
-    removed.retain_analyzed(&captured, &extracted);
+    removed.retain_analyzed(&captured, &extracted, head_rows);
     Ok(())
 }
 

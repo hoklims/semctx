@@ -202,6 +202,16 @@ pub(super) fn run_migrate(args: &ParsedArgs<'_>) -> Option<i32> {
     let sub = args.positionals().get(1).copied();
     match sub {
         Some("config") => {
+            // A proposal-specific result must come from the anchored planner.
+            // This generic summary only understands the current configuration.
+            #[cfg(feature = "native-analysis-preview")]
+            if args
+                .flags()
+                .iter()
+                .any(|(name, _)| matches!(*name, "proposal" | "plan" | "restore" | "apply"))
+            {
+                return None;
+            }
             // Fail-closed on --apply: applying a config migration requires proposal/plan
             // digest validation, policy preservation, and atomic backup/restore.
             if args.flag_bool("apply") {

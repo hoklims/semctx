@@ -1,5 +1,5 @@
-//! Path-only impact is distinct from a content hunk. Only a local Git
-//! preimage analyzed by the pinned compiler can account for a missing path.
+//! Path-only impact is distinct from a content hunk. Only an analyzed local
+//! Git preimage can account for a missing path in its own language.
 use super::source::{Provenance, ResolvedSource};
 use semctx_observed_diff::{DiffStatus, ParsedDiffChanges, UnscopedReason};
 use semctx_typescript_index::{CapturedAnalysisInputs, ExtractedAnalysis};
@@ -76,12 +76,50 @@ impl RemovedPaths {
         })
     }
 
+    pub(super) fn covers_v1(&self, path: &str, current: &BTreeSet<&str>) -> bool {
+        self.paths.get(path).is_some_and(|destination| {
+            destination
+                .as_deref()
+                .is_none_or(|new| current.contains(new))
+        })
+    }
+
+    // Both ends of a move must be real migration nodes. The v1 inventory
+    // also observes excluded paths, which supply no coverage.
+    pub(super) fn retain_migrations(&mut self, base: &Value, head: &Value) {
+        self.retain_verified(&BTreeSet::new(), Some((base, head)));
+    }
+
+    fn retain_verified(&mut self, analyzed: &BTreeSet<&str>, sql: Option<(&Value, &Value)>) {
+        fn migrations(rows: &Value) -> BTreeSet<&str> {
+            rows["graph"]["nodes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|node| node["kind"] == "migration")
+                .filter_map(|node| node["filePath"].as_str())
+                .collect()
+        }
+        if self.is_empty() {
+            return;
+        }
+        let (former, current) = sql
+            .map(|(base, head)| (migrations(base), migrations(head)))
+            .unwrap_or_default();
+        self.paths.retain(|path, destination| {
+            analyzed.contains(path.as_str())
+                || former.contains(path.as_str())
+                    && destination.as_deref().is_none_or(|to| current.contains(to))
+        });
+    }
+
     // Both values come from the pinned backend's fresh extraction of the
     // immutable Git tree. An exclusion or an unsupported file earns nothing.
     pub(super) fn retain_analyzed(
         &mut self,
         captured: &CapturedAnalysisInputs,
         base: &ExtractedAnalysis,
+        head: &Value,
     ) {
         if self.is_empty() {
             return;
@@ -132,16 +170,17 @@ impl RemovedPaths {
                 analyzed.insert(path);
             }
         }
-        self.paths
-            .retain(|path, _| analyzed.contains(path.as_str()));
+        // The v1 compiler path projects SQL with the same native reader.
+        // Keep v2's per-language capability checks independent.
+        let sql = (captured.manifest["config"]["version"] == 1).then_some((&base.rows, head));
+        self.retain_verified(&analyzed, sql);
         self.tests = linked_tests(&base.rows["graph"], &analyzed);
     }
 
-    pub(super) fn disclose(&self, report: &mut Value, rows: &Value, scope_paths: &[String]) {
+    pub(super) fn disclose(&self, report: &mut Value, rows: &Value) {
         if self.is_empty() {
             return;
         }
-        report["changedFiles"] = json!(scope_paths);
         super::append_unknown(
             report,
             format!(

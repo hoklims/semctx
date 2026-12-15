@@ -328,6 +328,12 @@ fn execute_verify_inner(
     report["head"] = json!(resolved.head);
     report["mergeBase"] = json!(resolved.merge_base);
     report["range"] = json!(resolved.range);
+    // A Git move has two paths even when another file supplies the only
+    // content hunk. Later proof filtering must not erase either endpoint.
+    #[cfg(feature = "native-analysis-preview")]
+    if resolved.provenance == source::Provenance::Proven && !is_qualified_profile {
+        report["changedFiles"] = json!(parsed.scope_paths);
+    }
 
     let base = resolved.merge_base.as_deref();
     #[cfg(feature = "native-analysis-preview")]
@@ -494,7 +500,19 @@ fn execute_verify_inner(
             {
                 block_unreproduced_analysis(report);
             } else {
-                removed.disclose(report, &rows, &parsed.scope_paths);
+                let current = observed_status
+                    .capture
+                    .as_ref()
+                    .ok_or("missing replayed v1 inputs")?
+                    .v1_inputs();
+                let outside = collect_scope_paths(&parsed)
+                    .into_iter()
+                    .filter(|path| {
+                        !current.contains(path.as_str()) && !removed.covers_v1(path, &current)
+                    })
+                    .collect();
+                push_preflight_findings(report, outside, BTreeSet::new(), None);
+                removed.disclose(report, &rows);
             }
         } else {
             append_finding(
@@ -529,7 +547,7 @@ fn execute_verify_inner(
         .then_some(&resolved);
         #[cfg(feature = "native-analysis-preview")]
         if health_report.reproduced && health_report.report["binding"]["status"] == "valid" {
-            removed.disclose(report, &rows, &parsed.scope_paths);
+            removed.disclose(report, &rows);
         }
         apply_health_preflight(
             report,

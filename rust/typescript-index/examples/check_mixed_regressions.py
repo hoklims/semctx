@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import sqlite3
 from contextlib import closing
 
@@ -953,6 +954,188 @@ def run_cases(cli, sandbox, env, command, require, cases=None):
                 "duplicate workspace diagnostic lost")
         blocked_recording(root, db, "ambiguous uv ownership")
 
+    def sql_proposals():
+        # A generic preview of the current file cannot attest a requested
+        # proposal. Linux has an anchored SQL planner. Windows must refuse.
+        root = sandbox / "sql-proposals"
+        original = {"version": 1, "include": [], "exclude": [], "docsDirs": [], "migrationsDirs": [],
+                    "testGlobs": [], "semanticProvider": "none", "blockingRules": []}
+        config = root / ".semctx/config.json"
+        write(config, original)
+        write(root / "service.sql", "CREATE TABLE service (id INT);\n")
+        observed = set()
+        for pattern in ("*.sql", "service.sql"):
+            proposal = {**original, "version": 2, "selectionMode": "globs-v1",
+                        "include": [pattern], "languages": {"sql": "on"}}
+            write(root / "inputs/proposal.json", proposal)
+            before = {p: digest(p) for p in root.rglob("*") if p.is_file()}
+            args = ["migrate", "config", "--proposal", "inputs/proposal.json", "--format", "json"]
+            result = command(cli, root, env, *args)
+            if os.name == "nt":
+                require(result.returncode == 2 and not result.stdout
+                        and b"outside native preview scope" in result.stderr, "ignored SQL proposal reported success")
+            else:
+                require(result.returncode == 0, "valid SQL proposal was refused")
+                report = json.loads(result.stdout)
+                plan = report["plan"]
+                require(report["kind"] == "config_migration_report" and report["status"] == "PLANNED"
+                        and report["operation"] == "plan" and not report["reasons"]
+                        and plan["currentConfigDigest"] == "sha256:" + digest(config)
+                        and plan["selectionDiff"]["unchanged"] == ["service.sql"], "missing SQL migration plan")
+                observed.add((report["planDigest"], plan["proposedConfigDigest"]))
+            unsupported = command(cli, root, env, *args[:-2], "--format", "text")
+            require(unsupported.returncode == 2 and not unsupported.stdout and
+                    b"outside native preview scope" in unsupported.stderr, "unsupported proposal was ignored")
+            require({p: digest(p) for p in root.rglob("*") if p.is_file()} == before,
+                    "SQL proposal preview changed the repository")
+        if os.name != "nt":
+            require(len({p for p, _ in observed}) == len({d for _, d in observed}) == 2,
+                    "different proposals produced identical plans")
+
+    def authored_sql():
+        # A migration plus a versioned semantic model has no compiler roots.
+        # Reproduce both the first publication and an update in the same store.
+        root = setup("authored-sql", {"migrations/001.sql": "CREATE TABLE account (id INTEGER PRIMARY KEY);\n"})
+        config = json.loads((ROOT / "packages/core/src/config-defaults-v1.json").read_bytes())
+        write(root / ".semctx/config.json", config)
+        change = ("change change.account\n  statement: Confirm the accounting change\n"
+                  "  status: active\n  requires_evidence: evidence.account\n")
+        write(root / ".semctx/semantic/changes/change.account.sem", change)
+        write(root / ".semctx/working/active-change.sem", change)
+        evidence = root / ".semctx/semantic/evidence.sem"
+        initial = "evidence evidence.account\n  statement: Query is reviewed\n  status: proposed\n"
+        write(evidence, initial)
+        # A visible model is insufficient if the declarations are ignored.
+        state = root / ".semctx/verification-state.json"
+        untouched = command(cli, root, env, "index", "--json")
+        require(untouched.returncode == 1 and b"committed migrations and semantic files" in untouched.stderr
+                and not untouched.stdout and not state.exists()
+                and not list((root / ".semctx").glob("semctx.db*")),
+                "missing SQL refusal or unexpected publication for uncommitted semantic inputs")
+        write(root / ".gitattributes", "*.sql text eol=crlf\n*.sem text eol=crlf\n")
+        git(root, "add", ".gitattributes")
+        git(root, "add", "-f", ".semctx/config.json", ".semctx/semantic")
+        git(root, "commit", "-qm", "declare proposed evidence")
+        migration = root / "migrations/001.sql"
+        for path in (migration, evidence):
+            path.unlink()
+            git(root, "checkout-index", "-u", "--", path.relative_to(root).as_posix())
+            require(path.read_bytes().endswith(b"\r\n") and not git(root, "status", "--porcelain"),
+                    "expected Git to supply clean CRLF inputs")
+        db = index(root)
+        stored = digest(db)
+        require(observe(root, "status", "--json")["verdict"] == "FRESH", "unreadable SQL seal")
+        health = observe(root, "index-health", "--json", expected=2)
+        require(health["binding"]["status"] == "valid" and health["coverage"]["analyzed"] == 1
+                and health["coverage"]["status"] == "partial"
+                and health["reasonSummary"] == ["NEGATIVE_COMPLETENESS_MISSING"],
+                "SQL health did not reproduce the migration or lost the coverage limit")
+        require(observe(root, "verify", "diff", "--format", "json")["verdict"] == "PASS",
+                "unchanged SQL comparison did not reproduce the published index")
+        first = observe(root, "change", "verify", "change.account", "--json")
+        require(first["verdict"] == "PARTIAL" and first["underlying"]["verdict"] == "PASS",
+                "proposed SQL evidence satisfied the change")
+        require(observe(root, "control", "plan", "change.account", "--json")["plan"]["blockedReason"]
+                == "required_evidence_unsatisfied" and digest(db) == stored, "unbound proposed SQL plan")
+        write(evidence, initial.replace("proposed", "tested"))
+        git(root, "add", "-f", ".semctx/semantic/evidence.sem")
+        git(root, "commit", "-qm", "record tested evidence")
+        stale = observe(root, "status", "--json", expected=3)
+        require(stale["verdict"] == "STALE" and not stale["canRunHighRiskControl"] and digest(db) == stored,
+                "SQL model change retained authority")
+        index(root)
+        refreshed = digest(db)
+        require(refreshed != stored and observe(root, "status", "--json")["verdict"] == "FRESH",
+                "SQL index was not replaced")
+        current = observe(root, "change", "verify", "change.account", "--json")
+        require(current["verdict"] == "VERIFIED" and current["underlying"]["verdict"] == "PASS",
+                "reindexed SQL change was not verified")
+        comparison = observe(root, "verify", "diff", "--base", "HEAD^", "--head", "HEAD", "--format", "json")
+        require(comparison["verdict"] == "PASS" and comparison["changedFiles"] == [".semctx/semantic/evidence.sem"],
+                "the SQL base could not be reconstructed for a model-only change")
+        require(observe(root, "control", "plan", "change.account", "--json")["plan"]["blockedReason"]
+                == "target_architecture_missing", "missing SQL target was accepted")
+        require(digest(db) == refreshed and not state.exists(),
+                "read-only SQL check wrote durable state")
+        for args in (("index", "--record", "--json"), ("verify", "diff", "--record", "--format", "json")):
+            result = command(cli, root, env, *args)
+            require(result.returncode == 1 and b"INVALID_TASK_INPUT" in result.stderr
+                    and not result.stdout and not state.exists() and digest(db) == refreshed,
+                    "the SQL preview recorded verification or replaced its index")
+        ignored = evidence.parent / "ignored.sem"
+        write(ignored, "")
+        refusal = command(cli, root, env, "change", "verify", "change.account", "--json")
+        require(refusal.returncode != 0 and b"VERIFIED" not in refusal.stdout and digest(db) == refreshed,
+                "a verified SQL change survived an unbound model input")
+        ignored.unlink()
+        original_sql = migration.read_bytes()
+        migration.write_bytes(original_sql + b"-- unverified local edit\n")
+        changed = observe(root, "status", "--json", expected=3)
+        require(changed["verdict"] == "STALE" and "ANALYSIS_INPUT_MISMATCH" in changed["reasons"]
+                and not changed["canRunHighRiskControl"], "edited migration kept a fresh SQL binding")
+        migration.write_bytes(original_sql)
+        git_index = root / ".git/index"
+        before = digest(git_index)
+        require(observe(root, "status", "--json")["verdict"] == "FRESH" and digest(git_index) == before,
+                "checking restored SQL bytes rewrote the Git index")
+        write(evidence, initial)
+        refused = command(cli, root, env, "index", "--json")
+        require(refused.returncode == 1 and b"committed migrations and semantic files" in refused.stderr
+                and not refused.stdout and digest(db) == refreshed and not state.exists(),
+                "uncommitted semantic input replaced the clean SQL index")
+        # A rename without content hunks must still be visible alongside a
+        # model edit. A different file cannot borrow the migration's coverage.
+        git(root, "mv", "migrations/001.sql", "migrations/002.sql")
+        git(root, "add", "-f", ".semctx/semantic/evidence.sem")
+        git(root, "commit", "-qm", "move migration and edit evidence")
+        refreshed = digest(index(root))
+        moved = observe(root, "verify", "diff", "--base", "HEAD^", "--head", "HEAD", "--format", "json")
+        require(moved["verdict"] == "PASS" and moved["changedFiles"] == [
+            ".semctx/semantic/evidence.sem", "migrations/001.sql", "migrations/002.sql"]
+            and any("migrations/001.sql" in note for note in moved["unknowns"])
+            and digest(db) == refreshed, "migration move lost from Git scope")
+        write(root / "service.py", "def service(): return 42\n")
+        git(root, "add", "service.py")
+        git(root, "commit", "-qm", "edit an excluded file")
+        refreshed = digest(index(root))
+        outside = observe(root, "verify", "diff", "--base", "HEAD^", "--head", "HEAD", "--format", "json",
+                          expected=3)
+        require(outside["verdict"] == "BLOCK" and outside["changedFiles"] == ["service.py"]
+                and any(f["rule"] == "analysis_scope_incomplete" and f["severity"] == "block"
+                        and f["locations"] == [{"file": "service.py"}] for f in outside["findings"])
+                and digest(db) == refreshed and not state.exists(), "SQL replay certified an excluded source")
+        # Entering the compiler-backed path must preserve the same boundary.
+        write(root / "src/value.ts", "const value = 1;\n")
+        write(root / "service.py", "def service(): return 43\n")
+        git(root, "add", "src/value.ts", "service.py")
+        git(root, "commit", "-qm", "add TypeScript and edit an excluded source")
+        refreshed = digest(index(root))
+        mixed = observe(root, "verify", "diff", "--base", "HEAD^", "--head", "HEAD", "--format", "json",
+                        expected=3)
+        require(mixed["verdict"] == "BLOCK" and mixed["changedFiles"] == ["service.py", "src/value.ts"]
+                and any(f["rule"] == "analysis_scope_incomplete" and f["severity"] == "block"
+                        and f["locations"] == [{"file": "service.py"}] for f in mixed["findings"])
+                and digest(db) == refreshed, "compiler replay certified an excluded source")
+        for n, destination in enumerate(("migrations/003.sql", "dist/004.sql"), start=2):
+            source = f"migrations/00{n}.sql"
+            (root / destination).parent.mkdir(exist_ok=True)
+            git(root, "mv", source, destination)
+            write(root / "src/value.ts", f"const value = {n};\n")
+            git(root, "add", "src/value.ts")
+            git(root, "commit", "-qm", "move SQL while editing TypeScript")
+            refreshed = digest(index(root))
+            changed = observe(root, "verify", "diff", "--base", "HEAD^", "--head", "HEAD", "--format", "json",
+                              expected=0 if n == 2 else 3)
+            require(changed["changedFiles"] == sorted([source, destination, "src/value.ts"])
+                    and digest(db) == refreshed, "compiler replay lost a migration move")
+            if n == 2:
+                require(changed["verdict"] == "PASS" and any(source in note for note in changed["unknowns"]),
+                        "missing verified SQL preimage in the mixed comparison")
+            else:
+                require(changed["verdict"] == "BLOCK" and any(
+                    f["rule"] == "analysis_scope_incomplete" and f["severity"] == "block"
+                    and f["locations"] == [{"file": destination}, {"file": source}] for f in changed["findings"]),
+                    "a move into an excluded directory received migration credit")
 
     def current_v1_edit():
         root = setup("v1-reindexed", {"src/value.ts": value})
@@ -1136,7 +1319,7 @@ def run_cases(cli, sandbox, env, command, require, cases=None):
                  ts_only_config, historical_v1, damaged_navigation, overlapping_targets,
                  local_markers, python_markers, rust_markers, rust_marker_roles, shared_markers,
                  unsealed_range, partial_reasons, cargo_paths, uv_workspace,
-                 current_v1_edit, both_failures, task_without_marker, cargo_workspace, identity_collisions):
+                 authored_sql, sql_proposals, current_v1_edit, both_failures, task_without_marker, cargo_workspace, identity_collisions):
         if cases is None or case.__name__ in cases:
             case()
             completed.append(case.__name__)

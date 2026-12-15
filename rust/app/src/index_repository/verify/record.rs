@@ -61,7 +61,18 @@ pub(super) fn publish_baseline(
             "working tree changed while verifying; retry semctx verify diff --record",
         ));
     }
-    let current_status = status::observe(root)?;
+    let observation = status::observe_detailed(root, false)?;
+    #[cfg(feature = "native-analysis-preview")]
+    if !matches!(
+        observation.capture,
+        Some(status::LiveCapture::Compiler { .. })
+    ) {
+        return Err(coded(
+            "INVALID_TASK_INPUT",
+            "native verification recording requires a current compiler capture",
+        ));
+    }
+    let current_status = observation.report;
     if &current_status["freshnessSeal"] != seal_before {
         return Err(coded(
             "STORE_ERROR",

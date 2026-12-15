@@ -105,9 +105,13 @@ fn capture(root: &Path, stage: Option<String>) -> io::Result<IndexGitState> {
         {
             return Err(refuse("repository HEAD changed during Git capture"));
         }
+        // A restored file can have different stat data. Git diff may otherwise
+        // refresh the index even with optional locks disabled.
         let patch = git(
             &root,
             &[
+                "-c",
+                "diff.autoRefreshIndex=false",
                 "diff",
                 "--binary",
                 "--full-index",
@@ -632,6 +636,60 @@ mod tests {
             error
                 .to_string()
                 .contains("unsupported Git conversion attributes")
+        );
+    }
+
+    #[test]
+    fn clean_capture_does_not_refresh_the_git_index_after_a_file_is_restored() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let git = |args: &[&str]| {
+            let result = Command::new("git")
+                .current_dir(root)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", root.join("no-global"))
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{args:?} {result:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "core.autocrlf", "false"]);
+        git(&["config", "diff.autoRefreshIndex", "true"]);
+        let source = root.join("001.sql");
+        let sql = "CREATE TABLE account (id INTEGER PRIMARY KEY);\n";
+        fs::write(&source, sql).unwrap();
+        git(&["add", "--", "001.sql"]);
+        git(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "base",
+        ]);
+        let expected = capture_index_git_state(root).unwrap();
+        let index = root.join(".git/index");
+        let before = fs::read(&index).unwrap();
+        fs::write(&source, "-- modified\n").unwrap();
+        assert!(
+            !capture_index_git_state(root)
+                .unwrap()
+                .tracked_patch
+                .is_empty()
+        );
+        fs::write(&source, sql).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(source)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(12_345))
+            .unwrap();
+        assert!(capture_index_git_state(root).unwrap() == expected);
+        assert!(
+            fs::read(index).unwrap() == before,
+            "Git index bytes changed during capture"
         );
     }
 

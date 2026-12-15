@@ -84,9 +84,12 @@ pub(super) struct Evidence {
 }
 
 #[cfg(feature = "native-analysis-preview")]
-struct NativeReplay {
-    config_version: u64,
-    version: String,
+enum NativeReplay {
+    Compiler {
+        config_version: u64,
+        version: String,
+    },
+    AuthoredSql,
 }
 
 #[cfg(feature = "native-analysis-preview")]
@@ -126,10 +129,17 @@ impl NativeReplay {
         if seal["headAtCapture"] != head || seal["indexedAt"] != plane["capturedAt"] {
             return None;
         }
+        use super::status::LiveCapture;
+        let captured = match observed.capture.as_ref()? {
+            LiveCapture::AuthoredSql(sql) => {
+                return (status["verdict"] == "FRESH" && sql.matches(plane, config, seal))
+                    .then_some(Self::AuthoredSql);
+            }
+            LiveCapture::Compiler { inputs, .. } => inputs,
+        };
         let engine = super::super::backend::pinned().ok()?;
         // A stored hash cannot substitute for a live capture. Use the one
         // taken for this status, then replay all sources with the pinned engine.
-        let captured = observed.capture.as_ref()?;
         if captured.request["config"] != *config
             || captured.manifest["config"] != *config
             || seal["analysisInputHash"] != captured.input_hash
@@ -157,7 +167,7 @@ impl NativeReplay {
         {
             return None;
         }
-        Some(Self {
+        Some(Self::Compiler {
             config_version,
             version: format!("7.1.0-dev/{}", engine.identity()),
         })
@@ -190,13 +200,17 @@ impl Evidence {
 
     pub(super) fn admitted(&self, version: &Value, scope: &Value, kind: &str) -> bool {
         #[cfg(feature = "native-analysis-preview")]
-        if !self.reproduced()
-            || self
-                .native
-                .as_ref()
-                .is_none_or(|n| version != n.config_version)
-        {
-            return false;
+        match &self.native {
+            Some(NativeReplay::AuthoredSql) => {
+                return self.binding
+                    && version == 1
+                    && scope["language"] == "sql"
+                    && scope["dialectVersion"].is_null()
+                    && SQL.contains(&kind);
+            }
+            Some(NativeReplay::Compiler { config_version, .. })
+                if self.binding && version == *config_version => {}
+            _ => return false,
         }
         let dialect = &scope["dialectVersion"];
         #[cfg(feature = "native-analysis-preview")]
@@ -287,11 +301,7 @@ impl Evidence {
             }));
         }
         #[cfg(feature = "native-analysis-preview")]
-        if self.reproduced()
-            && self
-                .native
-                .as_ref()
-                .is_some_and(|n| version == n.config_version)
+        if matches!(self.native, Some(NativeReplay::Compiler { .. }))
             && matches!(scope["language"].as_str(), Some("markdown" | "sql"))
         {
             if completeness != "producer-declared" {
@@ -310,8 +320,10 @@ impl Evidence {
             }));
         }
         #[cfg(feature = "native-analysis-preview")]
-        if let Some(native) = &self.native
-            && version == native.config_version
+        if let Some(NativeReplay::Compiler {
+            version: producer_version,
+            ..
+        }) = &self.native
             && matches!(
                 scope["language"].as_str(),
                 Some("javascript" | "typescript")
@@ -324,7 +336,7 @@ impl Evidence {
                 json!({"schemaVersion":1,"facts":["node","edge"],"evidence":"source-lines-v1"});
             return Some(json!({
                 "language":scope["language"],"dialectVersion":"7.1.0-dev",
-                "producer":{"identity":"@semantic-context/ts-analyzer/experimental-native-r0","version":native.version},
+                "producer":{"identity":"@semantic-context/ts-analyzer/experimental-native-r0","version":producer_version},
                 "producerConfigurationDigest":config_digest,
                 "factSchemaDigest":semctx_canonical::digest_canonical(&schema).ok()?,
                 "evidenceContract":"source-lines-v1",
@@ -418,13 +430,42 @@ mod tests {
 
     #[cfg(feature = "native-analysis-preview")]
     #[test]
+    fn authored_migrations_never_grant_a_compiler_capability() {
+        let evidence = Evidence {
+            binding: true,
+            native: Some(NativeReplay::AuthoredSql),
+        };
+        let requirement = |language: &str, version: u8, kind: &str, dialect: Value| {
+            evidence.requirement(
+                &json!(version),
+                "config",
+                &json!({"language":language,"dialectVersion":dialect}),
+                kind,
+                &json!("producer-declared"),
+            )
+        };
+        let contract = requirement("sql", 1, "migration", Value::Null).unwrap();
+        assert_eq!(
+            contract["producer"]["identity"],
+            "@semantic-context/ts-analyzer"
+        );
+        assert_eq!(contract["resolutionSemantics"], "structural-source-v1");
+        assert!(requirement("sql", 2, "migration", Value::Null).is_none());
+        assert!(requirement("sql", 1, "function", Value::Null).is_none());
+        assert!(requirement("sql", 1, "migration", json!("7.1.0-dev")).is_none());
+        assert!(requirement("typescript", 1, "function", json!("7.1.0-dev")).is_none());
+        assert!(requirement("markdown", 1, "document", Value::Null).is_none());
+    }
+
+    #[cfg(feature = "native-analysis-preview")]
+    #[test]
     fn v1_structural_capabilities_require_a_matching_native_replay() {
         for (language, kind) in [("markdown", "document"), ("sql", "migration")] {
             let scope = json!({"language":language,"dialectVersion":null});
             for version in [None, Some(2), Some(1)] {
                 let evidence = Evidence {
                     binding: true,
-                    native: version.map(|config_version| NativeReplay {
+                    native: version.map(|config_version| NativeReplay::Compiler {
                         config_version,
                         version: "pinned".into(),
                     }),
@@ -455,7 +496,7 @@ mod tests {
         let version = format!("7.1.0-dev/sha256:{}", "a".repeat(64));
         let evidence = Evidence {
             binding: true,
-            native: Some(NativeReplay {
+            native: Some(NativeReplay::Compiler {
                 config_version: 2,
                 version: version.clone(),
             }),

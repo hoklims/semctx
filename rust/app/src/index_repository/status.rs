@@ -72,11 +72,41 @@ pub(crate) fn mcp_report(root: &Path) -> Value {
     }
 }
 
+#[cfg(feature = "native-analysis-preview")]
+pub(super) enum LiveCapture {
+    Compiler {
+        inputs: Box<semctx_typescript_index::CapturedAnalysisInputs>,
+        model_paths: Vec<String>,
+    },
+    AuthoredSql(super::authored_sql::Replay),
+}
+
+#[cfg(feature = "native-analysis-preview")]
+impl LiveCapture {
+    // Called after the corresponding native replay. Names in the discovery
+    // ledger alone (e.g. legacy exclusions) are never a proof of coverage.
+    pub(super) fn v1_inputs(&self) -> std::collections::BTreeSet<&str> {
+        match self {
+            Self::Compiler {
+                inputs,
+                model_paths,
+            } => inputs.manifest["files"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|file| file["path"].as_str())
+                .chain(model_paths.iter().map(String::as_str))
+                .collect(),
+            Self::AuthoredSql(sql) => sql.input_paths().collect(),
+        }
+    }
+}
+
 pub(super) struct ObservedStatus {
     pub(super) report: Value,
     pub(super) semantic_input_hash: Option<String>,
     #[cfg(feature = "native-analysis-preview")]
-    pub(super) capture: Option<semctx_typescript_index::CapturedAnalysisInputs>,
+    pub(super) capture: Option<LiveCapture>,
 }
 
 impl ObservedStatus {
@@ -246,16 +276,39 @@ pub(super) fn observe_inputs(
     } else {
         sql_edit::scope(&root, &config, &git, &snapshot, &indexed)
     };
+    #[cfg(feature = "native-analysis-preview")]
+    let authored = if config["version"] == 1
+        && sql.is_none()
+        && !ignore_stale_baseline
+        && (semantics.has_versioned_sources()
+            || indexed.inputs.semantic_model_hash != semantics.model_hash)
+        && !semctx_sql_index::legacy_sql_excluded_by_typescript(&root)
+    {
+        semctx_sql_index::observe_migration_inputs(&root, &config).ok()
+    } else {
+        None
+    };
     let read = |config: Value| {
         #[cfg(feature = "native-analysis-preview")]
         if let Some(paths) = &sql {
             return sql_edit::observe(&root, &config, paths).map(|hash| (hash, None));
         }
+        #[cfg(feature = "native-analysis-preview")]
+        if let Some(inputs) = &authored {
+            if inputs["config"] != config {
+                return Err("SQL configuration changed during observation".into());
+            }
+            semctx_sql_index::revalidate_ordinary_local(&root, inputs)
+                .map_err(|e| e.to_string())?;
+            return semctx_sql_index::analysis_input_hash(inputs)
+                .map(|hash| (hash, None))
+                .map_err(|e| e.to_string());
+        }
         let request = json!({"schemaVersion": 1, "operation": "capture", "config": config, "workers": "auto"});
         backend::capture(&request).map(|capture| (capture.input_hash.clone(), Some(capture)))
     };
     let (input_hash, captured) =
-        read(config).map_err(|error| super::coded("INVALID_TASK_INPUT", error))?;
+        read(config.clone()).map_err(|error| super::coded("INVALID_TASK_INPUT", error))?;
     let current = ObservedInputs {
         repository_root: root
             .to_str()
@@ -320,7 +373,7 @@ pub(super) fn observe_inputs(
     // SQL-only edits can explain a stale seal. They supply neither a compiler
     // capture nor a graph to any decision requiring current evidence.
     #[cfg(feature = "native-analysis-preview")]
-    if after.is_none() {
+    if sql.is_some() || authored.is_some() && report["verdict"] != "FRESH" {
         if report["verdict"] != "STALE" || report["canRunHighRiskControl"] != false {
             return Err(super::coded(
                 "GIT_ERROR",
@@ -329,6 +382,42 @@ pub(super) fn observe_inputs(
         }
         return Ok(ObservedStatus::diagnostic(report, semantic_input_hash));
     }
+    #[cfg(feature = "native-analysis-preview")]
+    let live = if let Some(observation) = authored {
+        let verified = semantics
+            .authored_sql_capture(&root, &model, git.head_commit.as_deref())
+            .filter(|s| {
+                s["files"] == observation["files"] && s["candidates"] == observation["candidates"]
+            })
+            .and_then(|sources| {
+                super::authored_sql::Inputs {
+                    root: &root,
+                    config: &config,
+                    git: &git,
+                    semantics: &semantics,
+                    model: &model,
+                    sources: &sources,
+                }
+                .replay(&report["freshnessSeal"])
+                .ok()
+            });
+        let Some(proof) = verified else {
+            return Ok(ObservedStatus::diagnostic(
+                unsealed(
+                    "INDEX_SNAPSHOT_INVALID",
+                    "the authored SQL index could not be reproduced",
+                    Value::Null,
+                ),
+                semantic_input_hash,
+            ));
+        };
+        Some(LiveCapture::AuthoredSql(proof))
+    } else {
+        after.map(|captured| LiveCapture::Compiler {
+            inputs: Box::new(captured),
+            model_paths: semantics.versioned_paths().map(str::to_owned).collect(),
+        })
+    };
     // Keep graph projection bound to the exact inputs checked above, including the
     // versioned model rather than the mutable active-change pointer.
     capture(GraphInputs {
@@ -342,7 +431,7 @@ pub(super) fn observe_inputs(
         // Move the last live capture into this observation only. The replay
         // still checks the physical inputs and repeats compiler discovery.
         #[cfg(feature = "native-analysis-preview")]
-        capture: after,
+        capture: live,
     })
 }
 

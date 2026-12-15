@@ -143,8 +143,12 @@ fn resolve_head(root: &Path) -> Result<String, Failure> {
 }
 
 fn run_git_diff(root: &Path, args: &[&str]) -> Result<Vec<u8>, Failure> {
+    let args: Vec<_> = ["-c", "diff.autoRefreshIndex=false"]
+        .into_iter()
+        .chain(args.iter().copied())
+        .collect();
     let output =
-        git_output(root, args, MAX_DIFF_BYTES).map_err(|error| coded("GIT_ERROR", error))?;
+        git_output(root, &args, MAX_DIFF_BYTES).map_err(|error| coded("GIT_ERROR", error))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
         let detail = if stderr.is_empty() {
