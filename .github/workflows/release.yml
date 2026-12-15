@@ -690,9 +690,10 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           deadline=$((SECONDS + 1800))
           error_file="$RUNNER_TEMP/npm-availability.err"
+          identity_file="$RUNNER_TEMP/npm-availability.sha"
           while (( SECONDS < deadline )); do
-            if confirmed_sha="$(npm view "semctx@$version" gitHead --fetch-retries=0 --fetch-timeout=10000 2>"$error_file")"; then
-              confirmed_sha="$(printf '%s' "$confirmed_sha" | tr -d '\r\n')"
+            if npm view "semctx@$version" gitHead --fetch-retries=0 --fetch-timeout=10000 >"$identity_file" 2>"$error_file"; then
+              confirmed_sha="$(tr -d '\r\n' <"$identity_file")"
               if [[ "$confirmed_sha" != "$GITHUB_SHA" ]]; then
                 echo "::error::NPM_IDENTITY_MISMATCH: semctx@$version does not identify $GITHUB_SHA"
                 exit 1
@@ -706,7 +707,7 @@ jobs:
               exit 0
             else
               lookup_status=$?
-              if ! grep -q 'E404' "$error_file"; then
+              if [[ $(<"$error_file") != *E404* ]]; then
                 cat "$error_file" >&2
                 echo "::error::NPM_LOOKUP_FAILED: availability was not established"
                 exit "$lookup_status"
