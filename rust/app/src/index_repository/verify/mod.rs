@@ -411,6 +411,21 @@ fn execute_verify_inner(
                     }),
                 );
             }
+        } else if status_report["canRunHighRiskControl"] == true {
+            // A fresh seal establishes input identity, not that the pinned
+            // compiler produced the snapshot used to compute this diff.
+            let observation = health::observe_with_status_mode(
+                &root,
+                recovery_mode,
+                Some((&status_report, &analyzed_semantic_hash)),
+                resolved.range.is_none() || checkout.is_some(),
+            )?;
+            if status_report["freshnessSeal"]["repositoryGraphHash"] != analyzed_facts_hash
+                || !observation.reproduced
+                || observation.report["binding"]["status"] != "valid"
+            {
+                block_unreproduced_analysis(report);
+            }
         }
     }
     if config["version"] == 2 {
@@ -706,6 +721,18 @@ fn apply_binding_gate(
     Vec::new()
 }
 
+#[cfg(feature = "native-analysis-preview")]
+fn block_unreproduced_analysis(report: &mut Value) {
+    append_finding(
+        report,
+        json!({
+            "rule":"analysis_scope_incomplete","tier":"strict","severity":"block",
+            "message":"The stored native analysis could not be reproduced on the current repository. Reindex before verification.",
+            "nodeIds":[],"locations":[]
+        }),
+    );
+}
+
 fn apply_health_preflight(
     report: &mut Value,
     root: &Path,
@@ -718,14 +745,7 @@ fn apply_health_preflight(
     // Even a valid historical binding cannot authorize excluded or empty diffs.
     #[cfg(feature = "native-analysis-preview")]
     if !observation.reproduced || health["binding"]["status"] != "valid" {
-        append_finding(
-            report,
-            json!({
-                "rule":"analysis_scope_incomplete","tier":"strict","severity":"block",
-                "message":"The stored native analysis could not be reproduced on the current repository. Reindex before verification.",
-                "nodeIds":[],"locations":[]
-            }),
-        );
+        block_unreproduced_analysis(report);
         return Ok(());
     }
     let Some(candidates) = health["candidates"].as_array() else {

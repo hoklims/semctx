@@ -410,12 +410,39 @@ def run_task_cases(cli, sandbox, env, command, require, cases=None):
             (ROOT / "packages/core/src/config-defaults-v1.json").read_bytes()))
         git(root, "add", ".")
         git(root, "commit", "-qm", "Booking replay witness")
+        base = git(root, "rev-parse", "HEAD")
+        path = "src/app/notification-templates.ts"
+        notification = root / path
+        copy = notification.read_text(encoding="utf-8")
+        require(copy.count("See you soon!") == 1, "booking notification fixture changed")
+        write(notification, copy.replace("See you soon!", "Thank you!"))
+        git(root, "add", path)
+        git(root, "commit", "-qm", "Edit booking notification copy")
+        revisions = ("--base", base, "--head", git(root, "rev-parse", "HEAD"))
         run(root, "index", "--json")
         text = "Fix overbooking when reservations are confirmed concurrently"
         frame = run(root, "task", "create", "--text", text, "--mode", "bugfix", "--json")
         prepared = run(root, "context", "prepare", frame["id"], "--json")
         require(prepared["recommendedReads"], "mixed v1 positive control failed")
+
+        def verify_replay(valid):
+            db = root / ".semctx/semctx.db"
+            before = digest(db)
+            for args, changes in [(revisions, [path]), ((), [])]:
+                result = run(root, "verify", "diff", *args, "--format", "json", expected=0 if valid else 3)
+                require(result["changedFiles"] == changes, "unexpected booking diff")
+                if valid:
+                    require(result["verdict"] == "PASS", "valid booking replay refused")
+                else:
+                    require(result["verdict"] == "BLOCK" and any(
+                        f["rule"] == "analysis_scope_incomplete" and f["severity"] == "block"
+                        and "could not be reproduced" in f["message"] for f in result["findings"]
+                    ), "unreproduced v1 analysis did not block verification")
+                require(digest(db) == before, "verification changed the booking index")
+
+        verify_replay(True)
         reject_replay(root, text, frame)
+        verify_replay(False)
 
     def reject_replay(root, text, frame):
         def hashed(value):
