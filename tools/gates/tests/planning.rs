@@ -99,6 +99,15 @@ impl Repo {
             .args(["--base", &self.base])
             .env("PATH", path)
             .env("SEMCTX_TEST_TOOL_LOG", self.outer.join("tools.log"))
+            .env("CARGO_NET_OFFLINE", "true")
+            .env(
+                "CARGO_TARGET_DIR",
+                self.outer.join(if root.is_absolute() {
+                    "absolute-target"
+                } else {
+                    "relative-target"
+                }),
+            )
             .output()
             .unwrap()
     }
@@ -740,6 +749,23 @@ fn aggregate_rejects_missing_receipts() {
 #[test]
 fn verify_pr_resolves_relative_root_once_for_all_actions() {
     let repository = Repo::new();
+    // The local gate now requires positive libtest evidence for these two
+    // tools. Exercise real, locked, dependency-free crates for both paths.
+    for name in ["t00-ts7-oracle-q-extraction", "t00-ts7-oracle-sem-c"] {
+        repository.write(
+            &format!("tools/{name}/Cargo.toml"),
+            &format!("[package]\nname=\"{name}\"\nversion=\"0.1.0\"\nedition=\"2024\"\n"),
+        );
+        repository.write(
+            &format!("tools/{name}/Cargo.lock"),
+            &format!("version = 4\n\n[[package]]\nname = \"{name}\"\nversion = \"0.1.0\"\n"),
+        );
+        repository.write(
+            &format!("tools/{name}/src/lib.rs"),
+            "#[test] fn fixture() {}\n",
+        );
+    }
+    repository.commit();
     let absolute = repository.verify_pr(&repository.root);
     assert!(
         absolute.status.success(),
@@ -759,6 +785,16 @@ fn verify_pr_resolves_relative_root_once_for_all_actions() {
     let tools = fs::read_to_string(repository.outer.join("tools.log")).unwrap();
     for tool in ["bun", "python", "cargo"] {
         assert!(tools.lines().any(|line| line == tool), "{tools}");
+    }
+    for op in ["metadata", "test"] {
+        for name in ["q-extraction", "sem-c"] {
+            let expected = format!("real {op} tools/t00-ts7-oracle-{name}/Cargo.toml");
+            assert_eq!(
+                tools.lines().filter(|line| *line == expected).count(),
+                1,
+                "{tools}"
+            );
+        }
     }
 }
 

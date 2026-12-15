@@ -1,3 +1,4 @@
+mod oracle_receipts;
 use semctx_gates::{Result, plan, process, receipt, rust_workspace};
 use std::{
     collections::BTreeMap,
@@ -52,15 +53,18 @@ fn main_result(args: &[String]) -> Result<u8> {
         .canonicalize()
         .map_err(|e| e.to_string())?;
     let (value, code) = match operation.as_str() {
-        "rust-test" => {
+        "rust-test" | "rust-oracle-test" => native_tests(&root, operation, opts)?,
+        "verify-oracle-receipts" => {
+            let plan: plan::Plan = read_json(Path::new(&take(&mut opts, "--plan")?))?;
+            let dir = PathBuf::from(take(&mut opts, "--reports")?);
             if !opts.is_empty() {
                 return Err("unknown option".into());
             }
-            let report = rust_workspace::test(&root)?;
-            let code = if report.status == "failed" { 1 } else { 0 };
+            plan::validate(&root, &plan)?;
+            let runs = oracle_receipts::verify(&plan, &dir)?;
             (
-                serde_json::to_value(report).map_err(|e| e.to_string())?,
-                code,
+                serde_json::json!({"status":"passed","plan":plan.plan_id,"runs":runs}),
+                0,
             )
         }
         "ci-plan" => {
@@ -124,6 +128,45 @@ fn main_result(args: &[String]) -> Result<u8> {
     writeln!(lock).map_err(|e| e.to_string())?;
     lock.flush().map_err(|e| e.to_string())?;
     Ok(code)
+}
+fn native_tests(
+    root: &Path,
+    op: &str,
+    mut opts: BTreeMap<String, String>,
+) -> Result<(serde_json::Value, u8)> {
+    let oracle = op == "rust-oracle-test";
+    let select = if oracle {
+        Some(take(&mut opts, "--manifest-path")?)
+    } else {
+        None
+    };
+    let plan = if oracle {
+        opts.remove("--plan")
+            .map(|p| checked_plan(root, Path::new(&p)))
+            .transpose()?
+    } else {
+        None
+    };
+    if !opts.is_empty() {
+        return Err("unknown option".into());
+    }
+    let report = match &select {
+        Some(path) => rust_workspace::test_oracle(root, path)?,
+        None => rust_workspace::test(root)?,
+    };
+    let code = if report.status == "failed" { 1 } else { 0 };
+    let value = if let Some(plan) = plan {
+        plan::validate(root, &plan)?;
+        oracle_receipts::wrap(&plan, report)?
+    } else {
+        serde_json::to_value(report).map_err(|e| e.to_string())?
+    };
+    Ok((value, code))
+}
+fn checked_plan(root: &Path, file: &Path) -> Result<plan::Plan> {
+    let plan = read_json(file)?;
+    plan::validate(root, &plan)?;
+    Ok(plan)
 }
 fn verify_pr(args: &[String]) -> Result<u8> {
     let mut root = std::env::current_dir().map_err(|e| e.to_string())?;
@@ -255,7 +298,26 @@ fn report_routing_failures(stdout: &str) {
     }
 }
 
+fn rust_failure_output<'a>(action: &receipt::Action, stdout: &'a str) -> std::borrow::Cow<'a, str> {
+    if action
+        .argv
+        .get(1)
+        .is_some_and(|op| op == "rust-oracle-test")
+        && let Ok(report) = serde_json::from_str::<rust_workspace::Report>(stdout)
+    {
+        return report
+            .runs
+            .into_iter()
+            .map(|step| step.outcome.stdout)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .into();
+    }
+    stdout.into()
+}
+
 fn report_rust_failures(action: &receipt::Action, stdout: &str) {
+    let stdout = rust_failure_output(action, stdout);
     let manifest = action
         .argv
         .windows(2)
@@ -304,6 +366,17 @@ fn execute_actions(root: &Path, actions: Vec<receipt::Action>, release: bool) ->
                 .exit_code
                 .filter(|c| *c > 0 && *c < 256)
                 .unwrap_or(1) as u8);
+        }
+        if action
+            .argv
+            .get(1)
+            .is_some_and(|op| op == "rust-oracle-test")
+        {
+            let mut args = options(&action.argv[2..])?;
+            let path = take(&mut args, "--manifest-path")?;
+            let report: rust_workspace::Report =
+                serde_json::from_str(&outcome.stdout).map_err(|e| e.to_string())?;
+            rust_workspace::check_oracle_report(&report, &path)?;
         }
         if release && action.label == "native product tests" {
             let report: serde_json::Value =
@@ -356,5 +429,28 @@ fn main() -> ExitCode {
             );
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod oracle_diagnostics {
+    use super::*;
+
+    #[test]
+    fn nested_oracle_test_names_reach_release_diagnostics() {
+        let mut action = receipt::Action {
+            label: "Rust tests".into(),
+            argv: vec!["gate".into(), "rust-oracle-test".into()],
+            timeout_ms: 60_000,
+            output_cap: 1024,
+        };
+        let failing = "test projection::exact_span ... FAILED\n";
+        let value = serde_json::json!({"schema":1,"status":"failed","message":"suite failed","manifests":[],"discovery":[],"runs":[{"action":action,"outcome":{
+            "kind":"exit","exit_code":101,"duration_ms":42,"stdout":failing,"stderr":"",
+            "stdout_bytes":failing.len(),"stderr_bytes":0,"stdout_hash":semctx_gates::digest(failing),"stderr_hash":semctx_gates::digest("")
+        }}]}).to_string();
+        assert_eq!(rust_failure_output(&action, &value), failing);
+        action.argv = vec!["cargo".into(), "test".into()];
+        assert_eq!(rust_failure_output(&action, failing), failing);
     }
 }

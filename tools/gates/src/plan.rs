@@ -367,6 +367,7 @@ pub fn create(root: &Path, base: &str, head: &str) -> Result<Plan> {
             include_str!("main.rs"),
             include_str!("lib.rs"),
             include_str!("rust_workspace.rs"),
+            include_str!("oracle_receipts.rs"),
             include_str!("os_boundaries.rs"),
             include_str!("../Cargo.toml"),
             include_str!("../Cargo.lock")
