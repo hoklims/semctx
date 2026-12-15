@@ -2191,10 +2191,7 @@ fn analyze_for_output(
             subjects.push(subject);
         }
     }
-    let artifact_identity = identity::digest_bytes(
-        &std::fs::read(std::env::current_exe().map_err(|error| error.to_string())?)
-            .map_err(|error| error.to_string())?,
-    );
+    let artifact_identity = executable_id()?;
     let test_dynamic_import_keys = dynamic_imports
         .into_iter()
         .map(|(path, line, specifier)| format!("{path}:{line}:{specifier}"))
@@ -2214,6 +2211,22 @@ fn analyze_for_output(
     }
     Ok(observed)
 }
+
+// Each observation reads its own executable through EOF. Bound the scratch
+// space independently of the executable size and never cache the digest.
+fn executable_id() -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::BufReader;
+
+    let file = std::env::current_exe()
+        .and_then(std::fs::File::open)
+        .map_err(|error| error.to_string())?;
+    let mut reader = BufReader::with_capacity(128 * 1024, file);
+    let mut digest = Sha256::new();
+    std::io::copy(&mut reader, &mut digest).map_err(|error| error.to_string())?;
+    Ok(format!("sha256:{:x}", digest.finalize()))
+}
+
 fn additional_observation(args: &[String]) -> Result<Option<serde_json::Value>, String> {
     let Some(mode) = args.get(1).map(String::as_str).filter(|mode| {
         matches!(
@@ -2345,10 +2358,7 @@ fn additional_observation(args: &[String]) -> Result<Option<serde_json::Value>, 
             &serde_json::to_value(sdk).map_err(|error| error.to_string())?
         ));
     }
-    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    observed["producer_artifact_id"] = serde_json::json!(identity::digest_bytes(
-        &std::fs::read(executable).map_err(|error| error.to_string())?
-    ));
+    observed["producer_artifact_id"] = serde_json::json!(executable_id()?);
     if matches!(mode, "--extract-worker" | "--extract-parallel") {
         observed["producer_process_id"] = serde_json::json!(std::process::id());
     }
