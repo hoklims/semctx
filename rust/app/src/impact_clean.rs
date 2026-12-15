@@ -18,6 +18,9 @@ use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
+#[cfg(all(feature = "native-only", any(unix, windows)))]
+mod typescript;
+
 pub(crate) enum Outcome {
     Report(String),
     RangeRefused(crate::verify_clean::range::Refusal),
@@ -152,10 +155,15 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         });
     let report = match report {
         Some(report) => report,
-        None => match observe_committed_sql_addition(root, &source)? {
-            Ok(report) => report,
-            Err(refusal) => return Some(Outcome::RangeRefused(refusal)),
-        },
+        None => {
+            let result = observe_committed_sql_addition(root, &source);
+            #[cfg(all(feature = "native-only", any(unix, windows)))]
+            let result = result.or_else(|| typescript::observe(root, &source).map(Ok));
+            match result? {
+                Ok(report) => report,
+                Err(refusal) => return Some(Outcome::RangeRefused(refusal)),
+            }
+        }
     };
     let json = if as_json || output.is_some() {
         Some(serde_json::to_string_pretty(&report).ok()?)
@@ -271,13 +279,36 @@ fn render_text(report: &Value, color: bool) -> Option<String> {
             "possiblyAffected",
         ),
     ] {
+        let targets = report[key].as_array()?;
         writeln!(
             output,
-            "\n{}\n{}",
-            heading(&format!("{title} ({})", report[key].as_array()?.len())),
-            dim("  none found (not a statement of absence)"),
+            "\n{}",
+            heading(&format!("{title} ({})", targets.len()))
         )
         .ok()?;
+        if targets.is_empty() {
+            writeln!(
+                output,
+                "{}",
+                dim("  none found (not a statement of absence)")
+            )
+            .ok()?;
+        }
+        for target in targets {
+            let name = target["name"].as_str()?;
+            let file = target["file"]
+                .as_str()
+                .map(|path| dim(&format!(" {path}")))
+                .unwrap_or_default();
+            let reason = target["reason"].as_str()?;
+            let distance = target["distance"].as_u64()?;
+            writeln!(
+                output,
+                "  {name}{file} {}",
+                dim(&format!("[{reason}, d={distance}]"))
+            )
+            .ok()?;
+        }
     }
     let claims = report["exposedClaims"].as_array()?;
     if !claims.is_empty() {
@@ -298,10 +329,14 @@ fn render_text(report: &Value, color: bool) -> Option<String> {
         )
         .ok()?;
         for gap in unresolved {
-            let at = gap["file"].as_str().or_else(|| gap["nodeId"].as_str())?;
+            let at = gap["file"]
+                .as_str()
+                .or_else(|| gap["nodeId"].as_str())
+                .map(|location| format!(" {location}"))
+                .unwrap_or_default();
             writeln!(
                 output,
-                "  {} {} {at} {}",
+                "  {} {}{at} {}",
                 dim("?"),
                 gap["code"].as_str()?,
                 dim(&format!("— {}", gap["detail"].as_str()?))

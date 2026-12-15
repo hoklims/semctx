@@ -10,6 +10,10 @@ use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Output};
 
+#[cfg(any(unix, windows))]
+#[path = "index_read/impact_typescript.rs"]
+mod impact_typescript;
+
 fn native_bin_dir() -> &'static Path {
     static PAYLOAD: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
     PAYLOAD
