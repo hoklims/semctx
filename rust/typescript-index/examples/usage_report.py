@@ -158,6 +158,17 @@ def check_projects(result, plan, files):
     return rows
 
 
+def check_ci_subject(receipt, suffix):
+    # The comparison checks out the PR head. GITHUB_SHA names the synthetic merge on that event.
+    if os.environ.get("GITHUB_EVENT_NAME") == "pull_request":
+        expected = read(Path(os.environ["GITHUB_EVENT_PATH"]))["pull_request"]["head"]["sha"]
+    else:
+        expected = os.environ.get("GITHUB_SHA")
+    check(receipt["dirty"] is False and suffix == SUFFIX
+          and receipt["source"] == expected == git(ROOT, "rev-parse", "HEAD"),
+          "wrong CI subject")
+
+
 def summarize(folder, self_path, projects=None, plan=None):
     receipt = read(folder / "ordinary-contract.json")
     check(receipt["producers"] == checker_hashes("check_ordinary.py", "check_mixed_regressions.py",
@@ -182,9 +193,7 @@ def summarize(folder, self_path, projects=None, plan=None):
           and all(re.fullmatch("[0-9a-f]{64}", digest_value) for digest_value in files.values()),
           "wrong reference revision or runtime")
     if os.environ.get("GITHUB_ACTIONS") == "true":
-        check(not receipt["dirty"] and suffix == SUFFIX
-              and receipt["source"] == os.environ.get("GITHUB_SHA") == git(ROOT, "rev-parse", "HEAD"),
-              "wrong CI subject")
+        check_ci_subject(receipt, suffix)
     check(all(receipt[k] is True for k in ("consumer", "bookingTypescript", "bookingFull"))
           and all(data[k]["match"] is True for k in ("consumer", "booking", "booking-full")),
           "consumer or booking mismatch")

@@ -14,7 +14,52 @@ import check_ordinary
 from check_projects import MODULES, check_change, check_context, plan_digest, validate_plan
 from compare_native import checker_hashes, digest
 from qualify_bundle import FILES, SUFFIX, check_index_tests, check_report, inventory
-from usage_report import BASE, TASKS, check_booking, check_projects, check_self, check_suite, compare_rows, markdown
+from usage_report import (BASE, TASKS, check_booking, check_ci_subject, check_projects, check_self, check_suite,
+                          compare_rows, markdown)
+
+
+class ComparisonSubject(unittest.TestCase):
+    def test_pull_request_requires_the_event_head_even_when_the_merge_matches(self):
+        head, merge = "a" * 40, "b" * 40
+        with tempfile.TemporaryDirectory() as temporary, patch("usage_report.git", return_value=head) as git:
+            path = Path(temporary) / "event.json"
+            env = {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_EVENT_PATH": str(path), "GITHUB_SHA": merge}
+            receipt = {"source": head, "dirty": False}
+            with patch.dict(os.environ, env):
+                path.write_text(json.dumps({"pull_request": {"head": {"sha": head}}}), encoding="utf-8")
+                check_ci_subject(receipt, SUFFIX)
+                with self.assertRaisesRegex(ValueError, "wrong CI subject"):
+                    check_ci_subject(dict(receipt, source=merge), SUFFIX)
+                git.return_value = merge
+                with self.assertRaisesRegex(ValueError, "wrong CI subject"):
+                    check_ci_subject(receipt, SUFFIX)
+                with self.assertRaisesRegex(ValueError, "wrong CI subject"):
+                    check_ci_subject(dict(receipt, source=merge), SUFFIX)
+                git.return_value = head
+                os.environ["GITHUB_SHA"] = head
+                for bad in (merge, head[:8], None):
+                    path.write_text(json.dumps({"pull_request": {"head": {"sha": bad}}}), encoding="utf-8")
+                    with self.subTest(bad=bad), self.assertRaises(ValueError):
+                        check_ci_subject(receipt, SUFFIX)
+                path.write_text("{}", encoding="utf-8")
+                with self.assertRaises(KeyError):
+                    check_ci_subject(receipt, SUFFIX)
+                path.unlink()
+                with self.assertRaises(FileNotFoundError):
+                    check_ci_subject(receipt, SUFFIX)
+
+    def test_push_still_requires_the_triggering_commit_clean_source_and_native_platform(self):
+        head = "a" * 40
+        env = {"GITHUB_EVENT_NAME": "push", "GITHUB_SHA": head}
+        receipt = {"source": head, "dirty": False}
+        with patch.dict(os.environ, env), patch("usage_report.git", return_value=head):
+            check_ci_subject(receipt, SUFFIX)
+            for bad, suffix in [(dict(receipt, dirty=True), SUFFIX), (receipt, "" if SUFFIX else ".exe")]:
+                with self.assertRaisesRegex(ValueError, "wrong CI subject"):
+                    check_ci_subject(bad, suffix)
+            os.environ["GITHUB_SHA"] = "b" * 40
+            with self.assertRaisesRegex(ValueError, "wrong CI subject"):
+                check_ci_subject(receipt, SUFFIX)
 
 
 class MixedExecution(unittest.TestCase):
