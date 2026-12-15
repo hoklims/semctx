@@ -1,10 +1,8 @@
-use super::{
-    csv_list, emit_error, ensure_real_dir, normalize_change_id, print_json, resolve_root,
-    write_atomic_regular,
-};
+use super::{csv_list, emit_error, ensure_real_dir, normalize_change_id, print_json, resolve_root};
 use crate::index_repository;
 use crate::semantic_check::compare_semantic_text;
 use crate::semantic_check::general::RepositoryLinkIndex;
+use crate::semantic_slice::source_tree::changes::Pointer;
 use crate::semantic_slice::{ObservedModel, string, strings, values};
 use semctx_cli_args::ParsedArgs;
 use semctx_index_snapshot::{
@@ -13,7 +11,6 @@ use semctx_index_snapshot::{
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 const VALID_LIFECYCLES: &[&str] = &[
@@ -133,6 +130,24 @@ fn run_open(args: &ParsedArgs<'_>) -> i32 {
         Err(error) => return emit_error("INVALID_TASK_INPUT", error),
     };
     let id = normalize_change_id(raw_id);
+    if crate::semantic_slice::change_inspect::change_id(&id)
+        .flatten()
+        .is_none()
+    {
+        return emit_error("INVALID_TASK_INPUT", format!("invalid change id: {raw_id}"));
+    }
+    let observed = match ObservedModel::read(&root) {
+        Ok(model) => model,
+        Err(error) => return emit_error("SEMANTIC_MODEL_INVALID", format!("{error:?}")),
+    };
+    if observed.model.changes.contains_key(&id)
+        || change_file_path(&root, &id).symlink_metadata().is_ok()
+    {
+        return emit_error(
+            "INVALID_TASK_INPUT",
+            format!("change {id} already exists; use change update"),
+        );
+    }
     let lifecycle = if args.flag_bool("draft") {
         "draft"
     } else {
@@ -164,18 +179,18 @@ fn run_open(args: &ParsedArgs<'_>) -> i32 {
         return emit_error("IO_ERROR", error.to_string());
     }
     let rendered = render_change_sem(&contract);
-    if let Err(error) = write_atomic_regular(&file_path, rendered.as_bytes()) {
-        return emit_error("IO_ERROR", error.to_string());
-    }
-    if lifecycle == "active" {
+    let pointer = if lifecycle == "active" {
         let working = root.join(".semctx/working");
         if let Err(error) = ensure_real_dir(&working) {
             return emit_error("IO_ERROR", error.to_string());
         }
-        let pointer = working.join("active-change.sem");
-        if let Err(error) = write_atomic_regular(&pointer, rendered.as_bytes()) {
-            return emit_error("IO_ERROR", error.to_string());
-        }
+        Pointer::Set(&rendered)
+    } else {
+        Pointer::Keep
+    };
+    let relative = format!(".semctx/semantic/changes/{id}.sem");
+    if let Err(error) = observed.publish_change(&root, &relative, &rendered, pointer) {
+        return emit_error("IO_ERROR", error.to_string());
     }
     if args.flag_bool("json") {
         return print_json(&json!({
@@ -293,20 +308,30 @@ fn run_update(args: &ParsedArgs<'_>) -> i32 {
         "repositoryLinks": link_values,
         "tags": tags,
     });
-    let file_path = change_file_path(&root, &id);
+    let document = match observed.change_source(&id) {
+        Ok(Some(document)) => document,
+        Ok(None) => {
+            return emit_error(
+                "INVALID_TASK_INPUT",
+                format!("no versioned change contract for {id}"),
+            );
+        }
+        Err(error) => return emit_error("SEMANTIC_MODEL_INVALID", error),
+    };
     let rendered = render_change_sem(&updated);
-    if let Err(error) = write_atomic_regular(&file_path, rendered.as_bytes()) {
-        return emit_error("IO_ERROR", error.to_string());
-    }
-    let pointer = root.join(".semctx/working/active-change.sem");
-    if let Ok(content) = fs::read_to_string(&pointer)
-        && content.lines().any(|line| {
-            line.trim()
-                .strip_prefix("change ")
-                .is_some_and(|rest| rest.trim() == id)
-        })
-        && let Err(error) = write_atomic_regular(&pointer, rendered.as_bytes())
+    let source = match document.update(&rendered) {
+        Ok(text) => text,
+        Err(error) => return emit_error("SEMANTIC_MODEL_INVALID", error),
+    };
+    let pointer = if observed
+        .active_change()
+        .is_some_and(|change| change["id"] == id)
     {
+        Pointer::Set(&rendered)
+    } else {
+        Pointer::Keep
+    };
+    if let Err(error) = observed.publish_change(&root, document.path, &source, pointer) {
         return emit_error("IO_ERROR", error.to_string());
     }
     if args.flag_bool("json") {
@@ -867,6 +892,10 @@ fn run_close(args: &ParsedArgs<'_>) -> Option<i32> {
         return None;
     }
     let id = normalize_change_id(raw_id);
+    let observed = match ObservedModel::read(&root) {
+        Ok(model) => model,
+        Err(error) => return Some(emit_error("SEMANTIC_MODEL_INVALID", format!("{error:?}"))),
+    };
     let superseded = args.flag_bool("superseded");
     let next_lifecycle = if superseded {
         "superseded"
@@ -891,31 +920,30 @@ fn run_close(args: &ParsedArgs<'_>) -> Option<i32> {
         }
         "verified"
     };
-    let observed = match ObservedModel::read(&root) {
-        Ok(model) => model,
-        Err(error) => return Some(emit_error("SEMANTIC_MODEL_INVALID", format!("{error:?}"))),
+    let document = match observed.change_source(&id) {
+        Ok(Some(document)) => document,
+        Ok(None) => {
+            return Some(emit_error(
+                "INVALID_TASK_INPUT",
+                format!("no versioned change contract for {id}"),
+            ));
+        }
+        Err(error) => return Some(emit_error("SEMANTIC_MODEL_INVALID", error)),
     };
-    let Some(existing) = observed.model.changes.get(&id) else {
-        return Some(emit_error(
-            "INVALID_TASK_INPUT",
-            format!("no change contract \"{id}\""),
-        ));
+    let source = match document.close(next_lifecycle) {
+        Ok(text) => text,
+        Err(error) => return Some(emit_error("SEMANTIC_MODEL_INVALID", error)),
     };
-    let mut closed = existing.clone();
-    closed["lifecycle"] = json!(next_lifecycle);
-    let file_path = change_file_path(&root, &id);
-    if let Err(error) = write_atomic_regular(&file_path, render_change_sem(&closed).as_bytes()) {
-        return Some(emit_error("IO_ERROR", error.to_string()));
-    }
-    let pointer = root.join(".semctx/working/active-change.sem");
-    if let Ok(content) = fs::read_to_string(&pointer)
-        && content.lines().any(|line| {
-            line.trim()
-                .strip_prefix("change ")
-                .is_some_and(|rest| rest.trim() == id)
-        })
+    let pointer = if observed
+        .active_change()
+        .is_some_and(|change| change["id"] == id)
     {
-        let _ = fs::remove_file(&pointer);
+        Pointer::Clear
+    } else {
+        Pointer::Keep
+    };
+    if let Err(error) = observed.publish_change(&root, document.path, &source, pointer) {
+        return Some(emit_error("IO_ERROR", error.to_string()));
     }
     if args.flag_bool("json") {
         return Some(print_json(

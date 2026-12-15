@@ -333,20 +333,20 @@ fn closing_contract<'a>(
     }
     let filename = format!("{id}.sem");
     let relative = format!(".semctx/semantic/changes/{filename}");
-    let (_, versioned) = observed
-        .inputs
-        .versioned
-        .iter()
-        .find(|(path, _)| path == &relative)?;
+    let document = observed.change_source(id).ok()??;
+    if document.path != relative {
+        return None;
+    }
+    let versioned = document.text;
     let active = observed.inputs.active.as_deref()?;
-    if !basis.requires_recording() {
-        let declarations = super::parse_document(&relative, versioned)?;
-        let [(true, prior)] = declarations.as_slice() else {
-            return None;
-        };
-        if prior["id"] != id || prior["lifecycle"] != "active" {
-            return None;
-        }
+    // This writer replaces the whole file. A mixed document must use
+    // the source-preserving CLI path or refuse publication.
+    let declarations = super::parse_document(&relative, versioned)?;
+    let [(true, prior)] = declarations.as_slice() else {
+        return None;
+    };
+    if prior["id"] != id || prior["lifecycle"] != "active" {
+        return None;
     }
     contract["lifecycle"] = json!(basis.lifecycle());
     let replacement = super::format_cli::canonical_source(vec![(true, contract.clone())]);

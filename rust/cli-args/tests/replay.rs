@@ -2,6 +2,21 @@ use semctx_cli_args::parse_args;
 use serde_json::{Value, json};
 
 #[test]
+fn list_occurrences_do_not_change_scalar_or_duplicate_reporting() {
+    let args = parse_args(&["--tag=a", "--other", "--tag", "--tag", "b", "--tag=a"]);
+    assert_eq!(
+        args.flag_values("tag")
+            .map(|v| v.as_str())
+            .collect::<Vec<_>>(),
+        [Some("a"), None, Some("b"), Some("a")]
+    );
+    assert_eq!(args.flags().len(), 2);
+    assert_eq!(args.flag_string("tag"), Some("a"));
+    assert_eq!(args.duplicate_flags(), &["tag"]);
+    assert_eq!(args.flag_values("absent").count(), 0);
+}
+
+#[test]
 fn replays_the_recorded_typescript_argument_contract() {
     for (index, line) in include_str!("cases.jsonl").lines().enumerate() {
         let record: Value = serde_json::from_str(line).unwrap();

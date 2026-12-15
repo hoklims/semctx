@@ -49,7 +49,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         && !args.flags().iter().any(|(name, _)| *name == "json")
         && !std::io::IsTerminal::is_terminal(&io::stdout());
     if (!as_json && !plain_output)
-        || !args.duplicate_flags().is_empty()
+        || !crate::general_cli::valid_change_options(&args)
         || args.flags().iter().any(|(key, _)| {
             !matches!(
                 *key,
@@ -99,15 +99,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let anchor = semctx_index_write::FirstIndexWorkspace::from_root(&root).ok()?;
     #[cfg(windows)]
     let root = anchor.root_path();
-    let list = |key| {
-        args.flag_string(key)
-            .into_iter()
-            .flat_map(|value| value.split(','))
-            .map(model::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned)
-            .collect()
-    };
+    let list = |key| crate::general_cli::csv_list(&args, key);
     let patch = Patch {
         statement: args.flag_string("statement").map(str::to_owned),
         lifecycle: args.flag_string("status").map(str::to_owned),
@@ -271,17 +263,16 @@ fn versioned_source<'a>(
     filename: &str,
 ) -> Option<Option<&'a str>> {
     let relative = format!("{CHANGES}/{filename}");
-    if let Some((_, source)) = observed
-        .inputs
-        .versioned
-        .iter()
-        .find(|(file, _)| file == &relative)
-    {
+    if let Some(document) = observed.change_source(id).ok()? {
+        if document.path != relative {
+            return None;
+        }
+        let source = document.text;
         let declarations = parse_document(&relative, source)?;
         let [(true, contract)] = declarations.as_slice() else {
             return None;
         };
-        return (contract["id"] == id).then_some(Some(source.as_str()));
+        return (contract["id"] == id).then_some(Some(source));
     }
     observed.inputs.versioned.is_empty().then_some(None)
 }

@@ -93,6 +93,9 @@ pub(crate) use platform::{discard_owned_stage_entry, file_identity};
 #[cfg(all(unix, feature = "native-only"))]
 pub(crate) use platform::{ReportIncumbent, publish_observed};
 
+#[cfg(all(windows, feature = "native-only"))]
+pub(crate) use platform::replace_checked;
+
 #[cfg(all(unix, feature = "native-only"))]
 #[derive(Debug)]
 pub(crate) enum ObservedPublicationError {
@@ -1441,6 +1444,15 @@ mod platform {
     }
 
     pub(super) fn replace(root: &Path, target: &Path, contents: &[u8]) -> Result<(), OutputError> {
+        replace_checked(root, target, contents, || Ok(()))
+    }
+
+    pub(crate) fn replace_checked(
+        root: &Path,
+        target: &Path,
+        contents: &[u8],
+        check: impl FnOnce() -> io::Result<()>,
+    ) -> Result<(), OutputError> {
         if !ordinary(target) {
             return Err(unsupported_path());
         }
@@ -1478,6 +1490,7 @@ mod platform {
         }
         temporary.write_all(contents)?;
         no_link(target)?;
+        check()?;
         // MoveFileEx(MOVEFILE_REPLACE_EXISTING) returns ERROR_ACCESS_DENIED (5) when the destination is open. FileRenameInfoEx with POSIX semantics replaces it and leaves that handle on the old bytes.
         publish_over_open_reader(temporary.as_file(), temporary.path(), target)?;
         Ok(())
