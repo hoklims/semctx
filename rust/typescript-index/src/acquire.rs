@@ -13,7 +13,7 @@ mod partial;
 pub(crate) use partial::retain_mixed;
 
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
-const MAX_CAPTURE_BYTES: usize = 8 * MAX_FILE_BYTES as usize;
+pub(crate) const MAX_CAPTURE_BYTES: usize = 8 * MAX_FILE_BYTES as usize;
 const MAX_ENTRIES: usize = 2048;
 const MAX_DEPTH: usize = 32;
 const EXCLUDED: &[&str] = &[

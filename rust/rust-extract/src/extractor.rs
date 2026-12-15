@@ -45,15 +45,134 @@ fn text(input: &[u16], node: Node<'_>) -> String {
     String::from_utf16_lossy(&input[node.start_byte() / 2..node.end_byte() / 2])
 }
 
-fn attributes(input: &[u16], node: Node<'_>) -> Vec<(String, Value)> {
+#[derive(Clone, Copy, Default)]
+struct IndexContext {
+    conditional: bool,
+    test: bool,
+}
+
+enum Guard {
+    TestFunction,
+    TestConfig,
+    Conditional,
+}
+
+fn single_argument(input: &[u16], args: Node<'_>, expected: &str) -> bool {
+    let mut cursor = args.walk();
+    let mut tokens = args.children(&mut cursor).filter(|n| !n.is_extra());
+    tokens.next().is_some_and(|n| n.kind() == "(")
+        && tokens
+            .next()
+            .is_some_and(|n| n.kind() == "identifier" && text(input, n) == expected)
+        && tokens.next().is_some_and(|n| n.kind() == ")")
+        && tokens.next().is_none()
+}
+
+// Enabling rustdoc's doc_cfg feature does not conditionally remove code.
+// Recognize only that single attribute. A nested predicate is one token
+// tree, so only a top-level comma can end it. Other attributes stay gated.
+fn enables_doc_cfg_only(input: &[u16], args: Node<'_>) -> bool {
+    let mut cursor = args.walk();
+    let mut tokens = args.children(&mut cursor).filter(|n| !n.is_extra());
+    if tokens.next().is_none_or(|t| t.kind() != "(")
+        || tokens.next().is_none_or(|t| t.kind() == ",")
+        || !tokens.any(|t| t.kind() == ",")
+        || !tokens
+            .next()
+            .is_some_and(|t| t.kind() == "identifier" && text(input, t) == "feature")
+        || !tokens
+            .next()
+            .is_some_and(|t| single_argument(input, t, "doc_cfg"))
+    {
+        return false;
+    }
+    let mut end = tokens.next();
+    if end.is_some_and(|n| n.kind() == ",") {
+        end = tokens.next();
+    }
+    end.is_some_and(|n| n.kind() == ")") && tokens.next().is_none()
+}
+
+// Inspect the parsed path and tokens so comments cannot hide a guard,
+// introduce a guard in documentation, or join two distinct identifiers.
+fn guard(input: &[u16], item: Node<'_>) -> Option<Guard> {
+    let mut cursor = item.walk();
+    let attr = item
+        .named_children(&mut cursor)
+        .find(|n| n.kind() == "attribute")?;
+    let mut cursor = attr.walk();
+    let mut fields = attr.named_children(&mut cursor).filter(|n| !n.is_extra());
+    let name = fields.next()?;
+    match text(input, name).trim_start_matches("r#") {
+        "test" if fields.next().is_none() => Some(Guard::TestFunction),
+        "cfg"
+            if attr
+                .child_by_field_name("arguments")
+                .is_some_and(|args| single_argument(input, args, "test")) =>
+        {
+            Some(Guard::TestConfig)
+        }
+        "cfg_attr"
+            if item.kind() == "inner_attribute_item"
+                && attr
+                    .child_by_field_name("arguments")
+                    .is_some_and(|args| enables_doc_cfg_only(input, args)) =>
+        {
+            None
+        }
+        "cfg" | "cfg_attr" => Some(Guard::Conditional),
+        _ => None,
+    }
+}
+
+impl IndexContext {
+    fn observe(&mut self, input: &[u16], item: Node<'_>, function: bool) {
+        match guard(input, item) {
+            Some(Guard::TestFunction) => self.test |= function,
+            Some(Guard::TestConfig) => self.test = true,
+            Some(Guard::Conditional) => self.conditional = true,
+            None => {}
+        }
+    }
+
+    fn include_inner<'tree>(&mut self, input: &[u16], children: impl Iterator<Item = Node<'tree>>) {
+        for item in children {
+            if item.kind() == "inner_attribute_item" {
+                self.observe(input, item, false);
+            }
+        }
+    }
+}
+
+fn attributes(
+    input: &[u16],
+    target: Node<'_>,
+    mut nested: Option<&mut IndexContext>,
+) -> Vec<(String, Value)> {
     let mut list = Vec::new();
-    let mut previous = node.prev_named_sibling();
+    // Visit each run once, on its owner. Looking back from each comment
+    // or attribute would repeatedly materialize all preceding doc strings.
+    if nested.is_some()
+        && matches!(
+            target.kind(),
+            "line_comment" | "block_comment" | "attribute_item" | "inner_attribute_item"
+        )
+    {
+        return list;
+    }
+    let mut previous = target.prev_named_sibling();
     while let Some(node) = previous {
         if !matches!(
             node.kind(),
             "attribute_item" | "line_comment" | "block_comment"
         ) {
             break;
+        }
+        if node.kind() == "attribute_item"
+            && let Some(context) = nested.as_deref_mut()
+        {
+            let function = matches!(target.kind(), "function_item" | "function_signature_item");
+            context.observe(input, node, function);
         }
         list.push((text(input, node), range(node)));
         previous = node.prev_named_sibling();
@@ -199,12 +318,31 @@ fn import_targets<'tree>(node: Node<'tree>, targets: &mut Vec<Node<'tree>>) {
     }
 }
 
-fn collect(root: Node<'_>, path: &str, input: &[u16], output: &mut Extraction) {
-    let mut pending = vec![(root, Vec::<String>::new(), false)];
-    while let Some((node, mut scope, conditional)) = pending.pop() {
-        let attrs = attributes(input, node);
+fn collect(root: Node<'_>, path: &str, input: &[u16], output: &mut Extraction, for_index: bool) {
+    let mut pending = vec![(
+        root,
+        Vec::<String>::new(),
+        false,
+        for_index.then(IndexContext::default),
+    )];
+    while let Some((node, mut scope, conditional, mut context)) = pending.pop() {
+        let attrs = attributes(input, node, context.as_mut());
         let symbol = declaration(path, input, node, &scope, &attrs);
+        let mut walker = node.walk();
+        let children: Vec<_> = node.named_children(&mut walker).collect();
+        if let Some(context) = &mut context {
+            // Blocks and crates can lack a symbol. An inner attribute also
+            // applies to the enclosing item whose body contains it.
+            context.include_inner(input, children.iter().copied());
+            if symbol.is_some()
+                && let Some(body) = node.child_by_field_name("body")
+            {
+                let mut cursor = body.walk();
+                context.include_inner(input, body.named_children(&mut cursor));
+            }
+        }
         let unqualified = conditional
+            || context.is_some_and(|c| c.conditional)
             || attrs.iter().any(|(attribute, _)| {
                 CFG.is_match(attribute) && (symbol.is_none() || !CFG_TEST.is_match(attribute))
             });
@@ -212,6 +350,15 @@ fn collect(root: Node<'_>, path: &str, input: &[u16], output: &mut Extraction) {
             "use_wildcard" => Some("glob-import"),
             "macro_invocation" | "macro_definition" => Some("macro-expansion"),
             "attribute_item" if CFG.is_match(&text(input, node)) => Some("conditional-source"),
+            "attribute_item" | "inner_attribute_item"
+                if for_index
+                    && matches!(
+                        guard(input, node),
+                        Some(Guard::Conditional | Guard::TestConfig)
+                    ) =>
+            {
+                Some("conditional-source")
+            }
             _ => None,
         };
         if let Some(kind) = limitation {
@@ -240,17 +387,24 @@ fn collect(root: Node<'_>, path: &str, input: &[u16], output: &mut Extraction) {
                 }));
             }
         }
-        if let Some((nested, value)) = symbol {
+        if let Some((nested, mut value)) = symbol {
+            if let Some(context) = &mut context {
+                context.test |= value["kind"] == "test";
+                if context.conditional {
+                    value["inheritedConditional"] = json!(true);
+                }
+                if context.test {
+                    value["inheritedTest"] = json!(true);
+                }
+            }
             output.symbols.push(value);
             scope.push(nested);
         }
-        let mut walker = node.walk();
-        let children: Vec<_> = node.named_children(&mut walker).collect();
         pending.extend(
             children
                 .into_iter()
                 .rev()
-                .map(|child| (child, scope.clone(), unqualified)),
+                .map(|child| (child, scope.clone(), unqualified, context)),
         );
     }
 }
@@ -262,7 +416,18 @@ pub struct RustSource {
     pub source: String,
 }
 
+/// The ordinary index needs each symbol's effective cfg and test context,
+/// including direct attributes and anonymous ancestors. Both flags can be
+/// present. A conditional symbol remains unqualified even in a test.
+pub fn extract_rust_for_index(files: &[RustSource]) -> Result<Value, Box<dyn std::error::Error>> {
+    extract(files, true)
+}
+
 pub fn extract_rust(files: &[RustSource]) -> Result<Value, Box<dyn std::error::Error>> {
+    extract(files, false)
+}
+
+fn extract(files: &[RustSource], for_index: bool) -> Result<Value, Box<dyn std::error::Error>> {
     let mut seen = BTreeSet::new();
     let mut sources = Vec::new();
     for file in files {
@@ -300,11 +465,263 @@ pub fn extract_rust(files: &[RustSource]) -> Result<Value, Box<dyn std::error::E
                 .limitations
                 .push(json!({"relPath":path,"kind":"parse-error","range":range(root)}));
         }
-        collect(root, path, &input, &mut output);
+        collect(root, path, &input, &mut output, for_index);
     }
     Ok(json!({
         "symbols": output.symbols,
         "limitations": output.limitations,
         "queries": output.queries,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn compare(files: &[(&str, &str)]) -> (Value, Value) {
+        let sources = files
+            .iter()
+            .map(|(path, source)| RustSource {
+                rel_path: (*path).into(),
+                source: (*source).into(),
+            })
+            .collect::<Vec<_>>();
+        let historical = extract_rust(&sources).unwrap();
+        let index = extract_rust_for_index(&sources).unwrap();
+        assert!(
+            index["limitations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|l| l["kind"] != "parse-error")
+        );
+        let mut stripped = index["symbols"].clone();
+        for symbol in stripped.as_array_mut().unwrap() {
+            for key in ["inheritedConditional", "inheritedTest"] {
+                if let Some(flag) = symbol.as_object_mut().unwrap().remove(key) {
+                    assert_eq!(flag, true);
+                }
+            }
+        }
+        assert_eq!(stripped, historical["symbols"]);
+        (historical, index)
+    }
+
+    fn symbol<'a>(report: &'a Value, name: &str) -> &'a Value {
+        report["symbols"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == name)
+            .unwrap_or_else(|| panic!("missing {name}"))
+    }
+
+    #[test]
+    fn transmits_outer_context_through_blocks_without_inventing_owners() {
+        let (historical, index) = compare(&[(
+            "src/lib.rs",
+            r#"
+            #[cfg(any())] const _: () = {
+                /// @risk hidden
+                fn hidden() { forbidden(); }
+            };
+            #[cfg(test)] const _: () = { fn helper() {} };
+            #[test] fn check() { fn child() {} }
+            fn regular() { #[cfg(feature = "x")] { fn inside() { forbidden(); } } allowed(); }
+        "#,
+        )]);
+        assert_eq!(historical["queries"].as_array().unwrap().len(), 1);
+        assert_eq!(index["queries"], historical["queries"]);
+        assert_eq!(index["limitations"], historical["limitations"]);
+        assert_eq!(symbol(&index, "hidden")["scope"], json!([]));
+        assert_eq!(symbol(&index, "hidden")["markers"][0]["slug"], "hidden");
+        for name in ["hidden", "inside"] {
+            assert_eq!(symbol(&index, name)["inheritedConditional"], true, "{name}");
+        }
+        for name in ["helper", "child"] {
+            assert_eq!(symbol(&index, name)["inheritedTest"], true, "{name}");
+        }
+        assert_eq!(symbol(&index, "regular"), symbol(&historical, "regular"));
+    }
+
+    #[test]
+    fn module_inner_context_is_local_and_unknown_cfg_dominates_test() {
+        let (historical, index) = compare(&[(
+            "src/lib.rs",
+            r#"
+            mod suite {
+                #![cfg(test)]
+                fn helper() {}
+                mod gated {
+                    #![cfg_attr(feature="x",allow(unused))]
+                    use super::helper;
+                    fn hidden() { helper(); }
+                }
+                fn after() {}
+            }
+            fn regular() { allowed(); }
+        "#,
+        )]);
+        assert_eq!(historical["limitations"], json!([]));
+        assert_eq!(historical["queries"].as_array().unwrap().len(), 3);
+        for name in ["suite", "helper", "gated", "hidden", "after"] {
+            assert_eq!(symbol(&index, name)["inheritedTest"], true, "{name}");
+        }
+        for name in ["gated", "hidden"] {
+            assert_eq!(symbol(&index, name)["inheritedConditional"], true, "{name}");
+        }
+        assert!(
+            symbol(&index, "after")
+                .get("inheritedConditional")
+                .is_none()
+        );
+        assert_eq!(symbol(&index, "regular"), symbol(&historical, "regular"));
+        assert_eq!(index["queries"], json!([historical["queries"][2]]));
+        assert_eq!(index["limitations"].as_array().unwrap().len(), 2);
+        assert!(
+            index["limitations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|l| l["kind"] == "conditional-source")
+        );
+    }
+
+    #[test]
+    fn crate_inner_context_does_not_leak_between_files() {
+        let (historical, index) = compare(&[
+            ("a.rs", "#![cfg(any())]\nfn hidden() { forbidden(); }"),
+            ("b.rs", "#![ cfg ( test ) ]\nmod nested { fn check() {} }"),
+            ("c.rs", "fn ordinary() { allowed(); }"),
+        ]);
+        assert_eq!(historical["limitations"], json!([]));
+        assert_eq!(historical["queries"].as_array().unwrap().len(), 2);
+        assert_eq!(symbol(&index, "hidden")["inheritedConditional"], true);
+        assert_eq!(symbol(&index, "check")["inheritedTest"], true);
+        assert!(
+            symbol(&index, "check")
+                .get("inheritedConditional")
+                .is_none()
+        );
+        assert_eq!(symbol(&index, "ordinary"), symbol(&historical, "ordinary"));
+        assert_eq!(index["queries"], json!([historical["queries"][1]]));
+        assert_eq!(index["limitations"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn direct_attributes_keep_their_text_and_are_classified_from_the_tree() {
+        let (historical, index) = compare(&[(
+            "src/lib.rs",
+            r#"
+            #[cfg /* optional */ (any())]
+            fn hidden() { forbidden(); }
+            #[cfg /* unit */ (test)]
+            fn helper() {}
+            #[cfg(t est)]
+            fn unknown() { fn child() {} }
+            #[cfg(test)]
+            #[cfg(any())]
+            fn both() { forbidden(); }
+            #[test] fn check() {}
+            #[test /* fixture */] fn decorated() { fn local() {} }
+            #[doc = "cfg(any())"] fn regular() { allowed(); }
+        "#,
+        )]);
+        assert_eq!(
+            symbol(&index, "hidden")["attributes"],
+            json!(["#[cfg /* optional */ (any())]"])
+        );
+        for name in ["hidden", "unknown", "child", "both"] {
+            assert_eq!(symbol(&index, name)["inheritedConditional"], true, "{name}");
+        }
+        for name in ["helper", "both", "check", "decorated", "local"] {
+            assert_eq!(symbol(&index, name)["inheritedTest"], true, "{name}");
+        }
+        assert!(symbol(&index, "unknown").get("inheritedTest").is_none());
+        assert!(
+            symbol(&index, "helper")
+                .get("inheritedConditional")
+                .is_none()
+        );
+        assert_eq!(symbol(&index, "regular"), symbol(&historical, "regular"));
+        assert_eq!(index["queries"].as_array().unwrap().len(), 1);
+        assert_eq!(index["queries"][0]["scope"], json!(["regular"]));
+        assert_eq!(index["limitations"].as_array().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn conditional_documentation_support_does_not_disable_the_crate() {
+        let (_, index) = compare(&[
+            (
+                "a.rs",
+                "#![cfg_attr(docsrs, feature(doc_cfg))]\npub mod de;",
+            ),
+            (
+                "b.rs",
+                "#![cfg_attr(all(doc, unix), feature(/* docs */doc_cfg),)]\nfn helper() {}",
+            ),
+            (
+                "c.rs",
+                "#![cfg_attr(doc, feature(doc_cfg), cfg(any()))]\nfn guarded() {}",
+            ),
+            (
+                "d.rs",
+                "#![cfg_attr(doc, cfg(any()), feature(doc_cfg))]\nfn first() {}",
+            ),
+            (
+                "e.rs",
+                "#![cfg_attr(doc, feature(doc_cfg, arbitrary))]\nfn other() {}",
+            ),
+            (
+                "f.rs",
+                "#![cfg_attr(doc, cfg_attr(unix, cfg(any())))]\nfn nested() {}",
+            ),
+        ]);
+        for name in ["de", "helper"] {
+            assert!(
+                symbol(&index, name).get("inheritedConditional").is_none(),
+                "{name}"
+            );
+        }
+        for name in ["guarded", "first", "other", "nested"] {
+            assert_eq!(symbol(&index, name)["inheritedConditional"], true, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_long_comment_run_is_preserved_once_on_its_declaration() {
+        let source = format!(
+            "#[cfg(test)]\n{}/// @risk local\nfn helper() {{}}",
+            "// doc\n".repeat(512)
+        );
+        let report = extract_rust_for_index(&[RustSource {
+            rel_path: "src/lib.rs".into(),
+            source,
+        }])
+        .unwrap();
+        let helper = symbol(&report, "helper");
+        assert_eq!(helper["attributes"].as_array().unwrap().len(), 514);
+        assert_eq!(helper["markers"][0]["slug"], "local");
+        assert_eq!(helper["inheritedTest"], true);
+    }
+
+    #[test]
+    fn repeated_doc_attributes_keep_every_marker_on_the_owner() {
+        let source = format!(
+            "{}fn transfer() {{}}",
+            "#[doc = \"@risk local\"]\n".repeat(512)
+        );
+        let report = extract_rust_for_index(&[RustSource {
+            rel_path: "src/lib.rs".into(),
+            source,
+        }])
+        .unwrap();
+        let owner = symbol(&report, "transfer");
+        let markers = owner["markers"].as_array().unwrap();
+        assert_eq!(markers.len(), 512);
+        for (i, marker) in markers.iter().enumerate() {
+            assert_eq!(marker["range"]["startLine"], i + 1);
+            assert_eq!(marker["slug"], "local");
+        }
+    }
 }

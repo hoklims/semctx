@@ -333,6 +333,8 @@ fn modules(observed: &Observations) -> Result<BTreeMap<Vec<&str>, Module<'_>>> {
                 .as_u64()
                 .ok_or("missing Rust module end")? as usize,
             eligible: !conditional(symbol)
+                && symbol["inheritedConditional"] != true
+                && symbol["inheritedTest"] != true
                 && !attribute(symbol, "cfg(")
                 && !attribute(symbol, "path="),
         };
@@ -416,6 +418,7 @@ pub(super) fn resolve(
     capture: &CapturedSources,
     files: &[RustSource],
     observations: &BTreeMap<String, Observations>,
+    selected_tests: &BTreeSet<&str>,
 ) -> Result<BTreeMap<String, Membership>> {
     let paths = files
         .iter()
@@ -441,7 +444,9 @@ pub(super) fn resolve(
         owners.insert(
             path.clone(),
             Membership {
-                test,
+                // A discovery role applies to this file only. Cargo test
+                // targets propagate to all their children.
+                test: test || selected_tests.contains(path.as_str()),
                 edition: edition.clone(),
                 hidden: route.is_some_and(|r| r.inline && r.private),
                 ambiguous: foreign.contains(&path),
@@ -635,8 +640,8 @@ mod tests {
         let config = json!({"repositoryRoot":root,"version":2,"selectionMode":"globs-v1","languages":{"rust":"on"}});
         let discovery = json!({"candidates":candidates,"files":sources,"dependencies":[]});
         let capture = crate::acquire::retain_mixed(&root, &config, &discovery, true, false)?;
-        let observed = super::super::extract(&files)?;
-        let owners = resolve(&capture, &files, &observed)?;
+        let observed = super::super::extract(&files, true)?;
+        let owners = resolve(&capture, &files, &observed, &BTreeSet::new())?;
         for path in [
             "sub/src/main.rs",
             "sub/src/child.rs",
@@ -676,7 +681,8 @@ mod tests {
             "#
             .into(),
         };
-        let observed = super::super::extract(std::slice::from_ref(&file)).expect("extract modules");
+        let observed =
+            super::super::extract(std::slice::from_ref(&file), true).expect("extract modules");
         let facts = &observed[&file.rel_path];
         assert!(!facts.limits.contains_key("parse-error"));
         let sources = [

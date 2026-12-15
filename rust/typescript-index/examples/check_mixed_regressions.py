@@ -770,6 +770,114 @@ def run_cases(cli, sandbox, env, command, require, cases=None):
             require(refusal.returncode and b"FACT_ID_CONFLICT" in refusal.stderr and digest(db) == before,
                     "incompatible same-slug names were merged")
 
+    def native_declarations(language, statement):
+        comments = ("@tag critical", "@capability checkout", "@boundedContext billing",
+                    "@contract Receipts_v2: keep the identifier", "@risk duplicate: bill only once",
+                    "@invariant paid-once: " + statement)
+        if language == "rust":
+            return {"Cargo.toml": '[package]\nname="sample"\nversion="1.0.0"\nedition="2021"\n',
+                    "src/lib.rs": "".join("/// " + s + "\n" for s in comments) + "pub fn transfer() -> u32 { 1 }\n"}
+        return {"billing.py": "".join("# " + s + "\n" for s in comments) + "def transfer():\n    return 1\n"}
+
+    def check_native_markers(language, path):
+        files = native_declarations(language, "apply at most once")
+        root = setup("markers-" + language, files)
+        db = index(root)
+        symbol = f"sym:function:{path}:transfer"
+        expected = {"belongs_to": "bc:billing", "implements_capability": "cap:checkout",
+                    "declares": "contract:receipts-v2", "related_to": "risk:duplicate",
+                    "constrained_by": "inv:paid-once"}
+        with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            nodes = {i: (json.loads(t), json.loads(m), json.loads(e), b) for i, t, m, e, b in conn.execute(
+                "select id, tags, metadata, evidence, bounded_context from nodes")}
+            links = conn.execute("select kind, to_id from edges where from_id=?", (symbol,)).fetchall()
+        require(nodes[symbol][0] == ["critical"] and len(links) == len(expected) and dict(links) == expected,
+                f"{language} lost a declaration tag or typed link")
+        require(nodes[symbol][3] == ("billing" if language == "python" else None), "wrong symbol context")
+        for key in expected.values():
+            tags, metadata, evidence, _ = nodes[key]
+            require(tags == ([] if key == "bc:billing" and language == "python" else ["from-code"])
+                    and len(evidence) == 1 and evidence[0]["filePath"] == path and evidence[0]["sourceKind"] == "code",
+                    f"{language} lost marker provenance for {key}")
+        require(nodes["contract:receipts-v2"][1] == {"statement": "keep the identifier"}
+                and nodes["risk:duplicate"][1] == {"statement": "bill only once"}
+                and nodes["inv:paid-once"][1] == {"statement": "apply at most once"}
+                and "statement" not in nodes["cap:checkout"][1], "invented or missing marker statement")
+        origin = nodes["inv:paid-once"][2][0]
+        if language == "rust":
+            require((origin["startLine"], origin["endLine"]) == (6, 7)
+                    and origin["excerpt"] == "/// @invariant paid-once: apply at most once\n",
+                    "Rust marker evidence does not point at its comment")
+        else:
+            require((origin["startLine"], origin["endLine"]) == (7, 8),
+                    "Python marker evidence does not point at its declaration")
+        require(not any(p["negativeEvidenceEligible"] for p in snapshot(db)["sidecar"]["capabilityProfiles"]),
+                "annotations must not grant completeness")
+        write(root / path, files[path].replace(" 1", " 2"))
+        git(root, "add", path)
+        git(root, "commit", "-qm", "change the annotated function")
+        index(root)
+        saved = digest(db)
+        report = observe(root, "verify", "diff", "--base", "HEAD^", "--head", "HEAD", "--json", expected=3)
+        require(report["verdict"] == "BLOCK" and digest(db) == saved
+                and any(f["rule"] == "invariant_touched_without_test" and symbol in f["nodeIds"]
+                        for f in report["findings"]), "missing protection of an annotated function")
+
+    def python_markers():
+        check_native_markers("python", "billing.py")
+
+    def rust_markers():
+        check_native_markers("rust", "src/lib.rs")
+
+    def rust_marker_roles():
+        test = "spec/case.rs"
+        files = {"Cargo.toml": ('[package]\nname="sample"\nversion="1.0.0"\nedition="2021"\n'
+                                '[[test]]\nname="case"\npath="spec/case.rs"\n'),
+                 test: "/// @risk auto\npub fn verify() {}\n",
+                 "src/lib.rs": ("#![cfg_attr(docsrs, feature(doc_cfg))]\n"
+                                "#[cfg(any())] const _: () = {\n/// @risk phantom\nfn dormant() {}\n};\n"
+                                "/// @risk current\npub fn work() {}\n")}
+        root = setup("marker-roles", files)
+        db = index(root)
+        with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            nodes = {i: json.loads(e) for i, e in conn.execute("select id, evidence from nodes")}
+        require("risk:phantom" not in nodes and "risk:current" in nodes and "risk:auto" in nodes
+                and nodes["risk:auto"][0]["sourceKind"] == "test", "incorrect Rust annotation context")
+        role = {"relPath": test, "role": "test", "language": "rust", "content": files[test]}
+        expected = "sha256:" + hashlib.sha256(json.dumps(role, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        sidecar = snapshot(db)["sidecar"]
+        for key in ("discoveryLedger", "capabilityProfiles", "factBatches"):
+            scopes = [e["scope"] for e in sidecar[key] if e["scope"]["selectedPaths"] == [test]]
+            require(scopes and all(s["sourceStateDigest"] == expected for s in scopes),
+                    f"{key} did not bind the Cargo test role")
+        saved = digest(db)
+        write(root / "src/lib.rs", "/**" + " @risk p" * 1024 + " */\npub fn charge() {}\n")
+        rejected = command(cli, root, env, "index", "--json")
+        require(rejected.returncode and b"repeated Rust excerpts exceed the capture byte limit" in rejected.stderr
+                and digest(db) == saved, "repeated Rust markers changed the published index")
+
+    def shared_markers():
+        files = {**native_declarations("rust", "apply at most once"),
+                 **native_declarations("python", "do not repeat"),
+                 "src/value.ts": "/** @invariant paid-once: apply at most once */\nexport function fee() { return 1; }\n"}
+        root = setup("mixed-markers", files)
+        db = index(root)
+        with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            row = conn.execute("select evidence, tags, metadata from nodes where id='inv:paid-once'").fetchone()
+            sources = conn.execute("select from_id from edges where to_id='inv:paid-once' and kind='constrained_by'").fetchall()
+        require(row and len(json.loads(row[0])) == 3 and {e["filePath"] for e in json.loads(row[0])}
+                == {"src/value.ts", "src/lib.rs", "billing.py"}, "lost a source of the shared invariant")
+        require(json.loads(row[1]) == ["from-code", "statement-divergent"] and "statement" not in json.loads(row[2]),
+                "conflicting declarations published a preferred statement")
+        require(sorted(x[0] for x in sources) == ["sym:function:billing.py:transfer",
+                                                 "sym:function:src/lib.rs:transfer", "sym:function:src/value.ts:fee"],
+                "incomplete shared constraint")
+        saved = digest(db)
+        write(root / "billing.py", files["billing.py"].replace("paid-once", "Paid_Once"))
+        rejected = command(cli, root, env, "index", "--json")
+        require(rejected.returncode and b"FACT_ID_CONFLICT" in rejected.stderr and digest(db) == saved,
+                "same normalized ID silently merged different marker names")
+
     def unsealed_range():
         root = setup("unsealed-range", mixed)
         base = git(root, "rev-parse", "HEAD")
@@ -1020,7 +1128,8 @@ def run_cases(cli, sandbox, env, command, require, cases=None):
                  stale_baseline, failed_files, workspace, unsupported_rust, task_scope,
                  divergent, javascript_config, rust_off, ambiguous_record, semantic_history, recovered_import,
                  ts_only_config, historical_v1, damaged_navigation, overlapping_targets,
-                 local_markers, unsealed_range, partial_reasons, cargo_paths, uv_workspace,
+                 local_markers, python_markers, rust_markers, rust_marker_roles, shared_markers,
+                 unsealed_range, partial_reasons, cargo_paths, uv_workspace,
                  current_v1_edit, both_failures, task_without_marker, cargo_workspace, identity_collisions):
         if cases is None or case.__name__ in cases:
             case()

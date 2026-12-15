@@ -47,6 +47,34 @@ threeOS354, reserved23/26 and R0 remain pending. No global admission, public
 assembly or qualification freeze follows. The [current CI/publication rules](resumption/owner-ci-rules-20261019.json)
 continue to govern milestone pushes; this tranche supplies no full `verify:pr` result.
 
+## Source annotations in the private v2 preview, 2026-12-15
+
+Ordinary mixed indexing must keep annotations on Python and Rust
+declarations. In an isolated comparison with 0.5.3, the preview refused
+the annotated Python function and omitted all five links from the Rust
+function. The combined example also failed to index. Preserve those
+observations separately from the corrected candidate.
+
+The four regression cases exercise a critical tag and links to a
+capability, bounded context, contract, risk and invariant. Rust evidence
+points to the documentation comment. Python evidence points to the
+declaration. If statements disagree, retain the supporting locations and
+flag the disagreement without choosing either statement. Refuse distinct
+names collapsed into the same identifier. Unproved Rust ownership and
+conditional compilation retain their existing limits. The per-file scope
+uses the effective test role established by Cargo or discovery. The
+input manifest preserves the role observed at discovery. Repeated copies
+of one comment across marker facts share a separate budget equal to the
+ordinary capture limit across the repository. Refuse an overrun before
+copying those excerpts and keep the previous index.
+
+Allow one optimized build per candidate on each host, the four new
+regressions, the existing field and self comparisons, the affected suites
+and an independent review. The hosted comparison covers Windows x64,
+Linux x64 and Linux ARM64. The existing time limits apply. These public
+development observations grant no qualification credit or new authority
+to use missing evidence.
+
 ## Targeted tasks in the private v2 preview
 
 Use an ordinary, clean, freshly indexed repository with version 2 glob
