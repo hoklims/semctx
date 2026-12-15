@@ -1,12 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 type Step = { name?: string; uses?: string; run?: string; if?: string; shell?: string; "continue-on-error"?: boolean; "working-directory"?: string; with?: Record<string, unknown>; env?: Record<string, string> };
-type Job = { needs?: string | string[]; if?: string; "continue-on-error"?: boolean; "timeout-minutes"?: number | string; steps?: Step[]; strategy?: { matrix?: { os?: string[] } }; env?: Record<string, string>; defaults?: { run?: { shell?: string } } };
+type Job = { "runs-on"?: string; needs?: string | string[]; if?: string; "continue-on-error"?: boolean; "timeout-minutes"?: number | string; steps?: Step[]; strategy?: { matrix?: { os?: string[] } }; env?: Record<string, string>; defaults?: { run?: { shell?: string } } };
 type Workflow = { jobs: Record<string, Job> };
 
 const source = readFileSync(join(import.meta.dir, "../../.github/workflows/ci.yml"), "utf8");
+const countedOracles = "Verify counted TS7 oracle tools";
+const admitOracles = "Verify both TS7 tool reports from all hosts";
+const retainOracles = "Retain counted TS7 oracle executions";
 const experimentalManifests = [
   "tools/rust-ts-r0-ts7-experimental/Cargo.toml",
   "tools/t00-ts7-oracle-emit-helpers/Cargo.toml",
@@ -52,10 +56,14 @@ function wiringProblems(text: string): string[] {
   }
   for (const [name, job] of Object.entries({ native, product })) {
     if (job.defaults?.run?.shell !== "bash") problems.push(`${name}: default shell must be bash on every OS`);
-    if (job["timeout-minutes"] !== "${{ matrix.os == 'windows-latest' && 90 || matrix.os == 'macos-15' && 85 || 60 }}") {
+    if (job["timeout-minutes"] !== "${{ matrix.os == 'windows-latest' && 90 || 60 }}") {
       problems.push(`${name}: native per-OS timeout budget changed`);
     }
-    if (JSON.stringify([...(job.strategy?.matrix?.os ?? [])].sort()) !== JSON.stringify(["macos-15", "ubuntu-latest", "windows-latest"])) problems.push(`${name}: OS coverage is incomplete`);
+    const matrix = job.strategy?.matrix;
+    if (job["runs-on"] !== "${{ matrix.os }}" || !matrix || Object.keys(matrix).length !== 1
+      || JSON.stringify([...(matrix.os ?? [])].sort()) !== JSON.stringify(["ubuntu-latest", "windows-latest"])) {
+      problems.push(`${name}: OS coverage is incomplete`);
+    }
     enforceStep(job, "Require the tested source to remain unchanged", ["git diff --exit-code HEAD"]);
   }
   enforceStep(plan, "Select required verification lanes", ['tools/gates/target/release/semctx-gates ci-plan --root "$GITHUB_WORKSPACE" --base "$SEMCTX_VERIFY_BASE" --head "$SEMCTX_VERIFY_HEAD" --output "$SEMCTX_PLAN_PATH"'], true);
@@ -70,6 +78,52 @@ function wiringProblems(text: string): string[] {
       ["tools/gates/Cargo.toml", "tools/qualification/Cargo.toml", "tools/rust-ts-r0/Cargo.toml", ...experimentalManifests]
         .map(manifest => nativeCommand(operation, manifest))),
   ]);
+  const planArgs = '--root "$GITHUB_WORKSPACE" --plan "$RUNNER_TEMP/plan/gate-plan.json"';
+  enforceStep(native, countedOracles, ["q-extraction", "sem-c"].flatMap(tool => {
+    const manifest = `tools/t00-ts7-oracle-${tool}/Cargo.toml`;
+    return [
+      nativeCommand("fmt", manifest), nativeCommand("clippy", manifest),
+      `cargo run --manifest-path tools/gates/Cargo.toml --locked -- rust-oracle-test ${planArgs} --manifest-path ${manifest} > "$RUNNER_TEMP/ts7-oracle-${tool}.json"`,
+    ];
+  }));
+  enforceStep(required, admitOracles, [
+    `tools/gates/target/release/semctx-gates verify-oracle-receipts ${planArgs} --reports "$RUNNER_TEMP/oracle-reports"`,
+  ]);
+  // Match the complete artifact selector and destination. In particular, merging
+  // downloads would let one OS overwrite the other OS's identically named reports.
+  const transfer = (steps: Step[], inputs: Record<string, string>, upload = false): number => {
+    const key = inputs.name === undefined ? "pattern" : "name";
+    const matches = steps.filter(s => s.with?.[key] === inputs[key]);
+    const step = matches[0];
+    const action = upload ? "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"
+      : "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333";
+    if (matches.length !== 1 || !step || step.uses !== action || !isDeepStrictEqual(step.with, inputs)
+      || step.if !== (upload ? "always()" : undefined) || step["continue-on-error"]
+      || (upload && step.name !== retainOracles)) return -1;
+    return steps.indexOf(step);
+  };
+  const gatePlan = { name: "rust-gate-plan", path: "${{ runner.temp }}/plan" };
+  const invocations = (steps: Step[], operation: string): number =>
+    steps.flatMap(step => normalized(step.run)).filter(line => line.split(/\s+/).includes(operation)).length;
+  const producers = native.steps ?? [];
+  const run = producers.findIndex(s => s.name === countedOracles);
+  const downloadPlan = transfer(producers, gatePlan);
+  const upload = transfer(producers, {
+    name: "ts7-oracle-tests-${{ matrix.os }}", path: "${{ runner.temp }}/ts7-oracle-*.json", "if-no-files-found": "error",
+  }, true);
+  const strategy = native.strategy;
+  if (!strategy || !("fail-fast" in strategy) || strategy["fail-fast"] !== false
+    || invocations(producers, "rust-oracle-test") !== 2
+    || downloadPlan < 0 || downloadPlan >= run || upload <= run
+    || !isDeepStrictEqual(producers[run]?.env, { SEMCTX_ORACLE_RUNNER: "${{ matrix.os }}" })
+    || producers[run]?.["working-directory"] !== undefined) problems.push("TS7 oracle execution or retention is incomplete");
+  const consumers = required.steps ?? [];
+  const verify = consumers.findIndex(s => s.name === admitOracles);
+  const reports = transfer(consumers, { pattern: "ts7-oracle-tests-*", path: "${{ runner.temp }}/oracle-reports" });
+  const planInput = transfer(consumers, gatePlan);
+  if (invocations(consumers, "verify-oracle-receipts") !== 1
+    || planInput < 0 || planInput >= verify || reports < 0 || reports >= verify
+    || consumers[verify]?.["working-directory"] !== undefined) problems.push("TS7 oracle receipt inputs are incomplete");
   enforceStep(native, "Execute all native T00 tests in release", ["cargo test --manifest-path tools/rust-ts-r0/Cargo.toml --locked --release"]);
   enforceStep(product, "Discover and execute native product workspaces", ['cargo run --manifest-path tools/gates/Cargo.toml --locked -- rust-test --root "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/native-product-tests.json"']);
   enforceStep(product, "Build the candidate CLI and the native qualification runner", [
@@ -149,6 +203,46 @@ function wiringProblems(text: string): string[] {
 }
 
 describe("Rust gate invocation and admission", () => {
+  test("requires both counted TS7 tools and the receipt verifier to execute", () => {
+    const workflow = Bun.YAML.parse(source) as Workflow;
+    const steps = [...workflow.jobs["rust-gates"]!.steps!, ...workflow.jobs["semctx-required"]!.steps!];
+    for (const [title, operation, total] of [[countedOracles, "rust-oracle-test", 2], [admitOracles, "verify-oracle-receipts", 1]] as const) {
+      const step = steps.find(s => s.name === title)!;
+      const lines = step.run!.split("\n").filter(line => line.includes(operation));
+      expect(lines).toHaveLength(total);
+      for (const line of lines) {
+        const command = line.trim();
+        for (const replacement of ["", "echo " + command, command + " || true", command.replace("gate-plan.json", "other.json")]) {
+          expect(wiringProblems(source.replace(command, replacement)), command).toContain(title + ": expected invocation is not executed");
+        }
+      }
+    }
+  });
+
+  test("binds TS7 reports to both runners and preserves separate receipts through download", () => {
+    const inspect = (edit: (producer: Step[], consumer: Step[], job: Job) => void) => {
+      const workflow = Bun.YAML.parse(source) as Workflow;
+      const job = workflow.jobs["rust-gates"]!;
+      edit(job.steps!, workflow.jobs["semctx-required"]!.steps!, job);
+      return wiringProblems(Bun.YAML.stringify(workflow));
+    };
+    expect(inspect(() => {})).toEqual([]);
+    const producer = "TS7 oracle execution or retention is incomplete";
+    const consumer = "TS7 oracle receipt inputs are incomplete";
+    expect(inspect(steps => { steps.find(s => s.name === countedOracles)!.env!.SEMCTX_ORACLE_RUNNER = "ubuntu-latest"; })).toContain(producer);
+    expect(inspect(steps => { steps.find(s => s.with?.name === "rust-gate-plan")!.if = "false"; })).toContain(producer);
+    expect(inspect((_, __, job) => { Object.assign(job.strategy!, { "fail-fast": true }); })).toContain(producer);
+    expect(inspect(steps => { steps.find(s => s.name === retainOracles)!.with!["if-no-files-found"] = "warn"; })).toContain(producer);
+    expect(inspect((_, steps) => { steps.find(s => s.with?.pattern === "ts7-oracle-tests-*")!.with!["merge-multiple"] = true; })).toContain(consumer);
+    expect(inspect((_, steps) => {
+      const download = steps.findIndex(s => s.with?.pattern === "ts7-oracle-tests-*");
+      steps.push(steps.splice(download, 1)[0]!);
+    })).toContain(consumer);
+    expect(inspect((_, steps) => {
+      steps.push({ ...steps.find(s => s.name === admitOracles)!, name: "Duplicate verifier" });
+    })).toContain(consumer);
+  });
+
   test("requires release only for experimental producer tests", () => {
     for (const manifest of experimentalManifests) {
       const command = nativeCommand("test", manifest);
@@ -189,8 +283,26 @@ describe("Rust gate invocation and admission", () => {
       }
     }
   });
-  test("requires native execution, exact receipt admission and all three operating systems", () => {
+  test("requires native execution, exact receipt admission and both required operating systems", () => {
     expect(wiringProblems(source)).toEqual([]);
+  });
+
+  test("both Rust producers reject exclusions, added hosts and runner substitutions", () => {
+    for (const job of ["rust-gates", "rust-product-gates"]) {
+      const prefix = source.indexOf("  " + job + ":");
+      expect(prefix).toBeGreaterThan(0);
+      for (const [before, after] of [
+        ["os: [ubuntu-latest, windows-latest]", "os: [ubuntu-latest]"],
+        ["os: [ubuntu-latest, windows-latest]", "os: [windows-latest]"],
+        ["os: [ubuntu-latest, windows-latest]", "os: [ubuntu-latest, windows-latest, macos-15]"],
+        ["os: [ubuntu-latest, windows-latest]", "os: [ubuntu-latest, windows-latest]\n        exclude: [{ os: windows-latest }]"],
+        ["runs-on: ${{ matrix.os }}", "runs-on: ubuntu-latest"],
+      ] as const) {
+        const mutant = source.slice(0, prefix) + source.slice(prefix).replace(before, after);
+        expect(mutant).not.toBe(source);
+        expect(wiringProblems(mutant)).toContain((job === "rust-gates" ? "native" : "product") + ": OS coverage is incomplete");
+      }
+    }
   });
 
   test("rejects omissions and compile-only substitutions in the real workflow", () => {
@@ -207,7 +319,6 @@ describe("Rust gate invocation and admission", () => {
       ["- name: Require all producers to succeed\n", "- name: Require all producers to succeed\n        if: false\n"],
       ["name: semctx-required\n    if: always()", "name: semctx-required\n    if: success()"],
       ["cargo test --manifest-path tools/gates/Cargo.toml --locked", "cargo test --manifest-path tools/gates/Cargo.toml --locked --no-run"],
-      ["[ubuntu-latest, windows-latest, macos-15]", "[ubuntu-latest, windows-latest]"],
       ["ci-run --root", "ci-run-disabled --root"],
       ["rust-test --root", "rust-test-disabled --root"],
     ];

@@ -4,7 +4,9 @@ import importlib.util
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -23,10 +25,38 @@ class InventoryTests(unittest.TestCase):
         self.tests = gate.discover_tests(gate.TESTS_DIR)
         self.manifest = gate.load_manifest(gate.MANIFEST)
 
+    def test_scoped_environment_reaches_children_and_preserves_empty_entries(self):
+        # Set the empty entry at process creation. Restoring it via putenv
+        # after a global clear would silently delete it on Windows.
+        check = """
+import os, subprocess, sys
+from fixture_environment import fixture_environment
+def observed():
+    code = "import os; print(os.environ['FIXTURE_KEEP'] + os.environ['FIXTURE_VALUE'])"
+    return subprocess.check_output([sys.executable, "-B", "-c", code], text=True).strip()
+assert observed() == 'original'
+try:
+    with fixture_environment({'FIXTURE_VALUE': 'temporary', 'FIXTURE_NEW': '1'}):
+        assert observed() == 'temporary'
+        if os.name == 'nt':
+            assert os.environ['Fixture_Value'] == 'temporary'
+        raise RuntimeError('exercise cleanup')
+except RuntimeError as error:
+    assert str(error) == 'exercise cleanup'
+assert 'FIXTURE_NEW' not in os.environ
+assert observed() == 'original'
+"""
+        subprocess.run(
+            [sys.executable, "-B", "-c", check], cwd=gate.TESTS_DIR, check=True,
+            env={**os.environ, "FIXTURE_KEEP": "", "FIXTURE_VALUE": "original"},
+        )
+
     def test_baseline_inventory_covers_every_module_and_more_than_four_regressions(self):
         selected, excluded = gate.select_tests(self.tests, self.manifest, "nt")
-        self.assertEqual(len(self.tests), 123)
-        self.assertEqual(len(selected), 109)
+        self.assertEqual(len(self.tests), 124)
+        self.assertEqual(len(selected), 110)
+        self.assertIn("test_gateway.FixtureEnvironmentTests.test_empty_overrides_preserve_native_child_environment",
+                      {case.id() for case in selected})
         self.assertEqual(len(excluded), 14)
         self.assertEqual({case.id().split(".")[0] for case in selected}, set(gate.MODULES))
         self.assertTrue(set(gate.TESTS).issubset({case.id() for case in selected}))
@@ -77,7 +107,9 @@ class InventoryTests(unittest.TestCase):
         selected, excluded = gate.select_tests(self.tests, self.manifest, "posix")
         windows = [entry for entry in excluded if entry["classification"] == "windows-only"]
         self.assertEqual(len(windows), 3)
-        self.assertEqual(len(selected), 106)
+        self.assertEqual(len(selected), 107)
+        self.assertIn("test_gateway.FixtureEnvironmentTests.test_empty_overrides_preserve_native_child_environment",
+                      {case.id() for case in selected})
         self.assertTrue(all(entry["reason"] for entry in excluded))
         self.assertEqual({entry["status"] for entry in excluded}, {"NOT_APPLICABLE", "UNPROVEN"})
 
@@ -137,7 +169,7 @@ class InventoryTests(unittest.TestCase):
         report = json.loads(output.getvalue())
         self.assertEqual(report["status"], "INVENTORIED")
         self.assertEqual(report["executed"], 0)
-        self.assertEqual(report["discovered"], 123)
+        self.assertEqual(report["discovered"], 124)
         self.assertEqual(report["provider_integration"], "UNPROVEN")
 
 

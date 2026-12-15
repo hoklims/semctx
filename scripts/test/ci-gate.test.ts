@@ -112,7 +112,7 @@ describe("CI gate runner", () => {
     expect(() => commandsForLane(lane("focused", "windows-latest", ""), "base", () => true)).toThrow();
     expect(() => commandsForLane(lane("focused", "windows-latest", "arbitrary"), "base", () => true)).toThrow();
     expect(() => commandsForLane(lane("focused", "windows-latest", "apps/cli/test"), "base", () => false)).toThrow();
-    expect(commandsForLane(lane("focused", "macos-15", "plugins"), "base", () => true).map((command) => command.argv))
+    expect(commandsForLane(lane("focused", "windows-latest", "plugins"), "base", () => true).map((command) => command.argv))
       .toEqual([
         ["bun", "test", "--timeout", "60000", "./plugins"],
         ["bun", "run", "plugin:check"],
@@ -127,9 +127,9 @@ describe("CI gate runner", () => {
         ["bun", "run", "verify:pr", "--", "--test-shard", "3/4"],
         ["bun", "run", "bench:index-workers", "4", "2"],
       ]);
-    expect(commandsForLane(lane("focused", "macos-15", "plugins", "false", "2/2"), "base", () => true).map((command) => command.argv))
+    expect(commandsForLane(lane("focused", "windows-latest", "plugins", "false", "2/4"), "base", () => true).map((command) => command.argv))
       .toEqual([
-        ["bun", "test", "--timeout", "60000", "--shard=2/2", "--timings=scripts/ci-test-timings.json", "./plugins"],
+        ["bun", "test", "--timeout", "60000", "--shard=2/4", "--timings=scripts/ci-test-timings.json", "./plugins"],
         ["bun", "run", "plugin:check"],
         ["python", "scripts/verify-index-routing.py"],
       ]);
@@ -163,7 +163,12 @@ describe("CI gate runner", () => {
     expect(observed).toHaveLength(2);
   });
 
-  test.each(["ubuntu-latest", "windows-latest", "macos-15"] as const)(
+  test("refuses a retired OS even with no shard", () => {
+    const retired = { ...lane("full", "ubuntu-latest"), os: "macos-15" } as unknown as CiLane;
+    expect(() => commandsForLane(retired, "base", () => true)).toThrow("unknown CI OS");
+  });
+
+  test.each(["ubuntu-latest", "windows-latest"] as const)(
     "%s smoke captures only the benchmark and propagates its exit status", async (os) => {
       const captures: (string | undefined)[] = [];
       const code = await runCiGate(lane("full", os, "", "true"), "base", {

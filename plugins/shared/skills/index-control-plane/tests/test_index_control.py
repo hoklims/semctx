@@ -16,6 +16,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
+from fixture_environment import fixture_environment
+
 
 SCRIPT = Path(__file__).parents[1] / "scripts" / "index_control.py"
 SPEC = importlib.util.spec_from_file_location("index_control", SCRIPT)
@@ -1056,7 +1058,7 @@ class ControllerTests(unittest.TestCase):
                 runner=runner,
                 ccc_command=["fake-ccc"],
             )
-            with mock.patch.dict(os.environ, {"INDEX_CONTROL_SEMCTX": "fake-semctx"}):
+            with fixture_environment({"INDEX_CONTROL_SEMCTX": "fake-semctx"}):
                 receipt = controller.refresh(probe_graphify=False)
             provider = receipt["providers"]["semctx"]
             self.assertEqual(provider["status"], "STALE")
@@ -1081,7 +1083,7 @@ class ControllerTests(unittest.TestCase):
                 runner=runner,
                 ccc_command=["fake-ccc"],
             )
-            with mock.patch.dict(os.environ, {"INDEX_CONTROL_SEMCTX": "fake-semctx"}):
+            with fixture_environment({"INDEX_CONTROL_SEMCTX": "fake-semctx"}):
                 receipt = controller.refresh(probe_graphify=False)
             provider = receipt["providers"]["semctx"]
             self.assertEqual(provider["status"], "FAILED")
@@ -1110,7 +1112,7 @@ class ControllerTests(unittest.TestCase):
                 runner=runner,
                 ccc_command=["fake-ccc"],
             )
-            with mock.patch.dict(os.environ, {"INDEX_CONTROL_SEMCTX": "fake-semctx"}):
+            with fixture_environment({"INDEX_CONTROL_SEMCTX": "fake-semctx"}):
                 receipt = controller.refresh(probe_graphify=False)
             provider = receipt["providers"]["semctx"]
             self.assertEqual(provider["status"], "STALE")
@@ -1134,7 +1136,7 @@ class ControllerTests(unittest.TestCase):
                 runner=runner,
                 ccc_command=["fake-ccc"],
             )
-            with mock.patch.dict(os.environ, {"INDEX_CONTROL_SEMCTX": "fake-semctx"}):
+            with fixture_environment({"INDEX_CONTROL_SEMCTX": "fake-semctx"}):
                 receipt = controller.refresh(probe_graphify=False)
             provider = receipt["providers"]["semctx"]
             self.assertEqual(provider["status"], "FAILED")

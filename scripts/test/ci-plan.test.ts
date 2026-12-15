@@ -14,7 +14,7 @@ const shards = (os: CiLane["os"], profile: CiLane["profile"]) =>
   Array.from({ length: TEST_SHARDS[os] }, (_, index) => [os, profile, `${index + 1}/${TEST_SHARDS[os]}`]);
 
 describe("adaptive CI plan", () => {
-  test("documentation uses the contract lane; gate wiring also exercises the runner on both other OSes", () => {
+  test("documentation uses the contract lane; gate wiring also exercises the runner on Windows", () => {
     expect(planForPaths(["docs/reference/cli.md"], present).mode).toBe("docs");
     expect(lanes(["docs/reference/cli.md"])).toEqual([
       ["ubuntu-latest", "contract", ""],
@@ -24,7 +24,6 @@ describe("adaptive CI plan", () => {
     expect(lanes(["scripts/ci-plan.ts"])).toEqual([
       ["ubuntu-latest", "contract", ""],
       ["windows-latest", "focused", ""],
-      ["macos-15", "focused", ""],
     ]);
     expect(rows(["scripts/ci-plan.ts"]).slice(1).every((row) =>
       row.targets.includes("scripts/test/ci-plan.test.ts"))).toBe(true);
@@ -38,12 +37,12 @@ describe("adaptive CI plan", () => {
     expect(planForPaths(["docs/assets/readme/figure.js"], present).mode).toBe("fallback");
   });
 
-  test("a product change runs the full Ubuntu gate and affected package tests on both other OSes", () => {
+  test("a product change runs the full Ubuntu gate and affected package tests on Windows", () => {
     const targets = "apps/cli/test,packages/app-services/test";
     const product = rows(["apps/cli/src/commands/install.ts", "packages/app-services/src/plugin-delivery.ts"]);
     expect(product[0]).toEqual({ os: "ubuntu-latest", profile: "contract", targets: "", smoke: "false", shard: "" });
     expect(product.slice(1).map((row) => [row.os, row.profile, row.shard])).toEqual([
-      ...UBUNTU_FULL, ...shards("windows-latest", "focused"), ...shards("macos-15", "focused"),
+      ...UBUNTU_FULL, ...shards("windows-latest", "focused"),
     ]);
     expect(product.slice(1).map((row) => row.targets)).toEqual(product.slice(1).map((row) =>
       row.profile === "full" ? "" : targets));
@@ -54,7 +53,7 @@ describe("adaptive CI plan", () => {
     const plugin = rows(["plugins/shared/skills/semctx-control/SKILL.md"]);
     expect(plugin.map((row) => [row.os, row.profile, row.shard])).toEqual([
       ["ubuntu-latest", "contract", ""], ...UBUNTU_FULL,
-      ...shards("windows-latest", "focused"), ...shards("macos-15", "focused"),
+      ...shards("windows-latest", "focused"),
     ]);
     expect(plugin.filter((row) => row.profile === "focused").every((row) => row.targets === "plugins")).toBe(true);
     expect(rows(["packages/app-services/README.md"]).find((row) => row.profile === "focused")?.targets)
@@ -62,19 +61,19 @@ describe("adaptive CI plan", () => {
     expect(planForPaths(["scripts/README.md"], present).mode).toBe("fallback");
   });
 
-  test("worker source also executes real small equivalence on all three OSes", () => {
+  test("worker source also executes real small equivalence on Linux and Windows", () => {
     const workerRows = rows(["packages/ts-analyzer/src/index-worker.ts"]);
     expect(workerRows.filter((row) => row.smoke === "true").map((row) => [row.os, row.profile, row.shard])).toEqual([
-      ...UBUNTU_FULL, ...shards("windows-latest", "focused"), ...shards("macos-15", "focused"),
+      ...UBUNTU_FULL, ...shards("windows-latest", "focused"),
     ]);
     expect(workerRows.filter((row) => row.profile === "focused").every((row) => row.targets === "packages/ts-analyzer/test"))
       .toBe(true);
     expect(new Set(rows(["packages/app-services/src/plane-a-runtime.ts"]).filter((row) => row.smoke === "true")
-      .map((row) => row.os))).toEqual(new Set(["ubuntu-latest", "windows-latest", "macos-15"]));
+      .map((row) => row.os))).toEqual(new Set(["ubuntu-latest", "windows-latest"]));
   });
 
   test("every suite lane is split into one complete shard set per host; contract and routing lanes are whole", () => {
-    expect(TEST_SHARDS).toEqual({ "ubuntu-latest": 2, "windows-latest": 4, "macos-15": 2 });
+    expect(TEST_SHARDS).toEqual({ "ubuntu-latest": 2, "windows-latest": 4 });
     const plans = [
       ["package.json"], ["packages/app-services/src/plane-a-runtime.ts"], ["plugins/claude-code/src/guard.ts"],
       ["scripts/ci-plan.ts"], ["docs/reference/cli.md"],
@@ -113,7 +112,6 @@ describe("adaptive CI plan", () => {
       ["ubuntu-latest", "contract", ""],
       ...UBUNTU_FULL,
       ...shards("windows-latest", "full"),
-      ...shards("macos-15", "full"),
     ]);
   });
 
@@ -169,8 +167,8 @@ test.skipIf(process.platform === "win32")("a real Git deadline selects the compl
     const plan = JSON.parse(new TextDecoder().decode(result.stdout));
     expect(plan.mode).toBe("fallback");
     expect(plan.reason).toBe("diff unavailable");
-    expect(new Set(plan.matrix.include.map((lane: CiLane) => lane.os))).toEqual(new Set(["ubuntu-latest", "macos-15", "windows-latest"]));
-    expect(new Set(plan.matrix.include.filter((lane: CiLane) => lane.profile === "full").map((lane: CiLane) => lane.os))).toEqual(new Set(["ubuntu-latest", "macos-15", "windows-latest"]));
+    expect(new Set(plan.matrix.include.map((lane: CiLane) => lane.os))).toEqual(new Set(["ubuntu-latest", "windows-latest"]));
+    expect(new Set(plan.matrix.include.filter((lane: CiLane) => lane.profile === "full").map((lane: CiLane) => lane.os))).toEqual(new Set(["ubuntu-latest", "windows-latest"]));
     expect(plan.matrix.include.filter((lane: CiLane) => lane.os !== "ubuntu-latest").every((lane: CiLane) => lane.smoke === "true")).toBe(true);
   } finally {
     rmSync(root, { recursive: true, force: true });

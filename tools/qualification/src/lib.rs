@@ -31,14 +31,12 @@ pub const CASES: &[&str] = &[
 pub enum HostLane {
     Ubuntu,
     Windows,
-    Macos,
 }
 impl HostLane {
     pub fn parse(value: &str) -> Result<Self, String> {
         match value {
             "ubuntu-latest" => Ok(Self::Ubuntu),
             "windows-latest" => Ok(Self::Windows),
-            "macos-15" => Ok(Self::Macos),
             _ => Err(format!("unknown qualification OS {value}")),
         }
     }
@@ -46,14 +44,12 @@ impl HostLane {
         match self {
             Self::Ubuntu => "ubuntu-latest",
             Self::Windows => "windows-latest",
-            Self::Macos => "macos-15",
         }
     }
     pub fn host_os(self) -> &'static str {
         match self {
             Self::Ubuntu => "linux",
             Self::Windows => "windows",
-            Self::Macos => "macos",
         }
     }
 }
@@ -64,7 +60,6 @@ pub fn observed_lane(requested: Option<&str>) -> Result<HostLane, String> {
     let default = match std::env::consts::OS {
         "linux" => HostLane::Ubuntu,
         "windows" => HostLane::Windows,
-        "macos" => HostLane::Macos,
         _ => return Err("host OS has no qualification lane".into()),
     };
     let lane = requested

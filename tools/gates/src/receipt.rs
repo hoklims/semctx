@@ -71,7 +71,16 @@ pub fn local_verification(
         )
     {
         let mut test_args = vec!["cargo", "test", "--manifest-path", manifest, "--locked"];
-        if manifest == "tools/rust-ts-r0-ts7-experimental/Cargo.toml" {
+        if crate::rust_workspace::COUNTED_ORACLES.contains(&manifest) {
+            test_args = vec![
+                gate,
+                "rust-oracle-test",
+                "--root",
+                root,
+                "--manifest-path",
+                manifest,
+            ];
+        } else if manifest == "tools/rust-ts-r0-ts7-experimental/Cargo.toml" {
             test_args.push("--release");
             test_args.extend([
                 "--config",
@@ -262,7 +271,7 @@ fn valid_shard(lane: &Lane) -> bool {
         && Some(count) == crate::plan::shard_count(&lane.os, &lane.profile).ok()
 }
 pub fn commands(lane: &Lane, base: &str) -> Result<Vec<Action>> {
-    if !["ubuntu-latest", "windows-latest", "macos-15"].contains(&lane.os.as_str())
+    if !crate::plan::CI_HOSTS.contains(&lane.os.as_str())
         || !["true", "false"].contains(&lane.smoke.as_str())
         || !valid_shard(lane)
     {
@@ -331,7 +340,6 @@ pub fn expected_os(lane: &Lane) -> &str {
     match lane.os.as_str() {
         "ubuntu-latest" => "linux",
         "windows-latest" => "windows",
-        "macos-15" => "macos",
         _ => "unknown",
     }
 }
@@ -689,6 +697,68 @@ mod tests {
         );
     }
     #[test]
+    fn counted_ts7_oracles_run_once_per_verification_and_only_in_rust_tools_for_release() {
+        let local = local_verification("base", false, "", "gate", "root");
+        let tools = release_verification("rust-tools", 4, 6, "gate", "root").unwrap();
+        for manifest in [
+            "tools/t00-ts7-oracle-q-extraction/Cargo.toml",
+            "tools/t00-ts7-oracle-sem-c/Cargo.toml",
+        ] {
+            for actions in [&local, &tools] {
+                let observed = actions
+                    .iter()
+                    .filter(|a| a.argv.iter().any(|arg| arg == manifest))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    observed,
+                    [
+                        action(
+                            "Rust formatting",
+                            &["cargo", "fmt", "--manifest-path", manifest, "--check"]
+                        ),
+                        action(
+                            "Rust lints",
+                            &[
+                                "cargo",
+                                "clippy",
+                                "--manifest-path",
+                                manifest,
+                                "--locked",
+                                "--all-targets",
+                                "--",
+                                "-D",
+                                "warnings"
+                            ]
+                        ),
+                        action(
+                            "Rust tests",
+                            &[
+                                "gate",
+                                "rust-oracle-test",
+                                "--root",
+                                "root",
+                                "--manifest-path",
+                                manifest
+                            ]
+                        ),
+                    ]
+                );
+            }
+            for (index, group) in RELEASE_GROUPS.iter().enumerate() {
+                if *group != "rust-tools" {
+                    let actions = release_verification(group, index, 6, "gate", "root").unwrap();
+                    assert!(
+                        actions
+                            .iter()
+                            .all(|a| !a.argv.iter().any(|arg| arg == manifest))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn contract_lane_invokes_each_required_routing_oracle() {
         let lane = fixture().0.matrix.include[0].clone();
         let actions = commands(&lane, "base").unwrap();
@@ -715,14 +785,14 @@ mod tests {
     fn boundary_receipts_refuse_omitted_tests_even_when_resealed() {
         let (mut p, mut receipts) = fixture();
         let mut lane = p.matrix.include[0].clone();
-        lane.os = "macos-15".into();
+        lane.os = "windows-latest".into();
         lane.profile = "os-boundary".into();
         lane.targets = crate::os_boundaries::TESTS.join(",");
-        lane.shard = "1/1".into();
+        lane.shard = "1/2".into();
         p.matrix.include[0] = lane.clone();
         let receipt = &mut receipts[0];
         receipt.lane = lane.clone();
-        receipt.host_os = "macos".into();
+        receipt.host_os = "windows".into();
         let outcome = receipt.steps[0].outcome.clone();
         receipt.steps = commands(&lane, "base")
             .unwrap()
@@ -763,58 +833,73 @@ mod tests {
     }
     #[test]
     fn os_boundary_lanes_keep_runtime_checks_and_explicit_tests() {
-        for (os, count) in [("windows-latest", 2), ("macos-15", 1)] {
-            let mut all = vec![];
-            for index in 1..=count {
-                let mut lane = fixture().0.matrix.include[0].clone();
-                lane.os = os.into();
-                lane.profile = "os-boundary".into();
-                lane.targets = crate::os_boundaries::TESTS.join(",");
-                lane.smoke = "true".into();
-                lane.shard = format!("{index}/{count}");
-                let actions = commands(&lane, "base").unwrap();
-                let tests = actions
-                    .iter()
-                    .find(|a| a.label == "OS boundary tests")
-                    .unwrap();
-                assert!(
-                    tests
-                        .argv
-                        .contains(&"./packages/app-services/test/bounded-process.test.ts".into())
-                );
-                assert!(
-                    tests
-                        .argv
-                        .contains(&"./apps/cli/test/package-runtime.test.ts".into())
-                );
-                assert!(!tests.argv.contains(&"packages".into()));
-                assert!(!tests.argv.contains(&"plugins".into()));
-                all.extend(actions);
-            }
-            assert_eq!(
-                all.iter()
-                    .filter(|a| a.label == "OS boundary tests")
-                    .count(),
-                count
+        let os = "windows-latest";
+        let count = 2;
+        let mut all = vec![];
+        for index in 1..=count {
+            let mut lane = fixture().0.matrix.include[0].clone();
+            lane.os = os.into();
+            lane.profile = "os-boundary".into();
+            lane.targets = crate::os_boundaries::TESTS.join(",");
+            lane.smoke = "true".into();
+            lane.shard = format!("{index}/{count}");
+            let actions = commands(&lane, "base").unwrap();
+            let tests = actions
+                .iter()
+                .find(|a| a.label == "OS boundary tests")
+                .unwrap();
+            assert!(
+                tests
+                    .argv
+                    .contains(&"./packages/app-services/test/bounded-process.test.ts".into())
             );
-            for label in [
-                "Python compileall",
-                "Python smoke",
-                "index routing regressions",
-                "plugin parity",
-                "worker equivalence smoke",
-            ] {
-                assert_eq!(
-                    all.iter().filter(|a| a.label == label).count(),
-                    1,
-                    "{os} {label}"
-                );
-            }
+            assert!(
+                tests
+                    .argv
+                    .contains(&"./apps/cli/test/package-runtime.test.ts".into())
+            );
+            assert!(!tests.argv.contains(&"packages".into()));
+            assert!(!tests.argv.contains(&"plugins".into()));
+            all.extend(actions);
         }
+        assert_eq!(
+            all.iter()
+                .filter(|a| a.label == "OS boundary tests")
+                .count(),
+            count
+        );
+        for label in [
+            "Python compileall",
+            "Python smoke",
+            "index routing regressions",
+            "plugin parity",
+            "worker equivalence smoke",
+        ] {
+            assert_eq!(
+                all.iter().filter(|a| a.label == label).count(),
+                1,
+                "{os} {label}"
+            );
+        }
+    }
+
+    #[test]
+    fn retired_host_cannot_supply_a_lane_or_its_receipt() {
+        let (mut plan, mut receipts) = fixture();
+        let lane = &mut plan.matrix.include[0];
+        lane.os = "macos-15".into();
+        lane.profile = "full".into();
+        lane.shard = "1/2".into();
+        assert!(commands(lane, "base").is_err());
+        assert!(crate::plan::shard_count("macos-15", "os-boundary").is_err());
+        let (plan, _) = fixture();
+        receipts[0].host_os = "macos".into();
+        seal(&mut receipts[0]).unwrap();
+        assert!(admit(&plan, &receipts).is_err());
     }
     #[test]
     fn factoring_preserves_runtime_checks_once_per_os_and_tests_every_shard() {
-        for (os, count) in [("ubuntu-latest", 4), ("windows-latest", 4), ("macos-15", 2)] {
+        for (os, count) in [("ubuntu-latest", 4), ("windows-latest", 4)] {
             let mut all = vec![];
             for index in 1..=count {
                 let mut lane = fixture().0.matrix.include[0].clone();

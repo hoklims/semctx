@@ -67,9 +67,15 @@ beforeAll(() => {
   inheritedGitConfig = {
     GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,
     GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM,
+    GIT_CONFIG_COUNT: process.env.GIT_CONFIG_COUNT,
+    GIT_CONFIG_PARAMETERS: process.env.GIT_CONFIG_PARAMETERS,
   };
   process.env.GIT_CONFIG_GLOBAL = process.platform === "win32" ? "NUL" : "/dev/null";
   process.env.GIT_CONFIG_NOSYSTEM = "1";
+  // Temporary repositories must start with a known Git configuration.
+  // Host-provided settings are exercised explicitly below. No push is run.
+  delete process.env.GIT_CONFIG_COUNT;
+  delete process.env.GIT_CONFIG_PARAMETERS;
   execFileSync(process.execPath, ["--version"], { stdio: "pipe", timeout: 10_000 });
 }, 15_000);
 afterAll(() => {
@@ -80,6 +86,24 @@ afterAll(() => {
 });
 
 describe("guard test Git isolation", () => {
+  it("distinguishes an exact local HEAD from the same source with an injected HTTP setting", () => {
+    const root = mkdtempSync(join(tmpdir(), "semctx-guard-injected-config-"));
+    try {
+      const repo = createRecoveryRepository(join(root, "repo"));
+      const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+      const probe = `import { pushSourceMatchesHead } from ${JSON.stringify(pathToFileURL(GUARD_SCRIPT).href)};
+        process.stdout.write(JSON.stringify(pushSourceMatchesHead("git push . HEAD", process.cwd(), ${JSON.stringify(head)})));`;
+      const inspect = (extra: NodeJS.ProcessEnv) => execFileSync("node", ["--input-type=module", "-e", probe], {
+        cwd: repo, env: { ...process.env, ...extra }, encoding: "utf8",
+      });
+      expect(inspect({})).toBe("true");
+      expect(inspect({ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "http.extraHeader",
+        GIT_CONFIG_VALUE_0: "X-Semctx-Fixture: explicit" })).toBe("false");
+      expect(inspect({ GIT_CONFIG_PARAMETERS: "'http.extraHeader=X-Semctx-Fixture: explicit'" })).toBe("false");
+      expect(inspect({})).toBe("true");
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   it("isolates inherited core.hooksPath and detects the hostile configuration without isolation", () => {
     const root = mkdtempSync(join(tmpdir(), "semctx-guard-hostile-config-"));
     try {
@@ -159,6 +183,40 @@ function runGuardProcess(
 }
 
 describe("guard process input boundary", () => {
+  it("refuses a missing commit record before probing content, but checks a recorded commit", () => {
+    const root = mkdtempSync(join(tmpdir(), "semctx-guard-trace-"));
+    try {
+      const repo = createRecoveryRepository(join(root, "repo"));
+      const input = JSON.stringify({ tool_name: "Bash", cwd: repo, tool_input: { command: "git commit -m x" } });
+      function observe(label: string) {
+        const trace = join(root, label + ".jsonl").replaceAll("\\", "/");
+        const result = runGuardProcess(repo, input, { SEMCTX_GUARD: "on", GIT_TRACE2_EVENT: trace });
+        const commands = readFileSync(trace, "utf8").trim().split("\n")
+          .map((line) => JSON.parse(line) as { event: string; argv?: string[] })
+          .filter(({ event }) => event === "start")
+          .map(({ argv }) => argv?.slice(argv[1] === "-C" ? 3 : 1).join(" ") ?? "");
+        expect(commands).toContain("rev-parse --show-toplevel");
+        // The same starting directory needs one lookup, plus at most one
+        // confirmation when offering a recovery command.
+        expect(commands.filter((arg) => arg === "rev-parse --show-toplevel").length).toBeLessThanOrEqual(2);
+        return { result, commands };
+      }
+
+      const missing = observe("missing");
+      expect(missing.result.code).toBe(2);
+      expect(missing.result.stderr).toContain("no verification on record");
+      writeFileSync(join(repo, ".semctx", "verification-state.json"), JSON.stringify({
+        version: 3, ...captureVerificationGitState(repo), verdict: "PASS", recordedAt: "2026-10-07T00:00:00.000Z",
+      }));
+      const recorded = observe("recorded");
+      expect(recorded.result.code).toBe(0);
+      for (const prefix of ["rev-parse --verify HEAD", "diff ", "ls-files ", "rev-parse --git-path hooks"]) {
+        expect(recorded.commands.some((arg) => arg.startsWith(prefix))).toBe(true);
+        expect(missing.commands.some((arg) => arg.startsWith(prefix))).toBe(false);
+      }
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   it("refuses empty, invalid, and truncated stdin when blocking is forced", () => {
     for (const input of ["", "not json", '{"tool_name":"Bash"', "null", "[]", "1"]) {
       const result = runGuardProcess(process.cwd(), input, { SEMCTX_GUARD: "on" });
@@ -619,6 +677,108 @@ describe("guardDecision — diff-hash gate (ADR 0007)", () => {
       }
       writeFileSync(join(root, "dist", "semctx.js"), `process.stdout.write(${JSON.stringify(PLUGIN_VERSION)});`);
       expect(isolated.verifyRecordCommand(env, undefined, root)).toContain("verify diff --record");
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it("passes one offline flag before Windows can merge mixed-case environment keys", async () => {
+    const { root } = await isolatedRecoveryFixture();
+    try {
+      const node = Bun.which("node");
+      if (!node) throw new Error("this guard probe requires Node");
+      // The child can see "1" even if its parent sent two conflicting keys. Observe the
+      // actual spawn options in a separate process, before Node normalizes the environment.
+      const probe = `
+        import assert from "node:assert/strict";
+        import childProcess from "node:child_process";
+        import { syncBuiltinESMExports } from "node:module";
+        import { join } from "node:path";
+        const root = process.cwd();
+        const executable = join(root, process.platform === "win32" ? "node.exe" : "node");
+        const bundle = join(root, "dist", "semctx.js");
+        const calls = [];
+        childProcess.spawnSync = (file, args, { env }) => {
+          assert.equal(file, executable);
+          assert.deepEqual(args, [bundle, "--version"]);
+          calls.push(Object.fromEntries(Object.entries(env).filter(([key]) => /^semctx_disable_auto_download$/i.test(key))));
+          return { status: 1, stdout: "" };
+        };
+        syncBuiltinESMExports();
+        const { verifyRecordCommand } = await import("./hooks/guard.mjs");
+        const input = Object.freeze({ PATH: root, Semctx_Disable_Auto_Download: "0", SEMCTX_DISABLE_AUTO_DOWNLOAD: "0" });
+        const reason = verifyRecordCommand(input, file => file === executable || file === bundle, root);
+        console.log(JSON.stringify({ calls, reason }));
+      `;
+      const observed = JSON.parse(execFileSync(node, ["--input-type=module", "-e", probe], {
+        cwd: root, env: {}, encoding: "utf8", timeout: 10_000,
+      }));
+      expect(observed.reason).toContain("Recovery unavailable:");
+      expect(observed.calls).toEqual([{ SEMCTX_DISABLE_AUTO_DOWNLOAD: "1" }]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it("probes the packaged launcher locally without bootstrapping a missing verifier", async () => {
+    const { root, guard } = await isolatedRecoveryFixture();
+    try {
+      const bin = join(root, "only-node");
+      mkdirSync(bin);
+      const node = Bun.which("node");
+      if (!node) throw new Error("this guard probe requires Node");
+      const windows = process.platform === "win32";
+      const probeNode = join(bin, windows ? "node.exe" : "node");
+      if (windows) copyFileSync(node, probeNode);
+      else symlinkSync(node, probeNode);
+      const dist = join(root, "dist");
+      const trace = join(root, "version-probe");
+      const attempted = join(root, "fetch-attempt");
+      copyFileSync(resolve(import.meta.dir, "../dist/semctx.js"), join(dist, "launcher.mjs"));
+      writeFileSync(join(dist, "package.json"), '{"type":"module"}');
+      // Intercept fetch before loading the real launcher. Even the negative
+      // control must never send a request or install a release.
+      const launcher = join(dist, "semctx.js");
+      writeFileSync(launcher, [
+        'import { writeFileSync } from "node:fs";',
+        'const trace = new URL("../version-probe", import.meta.url);',
+        'const attempted = new URL("../fetch-attempt", import.meta.url);',
+        'writeFileSync(trace, JSON.stringify({ args: process.argv.slice(2), offline: process.env.SEMCTX_DISABLE_AUTO_DOWNLOAD }));',
+        'globalThis.fetch = () => { writeFileSync(attempted, "called"); throw Error("offline fixture"); };',
+        'await import("./launcher.mjs");',
+      ].join("\n"));
+      const env = {
+        PATH: bin, CLAUDE_PLUGIN_ROOT: root, SEMCTX_CACHE_DIR: join(root, "empty-cache"),
+        SEMCTX_DISABLE_AUTO_DOWNLOAD: "0",
+      };
+      const probe = (input: NodeJS.ProcessEnv) => {
+        const before = { ...input };
+        if (existsSync(trace)) unlinkSync(trace);
+        const result = guard.verifyRecordCommand(input, undefined, root);
+        expect(JSON.parse(readFileSync(trace, "utf8"))).toEqual({ args: ["--version"], offline: "1" });
+        expect(existsSync(attempted)).toBe(false);
+        expect(input).toEqual(before);
+        expect(result).not.toContain("ETIMEDOUT");
+        return result;
+      };
+      const reason = probe(env);
+      expect(existsSync(env.SEMCTX_CACHE_DIR)).toBe(false);
+      expect(env.SEMCTX_DISABLE_AUTO_DOWNLOAD).toBe("0");
+      expect(reason).toContain("Recovery unavailable:");
+      expect(reason).not.toContain("verify diff --record");
+
+      // The launcher looks under its own lockstep version. Only the isolated
+      // hook manifest adopts the version of the local test executable.
+      const cache = join(env.SEMCTX_CACHE_DIR, "native", `v${PLUGIN_VERSION}`, `${process.platform}-${process.arch}`, "bin");
+      mkdirSync(cache, { recursive: true });
+      const cached = join(cache, windows ? "semctx.exe" : "semctx");
+      copyFileSync(process.execPath, cached);
+      chmodSync(cached, 0o755);
+      const version = execFileSync(cached, ["--version"], { encoding: "utf8" }).trim();
+      writeFileSync(join(root, ".claude-plugin", "plugin.json"), JSON.stringify({ version }));
+      const expected = `cd ${shellQuote(root)} && ${shellQuote(probeNode)} ${shellQuote(launcher)} verify diff --record --root ${shellQuote(root)}`;
+      expect(probe(env)).toBe(expected);
+      if (windows) {
+        const mixed = { Semctx_Disable_Auto_Download: "0", ...env };
+        expect(probe(mixed)).toBe(expected);
+        expect(mixed.Semctx_Disable_Auto_Download).toBe("0");
+      }
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
@@ -1086,7 +1246,7 @@ describe("guardDecision — verify, commit, push replay", () => {
 });
 
 describe("guard runtime — large working diffs", () => {
-  it("blocks every push source that is not exactly the verified HEAD", () => {
+  it("blocks every push source that is not exactly the verified HEAD", async () => {
     const repo = mkdtempSync(join(tmpdir(), "semctx-guard-push-source-"));
     const git = (args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
     try {
@@ -1122,8 +1282,7 @@ describe("guard runtime — large working diffs", () => {
       expect(pushSourceMatchesHead("git push . verified-tag:refs/tags/target", repo, verified.headCommit)).toBe(false);
       expect(pushSourceMatchesHead("git push . HEAD~0:refs/heads/target", repo, verified.headCommit)).toBe(false);
       expect(pushSourceMatchesHead("git push . verified-tag^{}:refs/heads/target", repo, verified.headCommit)).toBe(false);
-      const guard = resolve(import.meta.dir, "../hooks/semctx-guard.mjs");
-      for (const command of [
+      const commands = [
         "git push . other:refs/heads/target",
         "git push . --signed other:refs/heads/target",
         'git push --"all" .',
@@ -1152,18 +1311,23 @@ describe("guard runtime — large working diffs", () => {
         "git -c push.default=matching push .",
         "git -c remote.origin.push=refs/heads/*:refs/heads/* push origin",
         "git -c push.followTags=true push .",
-      ]) {
-        const result = spawnSync("node", [guard], {
-          cwd: repo,
-          input: JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd: repo }),
-          encoding: "utf8",
-        });
-        expect(result.status, command).toBe(2);
-        expect(result.stderr).toContain(
-          isIsolatedTerminalGitCommand(command)
-            ? "may publish only the verified HEAD"
-            : "must be an isolated command",
-        );
+      ];
+      // These probes only read the same verified checkout. Join each pair
+      // before changing its Git configuration or removing the fixture.
+      for (let i = 0; i < commands.length; i += 2) {
+        const probes = await Promise.allSettled(commands.slice(i, i + 2).map(async (command) => ({
+          command, result: await runGuardHook(repo, command, process.env),
+        })));
+        for (const probe of probes) {
+          if (probe.status === "rejected") throw probe.reason;
+          const { command, result } = probe.value;
+          expect(result.status, command).toBe(2);
+          expect(result.stderr, command).toContain(
+            isIsolatedTerminalGitCommand(command)
+              ? "may publish only the verified HEAD"
+              : "must be an isolated command",
+          );
+        }
       }
 
       expect(pushSourceMatchesHead("git push .${IFS}--all", repo, verified.headCommit)).toBe(false);
@@ -2042,6 +2206,14 @@ it.skipIf(process.platform === "win32")("the real hook bounds cumulative Git wai
     mkdirSync(bin);
     mkdirSync(join(root, ".semctx"));
     writeFileSync(join(root, ".semctx", "guard.json"), '{"enabled":true}');
+    // Exercise the slow diff probes with a recorded verification. A missing
+    // record already blocks the commit before content capture.
+    const hash = `sha256:${"1".repeat(64)}`;
+    writeFileSync(join(root, ".semctx", "verification-state.json"), JSON.stringify({
+      version: 3, headCommit: "a".repeat(40), analyzedSourceHash: hash, workingStateHash: hash,
+      contentStateHash: hash, repositoryStateHash: hash, indexStateHash: hash, headTreeHash: hash,
+      verdict: "PASS", recordedAt: "2026-10-07T00:00:00.000Z",
+    }));
     const script = `import { writeFileSync } from "node:fs"; const args = process.argv.slice(1); if (args.includes("rev-parse")) { console.log(args.includes("--show-toplevel") ? ${JSON.stringify(root)} : "a".repeat(40)); } else { writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); process.on("SIGTERM", () => {}); await Bun.sleep(8000); }`;
     writeFileSync(join(bin, "git"), `#!/bin/sh\nexec "${process.execPath}" -e '${script}' -- "$@"\n`);
     chmodSync(join(bin, "git"), 0o755);

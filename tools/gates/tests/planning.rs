@@ -99,6 +99,15 @@ impl Repo {
             .args(["--base", &self.base])
             .env("PATH", path)
             .env("SEMCTX_TEST_TOOL_LOG", self.outer.join("tools.log"))
+            .env("CARGO_NET_OFFLINE", "true")
+            .env(
+                "CARGO_TARGET_DIR",
+                self.outer.join(if root.is_absolute() {
+                    "absolute-target"
+                } else {
+                    "relative-target"
+                }),
+            )
             .output()
             .unwrap()
     }
@@ -169,11 +178,10 @@ fn source_change_keeps_linux_complete_and_selects_native_os_boundaries() {
     r.commit();
     let p = r.plan();
     assert_eq!(p.mode, "affected");
-    assert_eq!(p.matrix.include.len(), 8);
+    assert_eq!(p.matrix.include.len(), 7);
     for (os, count, profile) in [
         ("ubuntu-latest", 4, "full"),
         ("windows-latest", 2, "os-boundary"),
-        ("macos-15", 1, "os-boundary"),
     ] {
         let lanes = p
             .matrix
@@ -376,11 +384,7 @@ fn os_boundary_commands_execute_selected_files_and_surface_failures() {
     r.write("packages/core/src/index.ts", "export const value = 2;\n");
     r.commit();
     let plan = r.plan();
-    let os = if cfg!(windows) {
-        "windows-latest"
-    } else {
-        "macos-15"
-    };
+    let os = "windows-latest";
     let actions = plan
         .matrix
         .include
@@ -468,7 +472,7 @@ fn shared_plugin_runtime_keeps_full_consumer_coverage_on_every_os() {
         p.mode, "fallback",
         "shared plugin code has consumers outside package manifests"
     );
-    for os in ["ubuntu-latest", "windows-latest", "macos-15"] {
+    for os in ["ubuntu-latest", "windows-latest"] {
         assert!(
             p.matrix
                 .include
@@ -491,7 +495,7 @@ fn unknown_path_and_empty_diff_keep_full_cross_platform_coverage() {
             .iter()
             .filter(|l| l.profile == "full")
             .count(),
-        10
+        8
     );
 }
 #[test]
@@ -619,9 +623,33 @@ fn cleanliness_preserves_ignored_files_and_submodule_configuration() {
 fn cleanliness_refuses_failed_git_inspection() {
     let r = Repo::new();
     git(&r.root, &["config", "diff.algorithm", "invalid-algorithm"]);
+    // Older Git identifies the invalid key, newer Git also prints its value.
+    // Compare the refusal with the diagnostic from the actual host Git.
+    let status = Command::new("git")
+        .current_dir(&r.root)
+        .args([
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--no-renames",
+        ])
+        .output()
+        .unwrap();
+    assert!(!status.status.success());
+    let diagnostic = String::from_utf8(status.stderr).unwrap();
+    assert!(diagnostic.contains("diff.algorithm"), "{diagnostic}");
     let output = r.plan_output(&r.base, "HEAD");
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("invalid-algorithm"));
+    assert_eq!(output.status.code(), Some(2));
+    let refusal: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(refusal["status"], "refused");
+    let reason = refusal["error"].as_str().unwrap();
+    assert!(
+        reason.contains("status") && reason.contains(diagnostic.trim()),
+        "{reason}"
+    );
+    assert!(!r.outer.join("plan.json").exists());
 }
 #[test]
 fn subject_resolves_annotated_tags_to_immutable_commits_and_tree() {
@@ -721,6 +749,23 @@ fn aggregate_rejects_missing_receipts() {
 #[test]
 fn verify_pr_resolves_relative_root_once_for_all_actions() {
     let repository = Repo::new();
+    // The local gate now requires positive libtest evidence for these two
+    // tools. Exercise real, locked, dependency-free crates for both paths.
+    for name in ["t00-ts7-oracle-q-extraction", "t00-ts7-oracle-sem-c"] {
+        repository.write(
+            &format!("tools/{name}/Cargo.toml"),
+            &format!("[package]\nname=\"{name}\"\nversion=\"0.1.0\"\nedition=\"2024\"\n"),
+        );
+        repository.write(
+            &format!("tools/{name}/Cargo.lock"),
+            &format!("version = 4\n\n[[package]]\nname = \"{name}\"\nversion = \"0.1.0\"\n"),
+        );
+        repository.write(
+            &format!("tools/{name}/src/lib.rs"),
+            "#[test] fn fixture() {}\n",
+        );
+    }
+    repository.commit();
     let absolute = repository.verify_pr(&repository.root);
     assert!(
         absolute.status.success(),
@@ -740,6 +785,16 @@ fn verify_pr_resolves_relative_root_once_for_all_actions() {
     let tools = fs::read_to_string(repository.outer.join("tools.log")).unwrap();
     for tool in ["bun", "python", "cargo"] {
         assert!(tools.lines().any(|line| line == tool), "{tools}");
+    }
+    for op in ["metadata", "test"] {
+        for name in ["q-extraction", "sem-c"] {
+            let expected = format!("real {op} tools/t00-ts7-oracle-{name}/Cargo.toml");
+            assert_eq!(
+                tools.lines().filter(|line| *line == expected).count(),
+                1,
+                "{tools}"
+            );
+        }
     }
 }
 

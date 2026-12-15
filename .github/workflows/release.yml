@@ -79,7 +79,6 @@ jobs:
           assets = {
               "Linux": ("rust-analyzer-x86_64-unknown-linux-gnu.gz", "040cab4e2abc490fadd95c3f6cbc60b941a78761dbc3acf0ec66fd7a97f31db3"),
               "Windows": ("rust-analyzer-x86_64-pc-windows-msvc.zip", "77f7a907f0e6f179281bac38e2d08435c974db9a5b99de52c5c963aff52883ec"),
-              "macOS": ("rust-analyzer-aarch64-apple-darwin.gz", "a2e45e828b37bfc4b507c2ca456e8b61096e0bdfbae225f3d33295546d1eeacf"),
           }
           asset, digest = assets[os.environ["RUNNER_OS"]]
           url = f"https://github.com/rust-lang/rust-analyzer/releases/download/2026-10-12/{asset}"
@@ -209,9 +208,6 @@ jobs:
           - os: ubuntu-24.04-arm
             target: linux-arm64
             ext: tar.gz
-          - os: macos-15
-            target: darwin-arm64
-            ext: tar.gz
           - os: windows-latest
             target: win32-x64
             ext: zip
@@ -329,8 +325,8 @@ jobs:
               const baseUrl = `https://github.com/${repo}/releases/download/v${version}`;
               targets[tm[1]] = { asset, sha256: sha256.toLowerCase(), url: `${baseUrl}/${asset}`, checksumsUrl: `${baseUrl}/checksums.sha256` };
             }
-            if (lines.length !== 4) throw new Error("expected exactly four checksums");
-            for (const required of ["linux-x64", "linux-arm64", "darwin-arm64", "win32-x64"]) {
+            if (lines.length !== 3) throw new Error("expected exactly three checksums");
+            for (const required of ["linux-x64", "linux-arm64", "win32-x64"]) {
               if (!targets[required]) throw new Error("missing platform target: " + required);
             }
             fs.writeFileSync(path.join(dir, "release-manifest.json"), JSON.stringify({ schemaVersion: 1, version, targets }, null, 2) + "\n");
@@ -357,7 +353,7 @@ jobs:
           (
             cd "$package_dir"
             sha256sum "$tarball" > "$tarball.sha256"
-            # Bind the offline smoke installation to these bytes on all four runners.
+            # Bind the offline smoke installation to these bytes on all three runners.
             mkdir consumer
             node -e '
               const fs = require("node:fs");
@@ -448,7 +444,7 @@ jobs:
             assets="$RUNNER_TEMP/release-assets"
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
               --verify-tag --notes-file "$notes_file" --prerelease --latest=false \
-              "$assets"/semctx-"$GITHUB_REF_NAME"-{linux-x64,linux-arm64,darwin-arm64}.tar.gz \
+              "$assets"/semctx-"$GITHUB_REF_NAME"-{linux-x64,linux-arm64}.tar.gz \
               "$assets/semctx-$GITHUB_REF_NAME-win32-x64.zip" \
               "$assets/checksums.sha256" "$assets/release-manifest.json"
           fi
@@ -457,6 +453,7 @@ jobs:
           test "$(gh api "$release_api" --jq .tag_name)" = "$GITHUB_REF_NAME"
           test "$(gh api "$release_api" --jq .draft)" = "false"
           test "$(gh api "$release_api" --jq .prerelease)" = "true"
+          test "$(gh api "$release_api" --jq '.assets | length')" = "5"
           body="$(gh api "$release_api" --jq '.body // ""')"
           if [[ "$existing" == 1 && "$body" != *"$brief_title"* ]]; then
             gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file "$notes_file"
@@ -464,13 +461,13 @@ jobs:
           fi
           [[ "$body" == *"$brief_title"* ]]
       - &compare-release-assets
-        name: Compare all six public downloads with the verified candidate
+        name: Compare all five public downloads with the verified candidate
         shell: bash
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/release-assets"
           base="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
-          for file in semctx-"$GITHUB_REF_NAME"-{linux-x64,linux-arm64,darwin-arm64}.tar.gz \
+          for file in semctx-"$GITHUB_REF_NAME"-{linux-x64,linux-arm64}.tar.gz \
               "semctx-$GITHUB_REF_NAME-win32-x64.zip" checksums.sha256 release-manifest.json; do
             test -s "$file"
             curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
@@ -693,9 +690,10 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           deadline=$((SECONDS + 1800))
           error_file="$RUNNER_TEMP/npm-availability.err"
+          identity_file="$RUNNER_TEMP/npm-availability.sha"
           while (( SECONDS < deadline )); do
-            if confirmed_sha="$(npm view "semctx@$version" gitHead --fetch-retries=0 --fetch-timeout=10000 2>"$error_file")"; then
-              confirmed_sha="$(printf '%s' "$confirmed_sha" | tr -d '\r\n')"
+            if npm view "semctx@$version" gitHead --fetch-retries=0 --fetch-timeout=10000 >"$identity_file" 2>"$error_file"; then
+              confirmed_sha="$(tr -d '\r\n' <"$identity_file")"
               if [[ "$confirmed_sha" != "$GITHUB_SHA" ]]; then
                 echo "::error::NPM_IDENTITY_MISMATCH: semctx@$version does not identify $GITHUB_SHA"
                 exit 1
@@ -709,7 +707,7 @@ jobs:
               exit 0
             else
               lookup_status=$?
-              if ! grep -q 'E404' "$error_file"; then
+              if [[ $(<"$error_file") != *E404* ]]; then
                 cat "$error_file" >&2
                 echo "::error::NPM_LOOKUP_FAILED: availability was not established"
                 exit "$lookup_status"

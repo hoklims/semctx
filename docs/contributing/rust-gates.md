@@ -36,6 +36,27 @@ Both tool manifests also deny `too_many_lines` and `excessive_nesting`: the root
 limits functions to 100 Clippy-counted lines and block nesting to five levels. These targeted
 checks follow [Clippy’s documented alternatives to its complexity score](https://clippy.rust-lang.org/rust-1.95.0/index.html#cognitive_complexity).
 
+## Counted TS7 tools
+
+The extraction and semantic C oracles run as experimental tools. They cannot
+supply a missing product test. Each package must execute at least one test,
+with no failed, ignored, measured or filtered cases across its targets.
+The remaining product workspaces still have to pass the independent product
+group for release. Local verification uses the same oracle checks without
+requesting a GitHub envelope.
+
+PR verification requires one report per oracle on both Ubuntu x64 and
+Windows x64. The final job checks the four reports against
+the plan and the current repository, workflow run and attempt. The runner
+label comes from the matrix and must agree with the executable's platform.
+An upload after failure preserves available diagnostics. It cannot change
+a failed producer into a successful verification. Receipts rely on the CI
+trust boundary. Content hashes alone cannot authenticate execution.
+
+Use **Re-run all jobs** when retrying a failed PR run. A partial retry can
+leave receipts from different attempts. The required job refuses those
+receipts even when each one individually reports success.
+
 ## Plans and lane receipts
 
 Build the engine with `cargo build --manifest-path tools/gates/Cargo.toml --locked --release`.
@@ -83,38 +104,41 @@ are tested separately. New product crates cannot disappear behind a fixed allowl
 port is reported as `no_product`, and a crate compiled without tests remains unqualified.
 
 GitHub downloads the original plan and all receipts into `RUNNER_TEMP`. The stable required
-result additionally depends on native Rust tests and actual artifact qualification on Ubuntu,
-Windows and macOS. `skipped`, `cancelled` and failed producers do not satisfy it.
+result additionally depends on native Rust tests and actual artifact qualification on Ubuntu
+and Windows. `skipped`, `cancelled` and failed producers do not satisfy it.
 
 ## Actual artifact qualification
 
-Build the CLI with `bun run cli:build` and the native harness with
-`cargo build --manifest-path tools/qualification/Cargo.toml --locked --release`.
-Pass absolute paths and a fresh output directory outside the checkout:
+Use the exact gate plan for the candidate commit. Build one distribution per OS with
+the commands used by the product job. Use absolute paths outside the checkout for
+the plan, distribution root and reports. Choose a new report directory per OS.
 
-```text
-semctx-qualification --cli CLI_BUNDLE --mcp MCP_BUNDLE --runtime BUN_BINARY --out NEW_DIRECTORY --plan PLAN.json --os OS_CELL
-semctx-qualification verify --reports REPORTS_DIRECTORY --plan PLAN.json --cli CLI_BUNDLE --mcp MCP_BUNDLE
-```
+~~~text
+bun scripts/build-native-product.ts ABS_ROOT/OS_CELL --plan PLAN.json
+cargo build --manifest-path tools/qualification/Cargo.toml --locked --release
+semctx-qualification --cli CLI_EXE --mcp MCP_EXE --runtime native --out REPORTS_DIRECTORY/OS_CELL --plan PLAN.json --os OS_CELL
+~~~
 
-`OS_CELL` is one of `ubuntu-latest`, `windows-latest` or `macos-15`. The first command exercises
-the product in disposable repositories, stores raw observations and a report, and refuses a
-missing or incorrect required scenario. The verifier needs one valid report per OS and checks
-artifact and plan binding. Different runtime binary digests across OSes are legitimate; a
-different candidate CLI/MCP bundle is not.
+Replace OS_CELL with `ubuntu-latest` on Linux or `windows-latest` on Windows.
+Use the freshly built harness from `tools/qualification/target/release`.
+CLI_EXE and MCP_EXE refer to `semctx` and `semctx-mcp` in that distribution's
+`bin` directory, with the `.exe` suffix on Windows. The harness runs the real
+executables in disposable repositories and retains raw observations.
 
-The target artifact may later become a native Rust product. Until its corresponding protocol
-is exercised on that product, these observations establish only the explicitly identified Bun
-CLI/MCP subject. Use `--runtime native` to launch native CLI/MCP artifacts directly; this adapter
-requires no Bun or Rust compiler on the consumer machine. Native reports require
-`verify --native-artifacts ABS_ROOT`, with one `ABS_ROOT/OS_CELL/artifact-manifest.json` per OS:
-schema version 1, the exact `plan_id`, and confined relative `cli`/`mcp` paths. The schema field is
-`schema_version`. These expected distributions must come from the independently identified
-candidate build, not from the qualification report itself. Each OS is compared with its own
-expected binaries. Missing distributions refuse admission. Neither the adapter's fixture tests
-nor the existing Bun observations qualify the future Rust product, all languages or all hosts.
-Installed/loaded/trusted/observed remain separate; host activation is not observed by this
-harness. No paid model session is launched.
+Collect both report directories under REPORTS_DIRECTORY. Supply the original
+candidate builds independently under ABS_ROOT, each with its own
+`OS_CELL/artifact-manifest.json`, then verify the complete set.
+
+~~~text
+semctx-qualification verify --reports REPORTS_DIRECTORY --plan PLAN.json --runtime native --native-artifacts ABS_ROOT
+~~~
+
+Each manifest carries schema version 1, the exact `plan_id` and confined relative
+`cli` and `mcp` paths. The verifier checks each report against its own platform's
+executables and support files. Missing or extra distributions, altered artifacts
+and unexpected scenarios fail verification. This checks native entry points.
+It provides no general language qualification or evidence of installed host
+activation. No paid model session is launched.
 
 ## Background inventory and external obligations
 
@@ -139,17 +163,17 @@ an immutable independently hosted verifier. See [ADR 0037](../adr/0037-rust-gate
 Quality runs once in the contract lane. Runtime integration checks and worker equivalence run
 once per applicable OS, while all selected test shards remain required. Classifiable product
 changes select four full Ubuntu shards and the configured 72 OS-boundary files on two Windows
-shards and one macOS shard. The maintained list lives in
+shards. The maintained list lives in
 [`tools/gates/src/os_boundaries.rs`](../../tools/gates/src/os_boundaries.rs); it does not discover
 future OS-sensitive tests automatically. Unknown impact, dependency manifests, missing targets
-and shared plugin changes retain full suites on four Ubuntu, four Windows and two macOS shards.
+and shared plugin changes retain full suites on four Ubuntu and four Windows shards.
 Boundary files must be committed regular blobs (`100644`/`100755`) and physical regular files;
 affected consumer targets must be committed trees and physical directories. Symlinks, missing
 entries and failed or malformed Git tree inspection retain full fallback, including Git symlinks
 materialized as regular files on Windows. Repository-relative ancestors must also be physical
 directories without links or reparse points. Product junction/link tests belong to the inventory;
 demo/proof scripts and analyzer fixtures are separate classes.
-Native Rust tests and artifact qualification remain required on all three OSes in either case.
+Native Rust tests and artifact qualification remain required on Linux and Windows in either case.
 
 The Ubuntu scheduling weights use `scripts/ci-test-timings-linux.json`; their historical source
 and limits are recorded in [ADR 0031](../adr/0031-change-scoped-ci-gates.md). Refresh that file on

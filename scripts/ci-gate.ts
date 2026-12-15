@@ -40,6 +40,7 @@ const WORKER_SMOKE: CiCommand = {
 };
 
 export function commandsForLane(lane: CiLane, base: string, targetExists: (path: string) => boolean): CiCommand[] {
+  if (!Object.hasOwn(TEST_SHARDS, lane.os)) throw new Error("unknown CI OS");
   if (lane.shard !== "" && !(isTestShard(lane.shard)
     && Number(lane.shard.split("/")[1]) === TEST_SHARDS[lane.os])) {
     throw new Error("invalid test shard");
@@ -68,7 +69,7 @@ export function commandsForLane(lane: CiLane, base: string, targetExists: (path:
         : []),
     ];
   }
-  if (lane.profile !== "focused" || !["windows-latest", "macos-15"].includes(lane.os)) {
+  if (lane.profile !== "focused" || lane.os !== "windows-latest") {
     throw new Error("unknown or invalid CI lane");
   }
   const targets = lane.targets.split(",");
@@ -124,7 +125,7 @@ if (import.meta.main) {
     const os = process.env.SEMCTX_CI_OS;
     const smoke = process.env.SEMCTX_CI_SMOKE;
     if (profile !== "contract" && profile !== "full" && profile !== "focused") throw new Error("unknown CI profile");
-    if (os !== "ubuntu-latest" && os !== "windows-latest" && os !== "macos-15") throw new Error("unknown CI OS");
+    if (os !== "ubuntu-latest" && os !== "windows-latest") throw new Error("unknown CI OS");
     if (smoke !== "true" && smoke !== "false") throw new Error("invalid CI smoke flag");
     const lane: CiLane = {
       profile, os, targets: process.env.SEMCTX_CI_TARGETS ?? "", smoke, shard: process.env.SEMCTX_CI_SHARD ?? "",
