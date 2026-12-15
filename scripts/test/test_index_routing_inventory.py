@@ -53,8 +53,10 @@ assert observed() == 'original'
 
     def test_baseline_inventory_covers_every_module_and_more_than_four_regressions(self):
         selected, excluded = gate.select_tests(self.tests, self.manifest, "nt")
-        self.assertEqual(len(self.tests), 123)
-        self.assertEqual(len(selected), 109)
+        self.assertEqual(len(self.tests), 124)
+        self.assertEqual(len(selected), 110)
+        self.assertIn("test_gateway.FixtureEnvironmentTests.test_empty_overrides_preserve_native_child_environment",
+                      {case.id() for case in selected})
         self.assertEqual(len(excluded), 14)
         self.assertEqual({case.id().split(".")[0] for case in selected}, set(gate.MODULES))
         self.assertTrue(set(gate.TESTS).issubset({case.id() for case in selected}))
@@ -105,7 +107,9 @@ assert observed() == 'original'
         selected, excluded = gate.select_tests(self.tests, self.manifest, "posix")
         windows = [entry for entry in excluded if entry["classification"] == "windows-only"]
         self.assertEqual(len(windows), 3)
-        self.assertEqual(len(selected), 106)
+        self.assertEqual(len(selected), 107)
+        self.assertIn("test_gateway.FixtureEnvironmentTests.test_empty_overrides_preserve_native_child_environment",
+                      {case.id() for case in selected})
         self.assertTrue(all(entry["reason"] for entry in excluded))
         self.assertEqual({entry["status"] for entry in excluded}, {"NOT_APPLICABLE", "UNPROVEN"})
 
@@ -165,7 +169,7 @@ assert observed() == 'original'
         report = json.loads(output.getvalue())
         self.assertEqual(report["status"], "INVENTORIED")
         self.assertEqual(report["executed"], 0)
-        self.assertEqual(report["discovered"], 123)
+        self.assertEqual(report["discovered"], 124)
         self.assertEqual(report["provider_integration"], "UNPROVEN")
 
 

@@ -9,6 +9,10 @@
       "classification": "portable",
       "reason": "Bundled test uses repository code and isolated fixtures; no installed host or provider required."
     },
+    "test_gateway.FixtureEnvironmentTests.test_empty_overrides_preserve_native_child_environment": {
+      "classification": "portable",
+      "reason": "Checks environment restoration and child inheritance in isolated processes on Windows and Unix."
+    },
     "test_gateway.GatewayProtocolTests.test_exact_search_limit_is_independent_from_rg_emission_order": {
       "classification": "portable",
       "reason": "Bundled test uses repository code and isolated fixtures; no installed host or provider required."
