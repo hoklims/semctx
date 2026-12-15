@@ -71,7 +71,7 @@ fn project_specialized_repository(root: &Path, status: &Value) -> Option<Value> 
     project(&rows, None)
 }
 
-fn general_control_graph(root: &Path) -> Option<Value> {
+pub(super) fn general_control_graph(root: &Path) -> Option<Value> {
     #[cfg(all(feature = "native-only", any(unix, windows)))]
     {
         let (status, inputs) = crate::index_repository::status::observe_graph(root).ok()?;

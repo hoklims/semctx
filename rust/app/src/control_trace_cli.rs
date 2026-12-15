@@ -113,9 +113,10 @@ fn preflight_refusal(root: &Path, error: &str) -> Option<i32> {
 }
 
 fn stale_control_inputs(details: &Value) -> i32 {
+    let verdict = details["verdict"].as_str().unwrap_or("unsafe");
     control_error(
         "CONTROL_INPUTS_UNSAFE",
-        "control inputs are STALE; run 'semctx index' before traversal",
+        &format!("control inputs are {verdict}; run 'semctx index' before traversal"),
         Some(details),
         3,
     )

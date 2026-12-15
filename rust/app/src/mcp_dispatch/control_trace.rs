@@ -55,11 +55,16 @@ pub(crate) fn report(root: &Path, arguments: &Value) -> Option<Value> {
             };
             let mut report = report_base(source, direction, target, visited, json!([]), "empty");
             report["reasonCode"] = json!(reason);
-            return finish(report, &status["freshnessSeal"]);
+            return finish(report, query_seal(&status["freshnessSeal"])?, 0);
         }
         None => match crate::semantic_slice::trace::sealed_same_level(root, source, target) {
             Some(seal) => seal,
-            None => return report_bound_refinement(root, arguments, direction, target),
+            None => {
+                return report_bound_refinement(root, arguments, direction, target).or_else(|| {
+                    let graph = super::control_graph::general_control_graph(root)?;
+                    unrefined_trace(&graph, source, direction, target)
+                });
+            }
         },
     };
     let report = report_base(
@@ -70,7 +75,69 @@ pub(crate) fn report(root: &Path, arguments: &Value) -> Option<Value> {
         json!([{"coordinates":[source],"steps":[]}]),
         "success",
     );
-    finish(report, &seal)
+    finish(report, query_seal(&seal)?, 0)
+}
+
+// The general graph already binds the observed status, facts, model and
+// attestation set. Structural links never become certifying refinement steps.
+fn unrefined_trace(graph: &Value, source: &str, direction: &str, target: u64) -> Option<Value> {
+    let freshness = &graph["freshness"];
+    if graph["terminalStatus"] == "refused" && graph["reasonCodes"] == json!(["INDEX_STALE"]) {
+        return Some(json!({
+            "readinessError":"CONTROL_INPUTS_UNSAFE",
+            "readinessDetails":{"verdict":freshness["verdict"],"reasons":freshness["reasons"]},
+        }));
+    }
+    let payload = &graph["payload"];
+    if graph["terminalStatus"] != "success"
+        || !matches!(freshness["verdict"].as_str(), Some("FRESH" | "DIRTY_KNOWN"))
+        || !payload["refinementRelations"].as_array()?.is_empty()
+    {
+        return None;
+    }
+    let mut matching = payload["nodes"]
+        .as_array()?
+        .iter()
+        .filter(|node| node["id"] == source);
+    let node = matching.next();
+    if matching.next().is_some() {
+        return None;
+    }
+    let mut consumed = 0;
+    let reason = match node {
+        None => Some("COORDINATE_UNKNOWN"),
+        Some(item) if item["appliesAtLevel"].is_null() => Some("MAPPING_MISSING"),
+        Some(item) => {
+            let current = level(&item["appliesAtLevel"])?;
+            // A valid search to a different level visits only the source.
+            if (direction == "lift" && target > current)
+                || (direction == "lower" && target < current)
+            {
+                consumed = 1;
+            }
+            (current != target).then_some("REFINEMENT_DISCONNECTED")
+        }
+    };
+    let visited = if node.is_some() {
+        vec![source]
+    } else {
+        Vec::new()
+    };
+    let report = if let Some(reason) = reason {
+        let mut empty = report_base(source, direction, target, visited, json!([]), "empty");
+        empty["reasonCode"] = json!(reason);
+        empty
+    } else {
+        report_base(
+            source,
+            direction,
+            target,
+            visited,
+            json!([{"coordinates":[source],"steps":[]}]),
+            "success",
+        )
+    };
+    finish(report, freshness["seal"].clone(), consumed)
 }
 
 fn report_bound_refinement(
@@ -130,9 +197,10 @@ fn report_base(
     })
 }
 
-fn finish(mut report: Value, seal: &Value) -> Option<Value> {
-    report["budget"] = json!({"limit":10_000,"consumed":0,"remaining":10_000,"truncated":false});
-    report["freshnessSeal"] = trace_seal(query_seal(seal)?)?;
+fn finish(mut report: Value, seal: Value, consumed: u64) -> Option<Value> {
+    report["budget"] =
+        json!({"limit":10_000,"consumed":consumed,"remaining":10_000-consumed,"truncated":false});
+    report["freshnessSeal"] = trace_seal(seal)?;
     Some(report)
 }
 

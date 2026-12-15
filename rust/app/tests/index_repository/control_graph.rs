@@ -10,6 +10,14 @@ fn graph(binary: &Path, root: &Path) -> Value {
     )
 }
 
+fn trace(binary: &Path, root: &Path, source: &str, level: &str) -> Output {
+    Command::new(binary)
+        .current_dir(root)
+        .args(["control", "trace", source, "--to", level, "--json"])
+        .output()
+        .unwrap()
+}
+
 fn fixture(source: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
     let (temp, root, binary) = repository();
     fs::write(root.join(".gitignore"), ".semctx/\n").unwrap();
@@ -194,4 +202,70 @@ fn ordinary_control_graph_refuses_unverified_refinements() {
     assert_eq!(report["terminalStatus"], "refused", "{report}");
     assert_eq!(report["reasonCodes"], json!(["ATTESTATION_UNBOUND"]));
     assert!(report["payload"].is_null());
+    let response = trace(&binary, &root, "semantic:goal.parent", "6");
+    assert!(!response.status.success());
+    assert!(response.stdout.is_empty());
+}
+
+#[test]
+fn ordinary_trace_uses_the_same_freshness_as_the_general_graph() {
+    let (_temp, root, binary) = fixture(concat!(
+        "goal goal.pay\n  statement: Collect payments\n  appliesAtLevel: 5\n",
+        "  file: src/payment.ts\n",
+    ));
+    let source = "semantic:goal.pay";
+    let symbol = "repo:sym:interface:src/payment.ts:Payment";
+    let snapshot = root.join(".semctx/semctx.db");
+    let saved = fs::read(&snapshot).unwrap();
+    let fresh = graph(&binary, &root);
+    assert_eq!(fresh["freshness"]["verdict"], "FRESH");
+    let same = success(trace(&binary, &root, source, "5"));
+    assert_eq!(same["freshnessSeal"], fresh["freshness"]["seal"]);
+    assert_eq!(same["terminalStatus"], "success");
+    assert_eq!(same["paths"], json!([{"coordinates":[source],"steps":[]}]));
+    let reply = mcp_call(
+        &binary,
+        &root,
+        "semctx_control_trace",
+        json!({"sourceId":source,"targetLevel":5}),
+    );
+    assert_eq!(reply["structuredContent"], same);
+    for (id, level, reason, consumed) in [
+        (symbol, "5", "MAPPING_MISSING", 0),
+        ("semantic:unknown", "5", "COORDINATE_UNKNOWN", 0),
+        (source, "4", "REFINEMENT_DISCONNECTED", 0),
+        (source, "6", "REFINEMENT_DISCONNECTED", 1),
+    ] {
+        let report = success(trace(&binary, &root, id, level));
+        assert_eq!(report["freshnessSeal"], same["freshnessSeal"]);
+        assert_eq!(report["terminalStatus"], "empty");
+        assert_eq!(report["reasonCode"], reason);
+        assert_eq!(report["budget"]["consumed"], consumed);
+        assert_eq!(report["paths"], json!([]));
+        assert_eq!(report["proofs"], json!([]));
+        assert_eq!(report["governingConstraints"], json!([]));
+    }
+
+    fs::write(
+        root.join("src/payment.ts"),
+        "export interface Payment { amount: bigint }\n",
+    )
+    .unwrap();
+    let stale = status(&binary, &root, false, 3);
+    assert_eq!(stale["verdict"], "STALE");
+    let refused = trace(&binary, &root, symbol, "5");
+    assert_eq!(refused.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("CONTROL_INPUTS_UNSAFE"));
+    let details: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(
+        details,
+        json!({"verdict":stale["verdict"],"reasons":stale["reasons"]})
+    );
+    assert_eq!(fs::read(&snapshot).unwrap(), saved);
+    success(index(&binary, &root));
+    let dirty = graph(&binary, &root);
+    assert_eq!(dirty["freshness"]["verdict"], "DIRTY_KNOWN");
+    let updated = success(trace(&binary, &root, symbol, "5"));
+    assert_eq!(updated["freshnessSeal"], dirty["freshness"]["seal"]);
+    assert_ne!(updated["freshnessSeal"], same["freshnessSeal"]);
 }

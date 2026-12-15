@@ -24,7 +24,7 @@ if __name__ == "__main__":
 from compare_native import ROOT, digest, environment, git, write
 
 
-def _mcp(cli, root, env, text, require, *, refused=False):
+def _call_tool(cli, root, env, name, arguments, require):
     """Use a fresh native stdio server. A protocol/transport fault is never a refusal."""
     messages = [
         {"id": 0, "method": "initialize", "params": {
@@ -33,8 +33,7 @@ def _mcp(cli, root, env, text, require, *, refused=False):
         {"method": "notifications/initialized"},
         {"id": 1, "method": "tools/list", "params": {}},
         {"id": 2, "method": "tools/call", "params": {
-            "name": "semctx_prepare_task", "arguments": {
-                "repositoryRoot": str(root), "task": text, "mode": "bugfix"}}},
+            "name": name, "arguments": {"repositoryRoot": str(root), **arguments}}},
     ]
     process = subprocess.Popen([cli, "--semctx-mcp-native-preview"], cwd=root.parent,
                                env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -66,9 +65,13 @@ def _mcp(cli, root, env, text, require, *, refused=False):
             process.stdout.close()
             process.stderr.close()
     require(process.returncode == 0, f"MCP server exited with {process.returncode}")
-    require(sum(t["name"] == "semctx_prepare_task" for t in replies[1]["tools"]) == 1,
-            "missing or duplicated MCP task registration")
-    answer = replies[2]
+    require(sum(t["name"] == name for t in replies[1]["tools"]) == 1,
+            f"missing or duplicated MCP tool {name}")
+    return replies[2]
+
+
+def _mcp(cli, root, env, text, require, *, refused=False):
+    answer = _call_tool(cli, root, env, "semctx_prepare_task", {"task": text, "mode": "bugfix"}, require)
     payload = json.loads(answer["content"][0]["text"])
     if refused:
         require(answer.get("isError") is True and payload.get("code") == "UNSUPPORTED"
@@ -336,15 +339,52 @@ def run_task_cases(cli, sandbox, env, command, require, cases=None):
                                "and name='amount'").fetchone()[0] == 2, "two distinct Rust methods are needed")
         refuse(root, "Check amount in src/lib.rs after the recent behavior change")
 
+    def trace(root, status):
+        before = _state(root)
+        coordinate = "repo:sym:function:src/charges.ts:chargeTotal"
+        allowed = status["verdict"] == "FRESH"
+        require(status["canRunHighRiskControl"] is allowed, "unexpected authority for trace fixture")
+        report = run(root, "control", "trace", coordinate, "--json", expected=0 if allowed else 3)
+        answer = _call_tool(cli, root, env, "semctx_control_trace", {"sourceId": coordinate}, require)
+        payload = json.loads(answer["content"][0]["text"])
+        if allowed:
+            require(not answer.get("isError") and answer["structuredContent"] == payload == report,
+                    "CLI and MCP traces differ")
+            seal = report["freshnessSeal"]
+            require(seal == run(root, "control", "graph", "--json")["freshness"]["seal"]
+                    and seal["headAtCapture"] == git(root, "rev-parse", "HEAD")
+                    and seal["analysisInputHash"] == status["freshnessSeal"]["analysisInputHash"],
+                    "trace is bound to the wrong graph or index")
+            require(report["terminalStatus"] == "empty" and report["reasonCode"] == "MAPPING_MISSING"
+                    and report["visitedCoordinateIds"] == [coordinate] and not report["paths"]
+                    and not report["proofs"], "an unmapped source must not gain a proof")
+        else:
+            require(report == {"verdict": status["verdict"], "reasons": status["reasons"]} and report["reasons"],
+                    "trace dropped a freshness reason")
+            require(answer.get("isError") is True and "structuredContent" not in answer
+                    and payload["code"] == "CONTROL_INPUTS_UNSAFE", "incorrect MCP trace refusal")
+        require(_state(root) == before, "trace changed the workspace")
+
     def stale():
         root = setup("stale", source)
+        trace(root, run(root, "status", "--json"))
         frame = run(root, "task", "create", "--text", task, "--mode", "bugfix", "--json")
         write(root / "src/charges.ts", ts.replace("7", "8"))
-        require(run(root, "status", "--json", expected=3)["verdict"] == "STALE", "missing stale witness")
+        status = run(root, "status", "--json", expected=3)
+        require(status["verdict"] == "STALE" and "ANALYSIS_INPUT_MISMATCH" in status["reasons"],
+                "missing stale witness")
+        trace(root, status)
         refuse(root, task, frame["id"])
+        git(root, "add", "src/charges.ts")
+        git(root, "commit", "-qm", "Update the tracked function")
+        require(run(root, "index", "--json")["indexed"], "reindex failed")
+        refreshed = run(root, "status", "--json")
+        require(refreshed["verdict"] == "FRESH", "reindex did not restore freshness")
+        trace(root, refreshed)
 
     def navigation():
         root = setup("navigation", source, partial=True)
+        trace(root, run(root, "status", "--json", expected=3))
         refuse(root, task)
 
     def unsupported():
