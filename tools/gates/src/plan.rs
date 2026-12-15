@@ -278,13 +278,13 @@ fn lane(os: &str, profile: &str, targets: &str, smoke: bool, shard: &str) -> Lan
         shard: shard.into(),
     }
 }
+pub const CI_HOSTS: [&str; 2] = ["ubuntu-latest", "windows-latest"];
+
 pub fn shard_count(os: &str, profile: &str) -> Result<usize> {
     match (os, profile) {
         ("ubuntu-latest", _) => Ok(4),
         ("windows-latest", "os-boundary") => Ok(2),
         ("windows-latest", _) => Ok(4),
-        ("macos-15", "os-boundary") => Ok(1),
-        ("macos-15", _) => Ok(2),
         _ => Err("unknown CI OS".into()),
     }
 }
@@ -416,15 +416,11 @@ pub fn create(root: &Path, base: &str, head: &str) -> Result<Plan> {
             mode = "affected";
             reason = "Linux complete suite and native OS boundaries";
             let targets = crate::os_boundaries::TESTS.join(",");
-            for os in ["windows-latest", "macos-15"] {
-                lanes.extend(suites(os, "os-boundary", &targets, smoke)?);
-            }
+            lanes.extend(suites("windows-latest", "os-boundary", &targets, smoke)?);
         } else {
             mode = "fallback";
             reason = "unknown impact, empty diff, or missing target";
-            for os in ["windows-latest", "macos-15"] {
-                lanes.extend(suites(os, "full", "", smoke)?);
-            }
+            lanes.extend(suites("windows-latest", "full", "", smoke)?);
         }
     }
     for (i, lane) in lanes.iter_mut().enumerate() {

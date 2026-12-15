@@ -16,8 +16,9 @@ const workflowPath = join(root, ".github", "workflows", "release.yml");
 const workflow = Bun.YAML.parse(readFileSync(workflowPath, "utf8")) as {
   jobs: Record<string, {
     needs?: string;
+    "runs-on"?: string;
     concurrency?: { group: string; "cancel-in-progress": boolean };
-    strategy?: { matrix: { include: Array<{ target: string }> } };
+    strategy?: { matrix: { include: Array<{ os: string; target: string; ext: string }> } };
     permissions?: Record<string, string>;
     "timeout-minutes"?: number;
     steps: Array<{ name?: string; run?: string; uses?: string; with?: Record<string, unknown>; shell?: string; if?: string; "continue-on-error"?: boolean }>;
@@ -105,16 +106,19 @@ describe("native release delivery", () => {
     expect(() => checkReleaseGroups(root, sha)).toThrow();
   });
 
-  test("all four platforms must start the packed launcher before publishing", () => {
+  test("all three supported targets must start the packed launcher before publishing", () => {
     const jobs = workflow.jobs;
     expect(jobs["stage-assets"]?.needs).toBe("pack-npm");
     expect(jobs["smoke-native"]?.needs).toBe("stage-assets");
     expect(jobs.publish?.needs).toBe("smoke-native");
-    const matrix = jobs["build-native"]?.strategy?.matrix.include;
-    expect(matrix?.map((row) => row.target).sort()).toEqual([
-      "darwin-arm64", "linux-arm64", "linux-x64", "win32-x64",
-    ]);
-    expect(jobs["smoke-native"]?.strategy?.matrix.include).toEqual(matrix);
+    for (const job of ["build-native", "smoke-native"]) {
+      expect(jobs[job]?.["runs-on"]).toBe("${{ matrix.os }}");
+      expect(jobs[job]?.strategy?.matrix).toEqual({ include: [
+        { os: "ubuntu-latest", target: "linux-x64", ext: "tar.gz" },
+        { os: "ubuntu-24.04-arm", target: "linux-arm64", ext: "tar.gz" },
+        { os: "windows-latest", target: "win32-x64", ext: "zip" },
+      ] });
+    }
     const install = releaseScript("smoke-native", "Install the exact npm tarball and verify a change with a cold cache");
     expect(install).toContain('test ! -e "$SEMCTX_CACHE_DIR"');
     expect(install).toContain("npm ci --offline --ignore-scripts");
@@ -127,8 +131,53 @@ describe("native release delivery", () => {
     }
   });
 
-  test("repeats the six-file check before a retried publication or promotion", () => {
-    const name = "Compare all six public downloads with the verified candidate";
+  test.each(["complete", "missing-linux-x64", "missing-linux-arm64", "missing-win32-x64", "retired", "extra", "duplicate"])(
+    "the real manifest builder accepts only the three required targets (%s)", (mode) => {
+      const pack = releaseScript("pack-npm", "Assemble release checksums and immutable universal npm package");
+      const cutoff = pack.indexOf("bun scripts/build-cli-package.ts");
+      expect(cutoff).toBeGreaterThan(0);
+      const result = runShell(pack.slice(0, cutoff), `
+mkdir native-bundles
+(
+  cd native-bundles
+  targets=(linux-x64 linux-arm64 win32-x64)
+  if [[ "$MODE" == extra ]]; then targets+=(darwin-arm64); fi
+  if [[ "$MODE" == retired ]]; then targets=(linux-x64 darwin-arm64 win32-x64); fi
+  if [[ "$MODE" == duplicate ]]; then targets=(linux-x64 linux-x64 win32-x64); fi
+  for target in "\${targets[@]}"; do
+    if [[ "$MODE" == "missing-$target" ]]; then continue; fi
+    ext=tar.gz
+    if [[ "$target" == win32-x64 ]]; then ext=zip; fi
+    file="semctx-v1.2.3-$target.$ext"
+    echo "$target" > "$file"
+    sha256sum "$file" >> candidates.sha256
+  done
+)
+`, { MODE: mode });
+      if (mode === "complete") expect(result.exitCode, result.stderr).toBe(0);
+      else {
+        expect(result.exitCode).not.toBe(0);
+        expect(result.stderr).toMatch(/checksums|missing platform target|duplicate or mismatched asset/);
+      }
+    },
+  );
+
+  test("a tagged Action refuses an unsupported runner before a download", () => {
+    const action = Bun.YAML.parse(readFileSync(join(root, "packages/github-action/action.yml"), "utf8")) as {
+      runs: { steps: { run?: string }[] };
+    };
+    const download = action.runs.steps.find((step) => step.run?.includes("checksums.sha256"))?.run;
+    expect(download).toBeDefined();
+    const result = runShell(download!, 'curl() { echo download >> "$TEST_LOG"; return 99; }', {
+      RUNNER_OS: "macOS", RUNNER_ARCH: "ARM64", SEMCTX_ACTION_REF: "v1.2.3", SEMCTX_ACTION_REPO: "hoklims/semctx",
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain("Unsupported native release platform");
+    expect(result.log).toBe("");
+  });
+
+  test("repeats the five-file check before a retried publication or promotion", () => {
+    const name = "Compare all five public downloads with the verified candidate";
     for (const [job, effect] of [["publish", publishScript], ["promote", stableScript]] as const) {
       const steps = workflow.jobs[job]!.steps;
       const download = steps.findIndex((step) => step.uses?.startsWith("actions/download-artifact@")
@@ -180,10 +229,10 @@ echo '${JSON.stringify(action)}' > consumer-fixture/.semctx/reports/verify.json
   });
 
   test.each(["ok", "missing", "corrupt"])("public asset read-back rejects drift: %s", (mode) => {
-    const script = releaseScript("stage-assets", "Compare all six public downloads with the verified candidate");
+    const script = releaseScript("stage-assets", "Compare all five public downloads with the verified candidate");
     const result = runShell(script, `
 mkdir release-assets
-for file in semctx-v1.2.3-{linux-x64,linux-arm64,darwin-arm64}.tar.gz semctx-v1.2.3-win32-x64.zip checksums.sha256 release-manifest.json; do
+for file in semctx-v1.2.3-{linux-x64,linux-arm64}.tar.gz semctx-v1.2.3-win32-x64.zip checksums.sha256 release-manifest.json; do
   echo "$file" > "release-assets/$file"
 done
 curl() {
@@ -203,7 +252,7 @@ curl() {
 }
 `, { MODE: mode });
     expect(result.log.trim().split("\n").sort()).toEqual([
-      "checksums.sha256", "release-manifest.json", "semctx-v1.2.3-darwin-arm64.tar.gz",
+      "checksums.sha256", "release-manifest.json",
       "semctx-v1.2.3-linux-arm64.tar.gz", "semctx-v1.2.3-linux-x64.tar.gz", "semctx-v1.2.3-win32-x64.zip",
     ]);
     expect(result.exitCode).toBe(mode === "ok" ? 0 : mode === "missing" ? 22 : 1);
@@ -496,6 +545,7 @@ gh() {
   if [[ "$exists" == 0 ]]; then printf '%s\n' 'HTTP 404: Not Found' >&2; return 22; fi
   case "$*" in
     *"--silent"*) return 0 ;;
+    *"--jq .assets"*) echo "\${ASSET_COUNT:-5}" ;;
     *"--jq .tag_name"*) printf '%s\n' "\${RELEASE_READBACK_TAG:-$GITHUB_REF_NAME}" ;;
     *"--jq .prerelease"*) if [[ "$RELEASE_SCENARIO" == already-public ]]; then echo false; else echo true; fi ;;
     *"--jq .draft"*) if [[ "$RELEASE_SCENARIO" == draft ]]; then printf 'true\n'; else printf 'false\n'; fi ;;
@@ -653,6 +703,12 @@ describe("GitHub Release fallback", () => {
       .toContain('test -s "$notes_file"');
     expect(workflow.jobs.publish?.needs).toBe("smoke-native");
     expect(stableScript).not.toContain("notes_file");
+  });
+
+  test.each(["4", "6"])("an existing prerelease with %s assets cannot be reused", (count) => {
+    const result = runShell(githubReleaseScript, releasePrelude, { RELEASE_SCENARIO: "present", ASSET_COUNT: count });
+    expect(result.exitCode).not.toBe(0);
+    expect(result.log).not.toContain("EDIT");
   });
 
   test("creates the release when lookup returns 404, then reads back the tag, the published state and the brief", () => {

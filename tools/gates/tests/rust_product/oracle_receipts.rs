@@ -9,10 +9,9 @@ use std::{
     process::{Command, Output},
 };
 
-const HOSTS: [(&str, &str, &str); 3] = [
+const HOSTS: [(&str, &str, &str); 2] = [
     ("ubuntu-latest", "linux", "x86_64"),
     ("windows-latest", "windows", "x86_64"),
-    ("macos-15", "macos", "aarch64"),
 ];
 const ORACLES: [&str; 2] = ["q-extraction", "sem-c"];
 const PLAN: &str = "target/test-plan.json";
@@ -139,17 +138,21 @@ fn report(r: &Repo, name: &str) -> Value {
     assert_eq!(envelope["result"]["status"], "passed");
     envelope
 }
-fn matrix() -> Repo {
+fn matrix_for(hosts: &[(&str, &str, &str)]) -> Repo {
     let r = fixture();
     for name in ORACLES {
         let mut envelope = report(&r, name);
-        for (host, os, arch) in HOSTS {
+        for &(host, os, arch) in hosts {
             envelope["runner"] = json!(host);
             envelope["host_os"] = json!(os);
             envelope["host_arch"] = json!(arch);
             write(&path(&r, host, name), &envelope);
         }
     }
+    r
+}
+fn matrix() -> Repo {
+    let r = matrix_for(&HOSTS);
     valid(&r);
     r
 }
@@ -157,7 +160,7 @@ fn valid(r: &Repo) {
     let v = green(check(r).output().unwrap());
     assert_eq!(
         v,
-        json!({"status":"passed","plan":read(&r.root.join(PLAN))["plan_id"],"runs":6})
+        json!({"status":"passed","plan":read(&r.root.join(PLAN))["plan_id"],"runs":4})
     );
 }
 
@@ -256,23 +259,41 @@ fn producer_rejects_bad_context_and_ignored_tests() {
 }
 
 #[test]
+fn previous_three_host_oracle_matrix_is_refused() {
+    let r = matrix_for(&[HOSTS[0], HOSTS[1], ("macos-15", "macos", "aarch64")]);
+    refused(check(&r).output().unwrap());
+}
+
+#[test]
 fn exact_inventory_and_plan_are_mandatory() {
     let r = matrix();
     for (host, _, _) in HOSTS {
+        let host_dir = r
+            .root
+            .join(REPORTS)
+            .join(format!("ts7-oracle-tests-{host}"));
+        let held_dir = r.root.join("target/hold");
+        fs::rename(&host_dir, &held_dir).unwrap();
+        refused(check(&r).output().unwrap());
+        fs::rename(held_dir, host_dir).unwrap();
         for name in ORACLES {
             let file = path(&r, host, name);
             let held = r.root.join("target/held.json");
             fs::rename(&file, &held).unwrap();
             refused(check(&r).output().unwrap());
+            let other = if host == HOSTS[0].0 {
+                HOSTS[1].0
+            } else {
+                HOSTS[0].0
+            };
+            fs::copy(path(&r, other, name), &file).unwrap();
+            refused(check(&r).output().unwrap());
+            fs::remove_file(&file).unwrap();
             fs::rename(held, &file).unwrap();
         }
     }
     let file = path(&r, HOSTS[0].0, ORACLES[0]);
     let dir = file.parent().unwrap();
-    let held = r.root.join("target/hold");
-    fs::rename(dir, &held).unwrap();
-    refused(check(&r).output().unwrap());
-    fs::rename(held, dir).unwrap();
     let extra = dir.parent().unwrap().join("foreign");
     fs::create_dir(&extra).unwrap();
     refused(check(&r).output().unwrap());
@@ -391,7 +412,7 @@ fn replace_stream(o: &mut Value, key: &str, text: &str) {
 #[test]
 fn recomputed_trace_hashes_cannot_rescue_incomplete_oracles() {
     let r = matrix();
-    let file = path(&r, HOSTS[2].0, ORACLES[1]);
+    let file = path(&r, HOSTS[1].0, ORACLES[1]);
     let original = read(&file);
     let mut changed = original.clone();
     let discovery = &mut changed["result"]["discovery"][0]["outcome"];

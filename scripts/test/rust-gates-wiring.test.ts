@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 type Step = { name?: string; uses?: string; run?: string; if?: string; shell?: string; "continue-on-error"?: boolean; "working-directory"?: string; with?: Record<string, unknown>; env?: Record<string, string> };
-type Job = { needs?: string | string[]; if?: string; "continue-on-error"?: boolean; "timeout-minutes"?: number | string; steps?: Step[]; strategy?: { matrix?: { os?: string[] } }; env?: Record<string, string>; defaults?: { run?: { shell?: string } } };
+type Job = { "runs-on"?: string; needs?: string | string[]; if?: string; "continue-on-error"?: boolean; "timeout-minutes"?: number | string; steps?: Step[]; strategy?: { matrix?: { os?: string[] } }; env?: Record<string, string>; defaults?: { run?: { shell?: string } } };
 type Workflow = { jobs: Record<string, Job> };
 
 const source = readFileSync(join(import.meta.dir, "../../.github/workflows/ci.yml"), "utf8");
@@ -52,10 +52,14 @@ function wiringProblems(text: string): string[] {
   }
   for (const [name, job] of Object.entries({ native, product })) {
     if (job.defaults?.run?.shell !== "bash") problems.push(`${name}: default shell must be bash on every OS`);
-    if (job["timeout-minutes"] !== "${{ matrix.os == 'windows-latest' && 90 || matrix.os == 'macos-15' && 85 || 60 }}") {
+    if (job["timeout-minutes"] !== "${{ matrix.os == 'windows-latest' && 90 || 60 }}") {
       problems.push(`${name}: native per-OS timeout budget changed`);
     }
-    if (JSON.stringify([...(job.strategy?.matrix?.os ?? [])].sort()) !== JSON.stringify(["macos-15", "ubuntu-latest", "windows-latest"])) problems.push(`${name}: OS coverage is incomplete`);
+    const matrix = job.strategy?.matrix;
+    if (job["runs-on"] !== "${{ matrix.os }}" || !matrix || Object.keys(matrix).length !== 1
+      || JSON.stringify([...(matrix.os ?? [])].sort()) !== JSON.stringify(["ubuntu-latest", "windows-latest"])) {
+      problems.push(`${name}: OS coverage is incomplete`);
+    }
     enforceStep(job, "Require the tested source to remain unchanged", ["git diff --exit-code HEAD"]);
   }
   enforceStep(plan, "Select required verification lanes", ['tools/gates/target/release/semctx-gates ci-plan --root "$GITHUB_WORKSPACE" --base "$SEMCTX_VERIFY_BASE" --head "$SEMCTX_VERIFY_HEAD" --output "$SEMCTX_PLAN_PATH"'], true);
@@ -189,8 +193,26 @@ describe("Rust gate invocation and admission", () => {
       }
     }
   });
-  test("requires native execution, exact receipt admission and all three operating systems", () => {
+  test("requires native execution, exact receipt admission and both required operating systems", () => {
     expect(wiringProblems(source)).toEqual([]);
+  });
+
+  test("both Rust producers reject exclusions, added hosts and runner substitutions", () => {
+    for (const job of ["rust-gates", "rust-product-gates"]) {
+      const prefix = source.indexOf("  " + job + ":");
+      expect(prefix).toBeGreaterThan(0);
+      for (const [before, after] of [
+        ["os: [ubuntu-latest, windows-latest]", "os: [ubuntu-latest]"],
+        ["os: [ubuntu-latest, windows-latest]", "os: [windows-latest]"],
+        ["os: [ubuntu-latest, windows-latest]", "os: [ubuntu-latest, windows-latest, macos-15]"],
+        ["os: [ubuntu-latest, windows-latest]", "os: [ubuntu-latest, windows-latest]\n        exclude: [{ os: windows-latest }]"],
+        ["runs-on: ${{ matrix.os }}", "runs-on: ubuntu-latest"],
+      ] as const) {
+        const mutant = source.slice(0, prefix) + source.slice(prefix).replace(before, after);
+        expect(mutant).not.toBe(source);
+        expect(wiringProblems(mutant)).toContain((job === "rust-gates" ? "native" : "product") + ": OS coverage is incomplete");
+      }
+    }
   });
 
   test("rejects omissions and compile-only substitutions in the real workflow", () => {
@@ -207,7 +229,6 @@ describe("Rust gate invocation and admission", () => {
       ["- name: Require all producers to succeed\n", "- name: Require all producers to succeed\n        if: false\n"],
       ["name: semctx-required\n    if: always()", "name: semctx-required\n    if: success()"],
       ["cargo test --manifest-path tools/gates/Cargo.toml --locked", "cargo test --manifest-path tools/gates/Cargo.toml --locked --no-run"],
-      ["[ubuntu-latest, windows-latest, macos-15]", "[ubuntu-latest, windows-latest]"],
       ["ci-run --root", "ci-run-disabled --root"],
       ["rust-test --root", "rust-test-disabled --root"],
     ];

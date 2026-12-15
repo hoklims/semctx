@@ -123,8 +123,14 @@ fn serve_mcp(arguments: &[String]) {
             .iter()
             .any(|arg| arg == "--wire-overflow-before-reply")
         {
-            write_wire_overflow();
+            write_wire_overflow(&wire_overflow());
         }
+        // The shutdown window starts at the reply. Prepare the payload
+        // beforehand so it measures pipe draining, including on debug builds.
+        let backlog_overflow = arguments
+            .iter()
+            .any(|arg| arg.starts_with("--backlog-overflow"))
+            .then(wire_overflow);
         println!(
             "{}",
             serde_json::json!({"jsonrpc":"2.0","id":request["id"],"result":{"protocolVersion":"2025-03-26","serverInfo":{"name":"native-wire-fixture"}}})
@@ -145,11 +151,8 @@ fn serve_mcp(arguments: &[String]) {
             if arguments.iter().any(|arg| arg == "--backlog-malformed") {
                 println!("NOT JSON");
             }
-            if arguments
-                .iter()
-                .any(|arg| arg.starts_with("--backlog-overflow"))
-            {
-                write_wire_overflow();
+            if let Some(bytes) = backlog_overflow {
+                write_wire_overflow(&bytes);
             }
             let _ = std::io::stdout().flush();
             return;
@@ -176,14 +179,17 @@ fn serve_mcp(arguments: &[String]) {
     }
 }
 
-fn write_wire_overflow() {
+fn wire_overflow() -> Vec<u8> {
     let notification = serde_json::json!({
         "jsonrpc": "2.0",
         "method": "notifications/message",
         "params": {"padding": "x".repeat(semctx_qualification::process::LIMIT as usize)}
     });
-    let bytes = serde_json::to_vec(&notification).unwrap();
-    let _ = std::io::stdout().write_all(&bytes);
+    serde_json::to_vec(&notification).unwrap()
+}
+
+fn write_wire_overflow(bytes: &[u8]) {
+    let _ = std::io::stdout().write_all(bytes);
     let _ = std::io::stdout().write_all(b"\n");
 }
 

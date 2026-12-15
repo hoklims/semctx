@@ -1,3 +1,4 @@
+use semctx_gates::plan::CI_HOSTS;
 use semctx_qualification::{
     CASES, ExpectedOutcome, Report, Runtime, SupportStatus, artifact, digest,
     journeys::{Runner, run},
@@ -251,6 +252,24 @@ fn verify_reports(options: &BTreeMap<String, PathBuf>) -> Result<Value, String> 
     }
     // Resolve aliases above the distribution root before refusing links inside each OS cell.
     let native_root = native_root.canonicalize().map_err(|e| e.to_string())?;
+    // Merged artifact downloads must contain exactly the required OS directories.
+    let required_hosts = BTreeSet::from(CI_HOSTS.map(str::to_owned));
+    let mut distributions = BTreeSet::new();
+    for entry in fs::read_dir(&native_root).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        if !entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+            return Err("foreign native artifact".into());
+        }
+        distributions.insert(
+            entry
+                .file_name()
+                .into_string()
+                .map_err(|_| "invalid native OS")?,
+        );
+    }
+    if distributions != required_hosts {
+        return Err("expected exactly the Linux and Windows native artifacts".into());
+    }
     // Discover one report in each downloaded native-OS artifact, never recursively accept extras.
     for entry in fs::read_dir(&root).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
@@ -265,9 +284,7 @@ fn verify_reports(options: &BTreeMap<String, PathBuf>) -> Result<Value, String> 
             return Err("qualification plan identity mismatch".into());
         }
         let os = value["os"].as_str().ok_or("missing OS")?;
-        if !["ubuntu-latest", "windows-latest", "macos-15"].contains(&os)
-            || !seen.insert(os.to_owned())
-        {
+        if !required_hosts.contains(os) || !seen.insert(os.to_owned()) {
             return Err("unknown or duplicate qualification OS".into());
         }
         let mut typed = value.clone();
@@ -302,8 +319,8 @@ fn verify_reports(options: &BTreeMap<String, PathBuf>) -> Result<Value, String> 
         )?;
         verify_raw_artifacts(&report, &value, &dir)?;
     }
-    if seen.len() != 3 {
-        return Err("required three OS qualification reports missing".into());
+    if seen != required_hosts {
+        return Err("required Linux or Windows qualification report missing".into());
     }
     Ok(json!({"schema_version":1,"status":"qualified","plan_id":expected,"os":seen,"cases":CASES}))
 }
@@ -530,7 +547,7 @@ mod tests {
         let expected_root = root.join("expected-native");
         let plan = root.join("plan.json");
         fs::write(&plan, json!({"plan_id":"b".repeat(64)}).to_string()).unwrap();
-        for os in ["ubuntu-latest", "windows-latest", "macos-15"] {
+        for os in ["ubuntu-latest", "windows-latest"] {
             let base = expected_root.join(os);
             let dir = reports.join(format!("native-{os}"));
             fs::create_dir_all(dir.join("raw")).unwrap();
@@ -642,13 +659,40 @@ mod tests {
     fn aggregate_accepts_complete_obligations() {
         let root = tempfile::tempdir().unwrap();
         let options = native_sample(root.path());
-        assert!(verify_reports(&options).is_ok());
+        let result = verify_reports(&options).unwrap();
+        assert_eq!(result["os"], json!(["ubuntu-latest", "windows-latest"]));
     }
     #[test]
     fn aggregate_rejects_missing_os() {
+        for os in ["ubuntu-latest", "windows-latest"] {
+            let root = tempfile::tempdir().unwrap();
+            let options = native_sample(root.path());
+            fs::remove_dir_all(options["--reports"].join(format!("native-{os}"))).unwrap();
+            assert!(verify_reports(&options).is_err());
+        }
+    }
+    #[test]
+    fn aggregate_rejects_extra_platforms_and_duplicate_reports() {
+        for os in ["macos-15", "windows-latest", "ubuntu-latest"] {
+            let root = tempfile::tempdir().unwrap();
+            let options = native_sample(root.path());
+            let reports = &options["--reports"];
+            let mut value: Value = serde_json::from_slice(
+                &fs::read(reports.join("native-ubuntu-latest/report.json")).unwrap(),
+            )
+            .unwrap();
+            value["os"] = json!(os);
+            fs::create_dir(reports.join("unplanned")).unwrap();
+            fs::write(reports.join("unplanned/report.json"), value.to_string()).unwrap();
+            assert!(verify_reports(&options).is_err());
+        }
+        assert!(semctx_qualification::HostLane::parse("macos-15").is_err());
+    }
+    #[test]
+    fn aggregate_rejects_an_extra_native_distribution() {
         let root = tempfile::tempdir().unwrap();
         let options = native_sample(root.path());
-        fs::remove_dir_all(options["--reports"].join("native-macos-15")).unwrap();
+        fs::create_dir(options["--native-artifacts"].join("macos-15")).unwrap();
         assert!(verify_reports(&options).is_err());
     }
     #[test]
@@ -689,7 +733,7 @@ mod tests {
         for duplicate in [true, false] {
             let root = tempfile::tempdir().unwrap();
             let options = native_sample(root.path());
-            let path = options["--reports"].join("native-macos-15/report.json");
+            let path = options["--reports"].join("native-ubuntu-latest/report.json");
             let mut report: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
             if duplicate {
                 report["os"] = json!("windows-latest");
@@ -704,7 +748,7 @@ mod tests {
     fn aggregate_rejects_forged_green_despite_rehashed_wrong_refusal() {
         let root = tempfile::tempdir().unwrap();
         let options = native_sample(root.path());
-        let dir = options["--reports"].join("native-macos-15");
+        let dir = options["--reports"].join("native-ubuntu-latest");
         let path = dir.join("report.json");
         let mut report: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         let relative = "raw/cli.missing-index.json";
@@ -726,7 +770,8 @@ mod tests {
     fn native_report_kind_is_explicit_not_product_qualification() {
         let root = tempfile::tempdir().unwrap();
         let options = native_sample(root.path());
-        let bytes = fs::read(options["--reports"].join("native-macos-15/report.json")).unwrap();
+        let bytes =
+            fs::read(options["--reports"].join("native-ubuntu-latest/report.json")).unwrap();
         let mut value: Value = serde_json::from_slice(&bytes).unwrap();
         value.as_object_mut().unwrap().remove("plan_id");
         value.as_object_mut().unwrap().remove("raw_artifacts");
@@ -750,7 +795,7 @@ mod tests {
     fn aggregate_rejects_a_foreign_report_runtime() {
         let root = tempfile::tempdir().unwrap();
         let options = native_sample(root.path());
-        let path = options["--reports"].join("native-macos-15/report.json");
+        let path = options["--reports"].join("native-ubuntu-latest/report.json");
         let mut report: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         report["runtime"]["kind"] = json!("interpreter");
         fs::write(path, report.to_string()).unwrap();
@@ -764,7 +809,7 @@ mod tests {
     fn aggregate_rejects_a_rehashed_wrong_runtime_observation() {
         let root = tempfile::tempdir().unwrap();
         let options = native_sample(root.path());
-        let dir = options["--reports"].join("native-macos-15");
+        let dir = options["--reports"].join("native-ubuntu-latest");
         let path = dir.join("report.json");
         let mut report: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         let relative = "raw/001-runtime-identity.json";
@@ -786,7 +831,7 @@ mod tests {
         for wrong_arch in [false, true] {
             let root = tempfile::tempdir().unwrap();
             let options = native_sample(root.path());
-            let path = options["--reports"].join("native-macos-15/report.json");
+            let path = options["--reports"].join("native-ubuntu-latest/report.json");
             let mut report: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
             if wrong_arch {
                 report["host_arch"] = json!("different-from-arch");
@@ -828,7 +873,7 @@ mod tests {
         );
     }
     #[test]
-    fn synthetic_three_os_native_records_require_independent_target_artifacts() {
+    fn synthetic_two_os_native_records_require_independent_target_artifacts() {
         let root = tempfile::tempdir().unwrap();
         let mut options = native_sample(root.path());
         let admitted = verify_reports(&options);
@@ -865,7 +910,7 @@ mod tests {
             assert!(admitted.is_ok(), "layout {directory:?}: {admitted:?}");
             fs::write(
                 options["--native-artifacts"]
-                    .join("macos-15")
+                    .join("ubuntu-latest")
                     .join(directory)
                     .join("runtime-support.bin"),
                 "substituted dependency",
@@ -879,7 +924,7 @@ mod tests {
         for missing in [true, false] {
             let root = tempfile::tempdir().unwrap();
             let options = native_sample(root.path());
-            let path = options["--native-artifacts"].join("macos-15/artifact-manifest.json");
+            let path = options["--native-artifacts"].join("windows-latest/artifact-manifest.json");
             if missing {
                 fs::remove_file(path).unwrap();
             } else {
@@ -917,14 +962,14 @@ mod tests {
     fn native_admission_rejects_manifest_path_escape_and_report_digest_substitution() {
         let root = tempfile::tempdir().unwrap();
         let options = native_sample(root.path());
-        let path = options["--native-artifacts"].join("macos-15/artifact-manifest.json");
+        let path = options["--native-artifacts"].join("windows-latest/artifact-manifest.json");
         let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         manifest["cli"] = json!("../ubuntu-latest/bin/semctx");
         fs::write(path, manifest.to_string()).unwrap();
         assert!(verify_reports(&options).is_err());
         let root = tempfile::tempdir().unwrap();
         let options = native_sample(root.path());
-        let path = options["--reports"].join("native-macos-15/report.json");
+        let path = options["--reports"].join("native-ubuntu-latest/report.json");
         let mut report: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         report["artifacts"][0]["sha256"] = json!("d".repeat(64));
         report["runtime"]["cli"]["sha256"] = json!("d".repeat(64));

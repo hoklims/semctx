@@ -4,7 +4,6 @@ import contextlib
 import importlib.util
 import hashlib
 import json
-import os
 import sqlite3
 import subprocess
 import sys
@@ -13,6 +12,8 @@ import unittest
 from pathlib import Path
 from typing import Any
 from unittest import mock
+
+from fixture_environment import fixture_environment
 
 
 SCRIPT_DIR = Path(__file__).parents[1] / "scripts"
@@ -245,10 +246,7 @@ class SchedulerTests(unittest.TestCase):
     def test_runtime_policy_allows_environment_idle_ttl_override(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
-            with mock.patch.dict(
-                os.environ,
-                {"INDEX_CONTROL_WORKER_IDLE_TTL_SECONDS": "42.5"},
-            ):
+            with fixture_environment({"INDEX_CONTROL_WORKER_IDLE_TTL_SECONDS": "42.5"}):
                 poll, reconcile, idle_ttl = reconcile_worker.load_runtime_policy(base)
 
             self.assertEqual(poll, reconcile_worker.DEFAULT_POLL_SECONDS)

@@ -347,7 +347,7 @@ describe("CI governance", () => {
             return value;
           })];
         });
-        expect(names.length).toBe(3);
+        expect(names.length).toBe(2);
         expect(new Set(names).size).toBe(names.length);
         expect(names.every((name) => /^[\w.-]+$/.test(name))).toBe(true);
       }

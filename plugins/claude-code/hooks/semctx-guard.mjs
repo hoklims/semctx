@@ -1279,12 +1279,16 @@ function observeFilesystemGuardEnablement(cwd) {
 }
 
 /** Resolve a command directory to the repository root Git itself will discover from there. */
-function resolveGitRoot(cwd) {
+function resolveGitRoot(cwd, confirmedRoots) {
+  if (confirmedRoots.has(cwd)) return confirmedRoots.get(cwd);
   try {
     const root = execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], {
       encoding: "utf8",
     }).trim();
-    return root === "" ? cwd : resolve(root);
+    if (root === "") return cwd;
+    const resolved = resolve(root);
+    confirmedRoots.set(cwd, resolved);
+    return resolved;
   } catch {
     let current = resolve(cwd);
     while (true) {
@@ -1313,8 +1317,11 @@ function guardInvocationContext({ command, cwd, sessionCwd }) {
   observeFilesystemGuardEnablement(sessionStart);
   const targetStart = resolveGitCwd(command, inputCwd);
   observeFilesystemGuardEnablement(targetStart);
-  const sessionRoot = resolveGitRoot(sessionStart);
-  const targetRoot = resolveGitRoot(targetStart);
+  // Share only successful Git lookups for identical starting paths in this
+  // invocation. Retargeted paths and fallback walks remain independent.
+  const confirmedRoots = new Map();
+  const sessionRoot = resolveGitRoot(sessionStart, confirmedRoots);
+  const targetRoot = resolveGitRoot(targetStart, confirmedRoots);
   return {
     sessionRoot,
     targetRoot,
@@ -1455,12 +1462,18 @@ export function verifyRecordCommand(env = process.env, exists = existsSync, targ
     return "Recovery unavailable: repository root is unknown; resolve the exact repository before verifying.";
   }
   const diagnostics = [];
+  // A guard may recommend an installed verifier, never provision one.
+  // Pin this on each child only, including case aliases on Windows.
+  const probeEnv = {
+    ...Object.fromEntries(Object.entries(env).filter(([name]) => name.toUpperCase() !== "SEMCTX_DISABLE_AUTO_DOWNLOAD")),
+    SEMCTX_DISABLE_AUTO_DOWNLOAD: "1",
+  };
   const qualify = (executable, args) => {
     // Node cannot execute Windows npm cmd wrappers natively. Refuse them explicitly rather than
     // interpreting a shell command with an unbounded wrapper or accepting existence as proof.
     if (/\.(cmd|bat)$/i.test(executable)) { diagnostics.push(`${executable}: unsupported Windows wrapper`); return false; }
     const result = spawnSync(executable, [...args, "--version"], {
-      cwd: ownRoot, env, encoding: "utf8", shell: false, timeout: 1000, killSignal: "SIGKILL", maxBuffer: 64 * 1024, windowsHide: true,
+      cwd: ownRoot, env: probeEnv, encoding: "utf8", shell: false, timeout: 1000, killSignal: "SIGKILL", maxBuffer: 64 * 1024, windowsHide: true,
     });
     const version = String(result.stdout ?? "").trim();
     if (!result.error && result.status === 0 && SEMVER.test(version) && version === required) return true;
@@ -1950,8 +1963,11 @@ function evaluateGuardWithinBudget({ command, cwd, sessionCwd, env, overriddenEn
   const state = commandIsolated
     ? readJson(join(targetCwd, ".semctx", "verification-state.json"))
     : null;
+  // A commit without a record is already blocked. Save the remaining budget
+  // for recovery. A push still needs its source checked before that refusal.
+  const needsContent = commandIsolated && (terminalVerb !== "commit" || Boolean(state));
   let currentState = null;
-  if (commandIsolated) {
+  if (needsContent) {
     try {
       currentState = captureVerificationGitState(targetCwd);
     } catch {
@@ -1964,7 +1980,7 @@ function evaluateGuardWithinBudget({ command, cwd, sessionCwd, env, overriddenEn
   const hooksProjectManaged = guardHooksProjectManagedForContext(context);
   const hookBypassRequested = commandRequestsHookBypass(command);
   const commitHooksAbsent = terminalVerb !== "commit" || hooksProjectManaged
-    || (commandIsolated && commitHookSurfaceClear(targetCwd));
+    || (needsContent && commitHookSurfaceClear(targetCwd));
   const pushHooksAbsent = terminalVerb !== "push" || hooksProjectManaged
     || (commandIsolated && pushHookSurfaceClear(targetCwd));
   const recoveryPlaceholder = "__SEMCTX_RECOVERY__";

@@ -10,8 +10,8 @@ contracts, declared invariants and relevant tests, and gate the PR on a **PASS /
 verdict. `WARN` never fails the check by default; `BLOCK` does. **No PR comments, no secrets, no
 write token, read-only.**
 
-A release tag downloads the verified native archive for Linux x64 or arm64, macOS
-Apple Silicon or Windows x64. If it cannot be verified, the Action fails before analysis.
+A release tag downloads the verified native archive for Linux x64, Linux arm64 or
+Windows x64. If it cannot be verified, the Action fails before analysis.
 The Rust CLI runs the analysis and writes the stable JSON report (ADR 0008).
 The Node adapter (`src/adapter.mjs`) reads that report to emit GitHub annotations, a job
 summary and action outputs, then applies the exit policy.

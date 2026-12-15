@@ -171,3 +171,23 @@ The v0.5.3 candidate adds a separate read-only branch job that runs the
 composite Action and uploads a report for a known function change. This
 checks dependency resolution on GitHub before tagging. The four platform
 tests on the tag still exercise downloads from the public prerelease.
+
+## Amendment — Windows and Linux only (accepted 2026-12-15)
+
+The maintainer limits required product verification to Windows and Linux.
+This supersedes earlier OS lists here and in ADRs 0013 and 0037. No macOS
+runner, report or archive is required for a new candidate. Existing release
+assets and historical evidence retain their original scope.
+
+The Rust planner keeps the Ubuntu contract job. A classifiable product change
+also requires four full Ubuntu shards and two Windows boundary shards. Full
+fallback requires four full shards on each system. Documentation-only
+planning still selects the contract job. The two independent Rust matrices
+and the native CLI/MCP evidence remain mandatory on both systems in all cases.
+The aggregator must reject missing, duplicate, foreign or mismatched evidence.
+
+Future native comparisons, builds and installation checks cover Linux x64,
+Linux ARM64 and Windows x64. Keep the six source groups and the existing
+time limits. Verify the three archives, checksums and manifest before npm
+and promotion. The platform decision grants no release permission or credit
+towards the separate research protocol.

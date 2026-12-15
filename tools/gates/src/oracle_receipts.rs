@@ -7,10 +7,9 @@ use semctx_gates::{
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, path::Path};
 
-const HOSTS: [(&str, &str, &str); 3] = [
+const HOSTS: [(&str, &str, &str); 2] = [
     ("ubuntu-latest", "linux", "x86_64"),
     ("windows-latest", "windows", "x86_64"),
-    ("macos-15", "macos", "aarch64"),
 ];
 
 #[derive(Deserialize, Serialize)]
@@ -286,8 +285,7 @@ pub(crate) fn verify(plan: &plan::Plan, dir: &Path) -> Result<usize> {
             }
             if e.attempt != github("GITHUB_RUN_ATTEMPT")? {
                 return Err(
-                    "mixed CI attempts: re-run all jobs to regenerate the six oracle receipts"
-                        .into(),
+                    "mixed CI attempts: re-run all jobs to regenerate all oracle receipts".into(),
                 );
             }
             check_report(&e.result, path)?;

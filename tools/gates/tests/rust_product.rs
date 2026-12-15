@@ -382,7 +382,7 @@ fn counted_oracle_step_is_unconditional_in_the_native_ci_matrix() {
         .unwrap()
         .0;
     let required = ci.split_once("\n  semctx-required:\n").unwrap().1;
-    let matrix = "\n    strategy:\n      fail-fast: false\n      matrix:\n        os: [ubuntu-latest, windows-latest, macos-15]\n    defaults:\n";
+    let matrix = "\n    strategy:\n      fail-fast: false\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n    defaults:\n";
     assert_eq!(native.matches(matrix).count(), 1);
     let plan_download = r#"      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import {
   OMP_CLI_SHIM_PATH,
   ompStandardContractErrors,
@@ -174,17 +174,34 @@ function createGuardedRepo(prefix: string): string {
 }
 
 describe("guard evaluation parity — Claude hook vs OMP bash tool_call (ADR 0020)", () => {
+  function bash(command: string, env?: Record<string, string>) {
+    return { type: "tool_call" as const, toolCallId: "parity", toolName: "bash", input: { command, env } };
+  }
+
+  function missingRecord(decision: { block?: boolean; reason?: string } | undefined, repo: string) {
+    expect(decision?.block).toBe(true);
+    const reason = decision?.reason ?? "";
+    expect(reason.startsWith("semctx guarded mode: no verification on record. ")).toBe(true);
+    expect(reason.endsWith("then retry the commit.")).toBe(true);
+    expect(reason).not.toContain("PROCESS_TIMEOUT");
+    expect(reason).not.toContain("ETIMEDOUT");
+    expect(reason).not.toContain("__SEMCTX_RECOVERY__");
+    if (reason.includes("Recovery unavailable:")) {
+      expect(reason).toContain("Repair the compatible CLI installation, then verify this repository.");
+    } else {
+      const target = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: repo, encoding: "utf8" }).trim();
+      expect(reason).toContain(` verify diff --record --root ${shellQuote(target)}\n`);
+    }
+    return reason;
+  }
+
   test("opt-in off: both host input shapes stay advisory (non-blocking)", () => {
     const repo = createGuardedRepo("semctx-omp-guard-off-");
     try {
       const claudeShaped = evaluateGuard({ command: "git commit -m x", cwd: repo, env: { SEMCTX_GUARD: "off" } });
-      const ompShaped = evaluateGuard({
-        command: "git commit -m x",
-        cwd: repo,
-        env: { ...process.env, SEMCTX_GUARD: "off" },
-      });
+      const ompShaped = evaluateOmpToolCall(bash("git commit -m x", { SEMCTX_GUARD: "off" }), { cwd: repo });
       expect(claudeShaped).toEqual({ block: false });
-      expect(ompShaped).toEqual({ block: false });
+      expect(ompShaped).toBeUndefined();
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
@@ -193,15 +210,54 @@ describe("guard evaluation parity — Claude hook vs OMP bash tool_call (ADR 002
   test("missing verification blocks identically for both input shapes", () => {
     const repo = createGuardedRepo("semctx-omp-guard-missing-");
     try {
-      const claudeShaped = evaluateGuard({ command: "git commit -m x", cwd: repo, env: process.env });
-      const ompShaped = evaluateGuard({ command: "git commit -m x", cwd: repo, env: { ...process.env } });
-      expect(claudeShaped.block).toBe(true);
-      expect(ompShaped.block).toBe(true);
-      expect("reason" in claudeShaped ? claudeShaped.reason : undefined)
-        .toBe("reason" in ompShaped ? ompShaped.reason : undefined);
+      const command = "git commit -m x";
+      // The recovery program is probed separately by each host. Verify both
+      // decisions and their actionable cause before comparing the full text
+      // with the same deterministic recovery inventory.
+      const direct = missingRecord(evaluateGuard({ command, cwd: repo, env: process.env }), repo);
+      const adapted = missingRecord(evaluateOmpToolCall(bash(command), { cwd: repo }), repo);
+      expect(adapted).toBe(direct);
+      const withoutVerifier: typeof evaluateGuard = input => evaluateGuard({
+        ...input, env: mergeOmpEnvironment(input.env ?? {}, { PATH: "" }),
+      });
+      const claude = missingRecord(withoutVerifier({ command, cwd: repo, env: process.env }), repo);
+      const omp = missingRecord(evaluateOmpToolCall(bash(command), { cwd: repo }, withoutVerifier), repo);
+      expect(claude).toContain("Recovery unavailable:");
+      expect(omp).toBe(claude);
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
+  });
+
+  test("both hosts offer the same verified recovery command when a compatible CLI is present", () => {
+    const repo = createGuardedRepo("semctx-omp-guard-probe-");
+    const owned = mkdtempSync(join(tmpdir(), "semctx-parity-cli-"));
+    try {
+      const version = json<{ version: string }>("plugins/claude-code/.claude-plugin/plugin.json").version;
+      const node = Bun.which("node");
+      if (!node) throw new Error("this parity case requires Node");
+      mkdirSync(join(owned, "dist"));
+      const bundle = join(owned, "dist", "semctx.js");
+      writeFileSync(bundle, `if (process.argv[2] !== "--version") process.exit(1); process.stdout.write(${JSON.stringify(version)});`);
+      const command = "git commit -m x";
+      const withVerifier: typeof evaluateGuard = input => evaluateGuard({
+        ...input, env: mergeOmpEnvironment(input.env ?? {}, { PATH: dirname(node), CLAUDE_PLUGIN_ROOT: owned }),
+      });
+      const direct = missingRecord(withVerifier({ command, cwd: repo, env: process.env }), repo);
+      const adapted = missingRecord(evaluateOmpToolCall(bash(command), { cwd: repo }, withVerifier), repo);
+      expect(direct).toContain(shellQuote(bundle));
+      expect(direct).toContain(" verify diff --record --root ");
+      expect(adapted).toBe(direct);
+    } finally {
+      rmSync(owned, { recursive: true, force: true });
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  test("a timed-out probe is not a successful missing-record check", () => {
+    const reason = "semctx guarded mode: no verification on record. Recovery unavailable: ETIMEDOUT. "
+      + "Repair the compatible CLI installation, then verify this repository.\nthen retry the commit.";
+    expect(() => missingRecord({ block: true, reason }, ".")).toThrow();
   });
 
   test("real cwd: an explicit per-call cwd is honoured over the ambient process cwd on both hosts", () => {
@@ -210,6 +266,7 @@ describe("guard evaluation parity — Claude hook vs OMP bash tool_call (ADR 002
       const decision = evaluateGuard({ command: "git commit -m x", cwd: repo, env: process.env });
       expect(decision.block).toBe(true);
       expect("reason" in decision ? decision.reason : undefined).toContain("no verification on record");
+      missingRecord(evaluateOmpToolCall(bash("git commit -m x"), { cwd: repo }), repo);
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
@@ -220,6 +277,8 @@ describe("guard evaluation parity — Claude hook vs OMP bash tool_call (ADR 002
     try {
       expect(evaluateGuard({ command: "git status", cwd: repo, env: process.env })).toEqual({ block: false });
       expect(evaluateGuard({ command: "ls -la", cwd: repo, env: process.env })).toEqual({ block: false });
+      expect(evaluateOmpToolCall(bash("git status"), { cwd: repo })).toBeUndefined();
+      expect(evaluateOmpToolCall(bash("ls -la"), { cwd: repo })).toBeUndefined();
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }

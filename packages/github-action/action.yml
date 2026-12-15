@@ -79,7 +79,6 @@ runs:
         case "${RUNNER_OS:-}:${RUNNER_ARCH:-}" in
           Linux:X64) target="linux-x64" ;;
           Linux:ARM64) target="linux-arm64" ;;
-          macOS:ARM64) target="darwin-arm64" ;;
           Windows:X64) target="win32-x64"; ext="zip"; exe=".exe" ;;
           *) echo "::error::Unsupported native release platform"; exit 1 ;;
         esac

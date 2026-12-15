@@ -20,8 +20,8 @@ cargo run --locked --manifest-path tools/qualification/Cargo.toml -- verify \
 `--out` must not exist. A complete JSON report is printed to stdout and saved as
 `report.json`; raw observations are retained with SHA-256 digests under `raw/`.
 `--plan` binds the report to the gate plan's 64-character `plan_id`. `--os` is the
-CI lane label (`ubuntu-latest`, `windows-latest`, `macos-15`). The verifier requires
-exactly one report directory per lane. It uses each lane's `artifact-manifest.json` under
+CI lane label (`ubuntu-latest` or `windows-latest`). The verifier requires
+exactly one report and one native distribution per lane. Other platforms are rejected. It uses each lane's `artifact-manifest.json` under
 `--native-artifacts` to locate the CLI and MCP and compare their hashes and accompanying
 files with the report. It re-evaluates raw observations and rejects missing or duplicate
 cases and OS lanes, wrong plans, modified bytes and malformed JSON.
