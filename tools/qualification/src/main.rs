@@ -132,6 +132,7 @@ fn verify_candidate_artifacts(
     manifest_path: &Path,
 ) -> Result<(), String> {
     // Candidate checkout is the authority for shipped bundle bytes, not hashes asserted by reports.
+    let mut matched = BTreeSet::new();
     for (role, selected) in [expected_entries.0, expected_entries.1]
         .into_iter()
         .enumerate()
@@ -181,8 +182,12 @@ fn verify_candidate_artifacts(
                         found.len()
                     ));
                 }
+                matched.insert(reported_dependency);
             }
         }
+    }
+    if matched.len() != report.artifacts.len() {
+        return Err("unmatched reported runtime file".into());
     }
     Ok(())
 }
@@ -193,10 +198,33 @@ fn verify_raw_artifacts(report: &Report, value: &Value, dir: &Path) -> Result<()
     if raw.is_empty() {
         return Err("empty raw inventory".into());
     }
+    let directory = dir.join("raw");
+    if !fs::symlink_metadata(&directory).is_ok_and(|entry| entry.is_dir()) {
+        return Err("expected raw evidence directory".into());
+    }
+    let mut files = BTreeSet::new();
+    for item in fs::read_dir(&directory).map_err(|e| e.to_string())? {
+        let item = item.map_err(|e| e.to_string())?;
+        if !item.file_type().map_err(|e| e.to_string())?.is_file() {
+            return Err("raw evidence must contain regular files only".into());
+        }
+        let name = item
+            .file_name()
+            .into_string()
+            .map_err(|_| "invalid raw evidence name")?;
+        let relative = format!("raw/{name}");
+        if !raw.contains_key(&relative) || !files.insert(relative.clone()) {
+            return Err(format!("unexpected raw evidence: {relative}"));
+        }
+    }
+    if files.len() != raw.len() {
+        return Err("raw evidence missing".into());
+    }
     let runtime_observation = "raw/001-runtime-identity.json";
     if !raw.contains_key(runtime_observation) {
         return Err("native runtime identity observation missing".into());
     }
+    let mut verified = BTreeMap::new();
     for (relative, expected_hash) in raw {
         let relative_path = Path::new(relative);
         if !relative.starts_with("raw/")
@@ -219,6 +247,7 @@ fn verify_raw_artifacts(report: &Report, value: &Value, dir: &Path) -> Result<()
         {
             return Err("native runtime identity observation mismatch".into());
         }
+        verified.insert(relative.as_str(), observation);
     }
     for case in &report.cases {
         for reference in &case.observations {
@@ -228,10 +257,9 @@ fn verify_raw_artifacts(report: &Report, value: &Value, dir: &Path) -> Result<()
             if raw.get(path).and_then(Value::as_str) != Some(hash) {
                 return Err("observation not bound to raw artifact".into());
             }
-            let observation: Value =
-                serde_json::from_slice(&fs::read(dir.join(path)).map_err(|e| e.to_string())?)
-                    .map_err(|e| e.to_string())?;
-            validate_raw_case(&case.id, &observation)?;
+            // Validate the same parsed bytes whose digest was checked above.
+            let observation = verified.get(path).ok_or("unverified raw observation")?;
+            validate_raw_case(&case.id, observation)?;
         }
     }
     Ok(())
@@ -277,6 +305,14 @@ fn verify_reports(options: &BTreeMap<String, PathBuf>) -> Result<Value, String> 
             return Err("foreign report artifact".into());
         }
         let dir = entry.path();
+        for item in fs::read_dir(&dir).map_err(|e| e.to_string())? {
+            let item = item.map_err(|e| e.to_string())?;
+            match item.file_name().to_str() {
+                Some("report.json") if item.file_type().map_err(|e| e.to_string())?.is_file() => {}
+                Some("raw") => {}
+                _ => return Err("unexpected report entry".into()),
+            }
+        }
         let value: Value =
             serde_json::from_slice(&fs::read(dir.join("report.json")).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
@@ -706,6 +742,83 @@ mod tests {
         .unwrap();
         assert!(verify_reports(&options).is_err());
     }
+    #[test]
+    fn aggregate_rejects_an_extra_report_alongside_the_inventory() {
+        let root = tempfile::tempdir().unwrap();
+        let options = native_sample(root.path());
+        let dir = options["--reports"].join("native-windows-latest");
+        fs::copy(dir.join("report.json"), dir.join("earlier.json")).unwrap();
+        assert_eq!(
+            verify_reports(&options).unwrap_err(),
+            "unexpected report entry"
+        );
+    }
+
+    #[test]
+    fn aggregate_rejects_an_unmatched_runtime_file_in_a_report() {
+        let root = tempfile::tempdir().unwrap();
+        let options = native_sample(root.path());
+        let file = options["--reports"].join("native-ubuntu-latest/report.json");
+        let mut report: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        let mut other = report["artifacts"][2].clone();
+        other["path"] = json!(format!("{}.old", other["path"].as_str().unwrap()));
+        report["artifacts"].as_array_mut().unwrap().push(other);
+        fs::write(file, report.to_string()).unwrap();
+        assert_eq!(
+            verify_reports(&options).unwrap_err(),
+            "unmatched reported runtime file"
+        );
+    }
+
+    #[test]
+    fn aggregate_requires_the_exact_raw_inventory() {
+        let root = tempfile::tempdir().unwrap();
+        let options = native_sample(root.path());
+        let dir = options["--reports"].join("native-windows-latest/raw");
+        let extra = dir.join("extra.json");
+        fs::write(&extra, "{}").unwrap();
+        assert_eq!(
+            verify_reports(&options).unwrap_err(),
+            "unexpected raw evidence: raw/extra.json"
+        );
+        fs::remove_file(&extra).unwrap();
+        fs::create_dir(&extra).unwrap();
+        assert_eq!(
+            verify_reports(&options).unwrap_err(),
+            "raw evidence must contain regular files only"
+        );
+        fs::remove_dir(&extra).unwrap();
+        fs::remove_file(dir.join("cli.benign.json")).unwrap();
+        assert_eq!(
+            verify_reports(&options).unwrap_err(),
+            "raw evidence missing"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn aggregate_rejects_a_link_even_if_the_observation_bytes_match() {
+        let root = tempfile::tempdir().unwrap();
+        let options = native_sample(root.path());
+        let raw = options["--reports"].join("native-ubuntu-latest/raw");
+        let outside = root.path().join("elsewhere");
+        fs::rename(&raw, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &raw).unwrap();
+        assert_eq!(
+            verify_reports(&options).unwrap_err(),
+            "expected raw evidence directory"
+        );
+        fs::remove_file(&raw).unwrap();
+        fs::rename(&outside, &raw).unwrap();
+        let path = raw.join("cli.benign.json");
+        fs::rename(&path, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &path).unwrap();
+        assert_eq!(
+            verify_reports(&options).unwrap_err(),
+            "raw evidence must contain regular files only"
+        );
+    }
+
     #[test]
     fn aggregate_rejects_wrong_plan() {
         let root = tempfile::tempdir().unwrap();
