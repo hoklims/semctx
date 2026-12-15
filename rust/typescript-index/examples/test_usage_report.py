@@ -5,13 +5,59 @@ import json
 import os
 import sqlite3
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+import check_ordinary
 from check_projects import MODULES, check_change, check_context, plan_digest, validate_plan
 from compare_native import checker_hashes, digest
 from qualify_bundle import FILES, SUFFIX, check_report, inventory
 from usage_report import BASE, TASKS, check_booking, check_projects, check_self, check_suite, compare_rows, markdown
+
+
+class MixedExecution(unittest.TestCase):
+    def test_isolated_groups_are_both_awaited_and_either_failure_propagates(self):
+        for failing in (None, "regressions", "tasks"):
+            with self.subTest(failing=failing):
+                self.check_groups(failing)
+
+    def check_groups(self, failing):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            program = root / "cli"
+            env = {"prior": "unchanged"}
+            together = threading.Barrier(2, timeout=10)
+
+            def group(name):
+                def run(cli, folder, settings, command, require):
+                    self.assertEqual(cli, program)
+                    self.assertIs(command, check_ordinary.command)
+                    self.assertIs(require, check_ordinary.require)
+                    self.assertEqual(folder.parent, root)
+                    self.assertTrue(folder.is_dir())
+                    settings["owner"] = name
+                    (folder / "test").write_text(name, encoding="utf-8")
+                    together.wait()
+                    self.assertEqual(settings["owner"], name)
+                    self.assertEqual((folder / "test").read_text(encoding="utf-8"), name)
+                    (folder / "done").touch()
+                    if failing == name:
+                        raise ValueError(f"{name} failed")
+                    return [name]
+                return run
+
+            with patch.object(check_ordinary, "run_cases", group("regressions")), \
+                    patch.object(check_ordinary, "run_task_cases", group("tasks")):
+                if failing:
+                    with self.assertRaisesRegex(ValueError, f"{failing} failed"):
+                        check_ordinary.run_mixed_suites(program, root, env)
+                else:
+                    self.assertEqual(check_ordinary.run_mixed_suites(program, root, env),
+                                     (["regressions"], ["tasks"]))
+            self.assertEqual(len(list(root.glob("*/done"))), 2)
+            self.assertEqual(env, {"prior": "unchanged"})
 
 
 class BundleEvidence(unittest.TestCase):

@@ -9,6 +9,7 @@ import json
 import sqlite3
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 
@@ -576,6 +577,18 @@ def check_windows_checkout(cli, root, env, version):
     verify("BLOCK")
 
 
+def run_mixed_suites(cli, sandbox, env):
+    """Share only the read-only CLI bundle. Always join both groups before returning."""
+    regressions = sandbox / "regressions"
+    tasks = sandbox / "tasks"
+    regressions.mkdir()
+    tasks.mkdir()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(run_cases, cli, regressions, env.copy(), command, require)
+        second = pool.submit(run_task_cases, cli, tasks, env.copy(), command, require)
+    return first.result(), second.result()
+
+
 def main():
     modules = ("check_ordinary.py", "check_mixed_regressions.py", "check_mixed_tasks.py")
     producers = checker_hashes(*modules)
@@ -589,8 +602,11 @@ def main():
         require(all(digest(cli.parent / k) == v for k, v in report["candidateArtifacts"].items()),
                 "the application or compiler changed between checks")
         env = environment(sandbox)
-        regressions = run_cases(cli, sandbox, env, command, require)
-        tasks = run_task_cases(cli, sandbox, env, command, require)
+        # Keep all timed pairs serial. Run only the independent repositories
+        # concurrently, before any of the later checks modify staged assets.
+        regressions, tasks = run_mixed_suites(cli, sandbox, env)
+        require(all(digest(cli.parent / k) == v for k, v in report["candidateArtifacts"].items()),
+                "the application or compiler changed during the mixed suites")
         check_sql_v1_edit(reference, cli, sandbox, env)
         consumer = check_consumer(reference, cli, sandbox, env)
         write(output / "consumer.json", consumer)

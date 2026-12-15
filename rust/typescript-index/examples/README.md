@@ -203,6 +203,13 @@ The private bundle must not be used to replace files in a user's installation.
 
 ## Read the evidence by use case
 
+The alternating performance measurements finish before the mixed suites
+start. Two workers then run the regression and task groups in separate
+directories with separate environment mappings. Both groups must finish.
+Either failure prevents the ordinary receipt. The runner rechecks the
+staged program bytes before the remaining serial tests. The usage reader
+still checks every expected scenario for omissions and duplicates.
+
 The private comparison workflow writes `usage.json` and a job summary for
 each platform. To produce the same view locally, run the ordinary comparison
 with `--volume` and put the self-index results in `OUTPUT/self`, then run
