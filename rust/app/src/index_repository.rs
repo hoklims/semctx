@@ -173,6 +173,22 @@ pub(crate) fn load_config_json(root: &Path) -> Option<Value> {
     load_config(root).ok()
 }
 
+// The ordinary SQL and Markdown readers call project_workspace_config,
+// which requires v1. Avoid their full Git observations on ordinary v2 reads.
+// The general reader still obtains its own canonical root, config and seal.
+#[cfg(feature = "native-analysis-preview")]
+pub(crate) fn ordinary_v2_globs(root: &Path) -> bool {
+    !cfg!(any(
+        feature = "python-index-preview",
+        feature = "sql-python-first-record-preview",
+        feature = "windows-python-markdown-read-proof"
+    )) && load_config_json(root).is_some_and(|config| {
+        config["version"] == 2
+            && config["selectionMode"] == "globs-v1"
+            && config.get("analysisProfile").is_none()
+    })
+}
+
 fn load_config(root: &Path) -> Result<Value, Failure> {
     let source =
         crate::cli_readiness_refusal::read_config(&root.join(".semctx")).map_err(|error| {
