@@ -31,14 +31,25 @@ the Go implementation. `GOPORT_BUILD_VERSION` must be absent when building the
 reference; the executed compiler must report the pinned runtime version.
 
 The owner selected the pinned port's **115 declaration libraries** as the T00
-SDK to qualify. `tools/rust-ts-r0/sdk/sdk-input.json` captures their exact UTF-8
-bytes from `crates/ts_goport/libs` at the Rust revision above. The canonical
-`library-manifest.json` has SHA256
+SDK to qualify. In the integrated checkout, use the
+[TS7 descriptor](../../../tools/rust-ts-r0-ts7-experimental/sdk/sdk-input.json).
+It captures the exact UTF-8 bytes from `crates/ts_goport/libs` at the Rust
+revision above. The canonical
+[library manifest](../../../tools/rust-ts-r0-ts7-experimental/sdk/library-manifest.json)
+has SHA256
 `b1fa7b60aa83d187453b26c0b56a096875a47e61977954aba7deba16161fd7ad`,
-identical to the oracle SDK manifest. `provenance.json` records the descriptor
-hash, source revision, sizes and notices; this SDK has no npm archive identity.
+identical to the oracle SDK manifest. The
+[TS7 provenance](../../../tools/rust-ts-r0-ts7-experimental/provenance.json)
+records the descriptor hash, source revision, sizes and notices. This SDK has
+no npm archive identity.
 Compiler and SDK identities remain separate. Inventory validation does not
 establish that every library was consumed or that an obligation is qualified.
+
+The original T00 checkout at `2300fffacbb6b28ae4cb4c420f2c56adadca3c9b`
+used `tools/rust-ts-r0/sdk/sdk-input.json` for TS7. Integration moved the
+three files linked above without changing their bytes. The old path now
+holds the [TS5 descriptor](../../../tools/rust-ts-r0/sdk/sdk-input.json)
+with 100 libraries. Keep the original paths in historical receipts.
 
 The [dialect oracle](oracle-ts7.json) executes the pinned upstream `tsgo` CLI separately from the
 Semctx producer, with explicit inputs and SDK, snapshots disabled and network
@@ -68,9 +79,9 @@ historical oracle; changing its version guard or relabeling its outputs is inval
 
 The owner decision of 2026-10-23 identifies TS5 from the explicitly supplied SDK,
 never from project source syntax or dependency declarations. The historical
-`5.9.3` / archive SHA256 pair above maps to `typescript` in the committed
-[SDK provenance](../../../tools/rust-ts-r0/provenance.json); this descriptor
-recognition does not authenticate its library payload.
+version `5.9.3` and archive SHA256 pair identifies `typescript` in the
+[TS5 provenance](../../../tools/rust-ts-r0/provenance.json). Descriptor
+recognition does not authenticate the library payload.
 For other stable TS5 releases, the captured `package.json` immediately above
 `sdk_directory` must name `typescript` and match the descriptor's version.
 An optional package manifest must also agree for the historical descriptor.
