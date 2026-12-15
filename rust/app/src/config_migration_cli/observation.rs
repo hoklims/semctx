@@ -1,14 +1,27 @@
 use super::{INVALID_ARTIFACT, INVALID_INPUT, PlanResult, UNSUPPORTED, projection};
+#[cfg(unix)]
 use crate::anchored_local_read::open_nofollow_directory_chain;
+#[cfg(unix)]
 use rustix::fd::OwnedFd;
+#[cfg(unix)]
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, Stat, fstat, open, openat, statat};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io;
+#[cfg(unix)]
+use std::io::Read;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows::{FileType, Observation, RequestedRoot};
+
 const IGNORED: &[&str] = &[
     "node_modules",
     ".git",
@@ -20,16 +33,38 @@ const IGNORED: &[&str] = &[
     ".next",
 ];
 
+const MAX_FILE_BYTES: u64 = 1024 * 1024;
+const MAX_DEPTH: usize = 64;
+const MAX_ENTRIES: usize = 8192;
+
+fn record<T: PartialEq>(
+    identities: &RefCell<BTreeMap<PathBuf, Option<T>>>,
+    path: &Path,
+    current: Option<T>,
+) -> io::Result<()> {
+    let mut observed = identities.borrow_mut();
+    if observed.len() > MAX_ENTRIES || observed.get(path).is_some_and(|prior| prior != &current) {
+        return Err(io::Error::other(
+            "configuration plan inputs changed during observation",
+        ));
+    }
+    observed.entry(path.to_owned()).or_insert(current);
+    Ok(())
+}
+
+#[cfg(unix)]
 const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::CLOEXEC)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::DIRECTORY);
 
+#[cfg(unix)]
 struct Observation {
     root: OwnedFd,
     identities: RefCell<BTreeMap<PathBuf, Option<String>>>,
 }
 
+#[cfg(unix)]
 fn identity(stat: &Stat) -> String {
     format!(
         "{}:{}:{}:{}:{}:{}:{}:{}",
@@ -44,6 +79,7 @@ fn identity(stat: &Stat) -> String {
     )
 }
 
+#[cfg(unix)]
 impl Observation {
     fn open(path: &Path) -> io::Result<Self> {
         let root = open_nofollow_directory_chain(path)?
@@ -57,21 +93,13 @@ impl Observation {
     }
 
     fn observe(&self, path: &Path, stat: Option<Stat>) -> io::Result<()> {
-        let identity = stat.as_ref().map(identity);
-        let mut observed = self.identities.borrow_mut();
-        if observed.len() > 8192 || observed.get(path).is_some_and(|prior| prior != &identity) {
-            return Err(io::Error::other(
-                "configuration plan inputs changed during observation",
-            ));
-        }
-        observed.entry(path.to_owned()).or_insert(identity);
-        Ok(())
+        record(&self.identities, path, stat.as_ref().map(identity))
     }
 
     fn open_directory(&self, relative: &Path) -> io::Result<OwnedFd> {
         let mut directory = openat(&self.root, ".", DIRECTORY, Mode::empty())?;
         let mut path = PathBuf::new();
-        if relative.components().count() > 64 {
+        if relative.components().count() > MAX_DEPTH {
             return Err(io::Error::other("configuration plan path depth exceeded"));
         }
         for component in relative.components() {
@@ -111,7 +139,7 @@ impl Observation {
             if matches!(name, "." | "..") {
                 continue;
             }
-            if names.len() >= 8192 {
+            if names.len() >= MAX_ENTRIES {
                 return Err(io::Error::other(
                     "configuration plan directory entry limit exceeded",
                 ));
@@ -137,8 +165,10 @@ impl Observation {
         }
         self.observe(relative, Some(stat))?;
         let mut bytes = Vec::new();
-        (&mut file).take(1024 * 1024 + 1).read_to_end(&mut bytes)?;
-        if bytes.len() > 1024 * 1024 {
+        (&mut file)
+            .take(MAX_FILE_BYTES + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_FILE_BYTES {
             return Err(io::Error::from(io::ErrorKind::FileTooLarge));
         }
         self.observe(relative, Some(fstat(&file)?))?;
@@ -148,11 +178,14 @@ impl Observation {
 
 fn read_fact(root: &Observation, path: &Path, invalid: &'static str) -> PlanResult<Vec<u8>> {
     root.read(path).map_err(|error| {
+        #[cfg(unix)]
+        if error.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()) {
+            return invalid;
+        }
         if matches!(
             error.kind(),
             io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::InvalidInput
-        ) || error.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error())
-        {
+        ) {
             invalid
         } else {
             UNSUPPORTED
@@ -201,7 +234,7 @@ fn abandoned(root: &Observation) -> PlanResult<Vec<String>> {
     Ok(names)
 }
 fn proposal_path(input: &str) -> PlanResult<PathBuf> {
-    if Path::new(input).is_absolute() {
+    if Path::new(input).has_root() {
         return Err(INVALID_INPUT);
     }
     let input = input.replace('\\', "/");
@@ -221,6 +254,8 @@ fn proposal_path(input: &str) -> PlanResult<PathBuf> {
     {
         return Err(INVALID_INPUT);
     }
+    #[cfg(windows)]
+    windows::require_proposal_path(&path)?;
     Ok(path)
 }
 fn walk(
@@ -232,6 +267,16 @@ fn walk(
     for name in root.entries(current).map_err(|_| UNSUPPORTED)? {
         if !semantic && IGNORED.contains(&name.as_str()) {
             continue;
+        }
+        // A differently cased alias of the workspace or VCS metadata must
+        // never turn those files into discovery candidates on Windows.
+        #[cfg(windows)]
+        if !semantic
+            && IGNORED
+                .iter()
+                .any(|ignored| name.eq_ignore_ascii_case(ignored))
+        {
+            return Err(UNSUPPORTED);
         }
         if name.is_empty()
             || !name
@@ -250,7 +295,7 @@ fn walk(
             }
             Some(FileType::RegularFile) => {
                 if !semantic || name.ends_with(".sem") {
-                    paths.push(relative.to_str().ok_or(UNSUPPORTED)?.to_owned());
+                    paths.push(relative.to_str().ok_or(UNSUPPORTED)?.replace('\\', "/"));
                 }
             }
             _ => {
@@ -293,11 +338,13 @@ fn verification(root: &Observation) -> PlanResult<Value> {
     )
 }
 
+#[cfg(unix)]
 struct RequestedRoot {
     path: PathBuf,
     cwd: Option<(PathBuf, OwnedFd)>,
 }
 
+#[cfg(unix)]
 #[derive(PartialEq, Eq)]
 struct RootBinding {
     canonical: PathBuf,
@@ -305,10 +352,12 @@ struct RootBinding {
     aliases: BTreeMap<PathBuf, String>,
 }
 
+#[cfg(unix)]
 fn object_identity(stat: &Stat) -> String {
     format!("{}:{}:{}", stat.st_dev, stat.st_ino, stat.st_mode)
 }
 
+#[cfg(unix)]
 fn aliases(path: &Path) -> io::Result<BTreeMap<PathBuf, String>> {
     let mut found = BTreeMap::new();
     let mut prefix = PathBuf::new();
@@ -331,6 +380,7 @@ fn aliases(path: &Path) -> io::Result<BTreeMap<PathBuf, String>> {
     Ok(found)
 }
 
+#[cfg(unix)]
 impl RequestedRoot {
     fn pin(path: Option<&Path>) -> io::Result<Self> {
         if let Some(path) = path.filter(|path| path.is_absolute()) {
@@ -461,11 +511,12 @@ fn plan(root: &Observation, proposal: &str) -> PlanResult<Value> {
 
 pub(super) fn observe_plan(root: Option<&Path>, proposal: &str) -> PlanResult<(u8, Value)> {
     let request = RequestedRoot::pin(root).map_err(|_| UNSUPPORTED)?;
+    #[cfg(unix)]
     if request.path.to_str().ok_or(UNSUPPORTED)?.contains('\\') {
         return Err(UNSUPPORTED);
     }
     verify_requested(&request, proposal, || {}, || {})
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

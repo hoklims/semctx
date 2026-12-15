@@ -3,7 +3,6 @@ use crate::mcp_dispatch::{control_graph, control_impact};
 use semctx_cli_args::ParsedArgs;
 use semctx_index_snapshot::{decode_repository_facts, read_checkpointed_index_health_snapshot};
 use serde_json::{Value, json};
-use std::fs;
 
 pub(super) fn run_control(args: &ParsedArgs<'_>) -> Option<i32> {
     let sub = args.positionals().get(1).copied();
@@ -195,62 +194,11 @@ pub(super) fn run_inspect(args: &ParsedArgs<'_>) -> Option<i32> {
 }
 
 pub(super) fn run_migrate(args: &ParsedArgs<'_>) -> Option<i32> {
-    let root = match resolve_root(args) {
-        Ok(root) => root,
-        Err(error) => return Some(emit_error("INVALID_TASK_INPUT", error)),
-    };
     let sub = args.positionals().get(1).copied();
     match sub {
-        Some("config") => {
-            // Fail-closed on --apply: applying a config migration requires proposal/plan
-            // digest validation, policy preservation, and atomic backup/restore.
-            if args.flag_bool("apply") {
-                return None;
-            }
-            let config_path = root.join(".semctx/config.json");
-            let raw = match fs::read_to_string(&config_path) {
-                Ok(raw) => raw,
-                Err(error) => return Some(emit_error("CONFIG_NOT_FOUND", error.to_string())),
-            };
-            let current: Value = match serde_json::from_str(&raw) {
-                Ok(v) => v,
-                Err(error) => return Some(emit_error("CONFIG_INVALID", error.to_string())),
-            };
-            let mut migrated = current.clone();
-            if current["version"] == 1
-                && let Some(obj) = migrated.as_object_mut()
-            {
-                obj.insert("version".to_owned(), json!(2));
-                obj.entry("selectionMode".to_owned())
-                    .or_insert_with(|| json!("globs-v1"));
-                obj.entry("languages".to_owned()).or_insert_with(|| {
-                    json!({
-                        "typescript": "on",
-                        "javascript": "on",
-                        "python": "on",
-                        "rust": "on",
-                        "sql": "on",
-                        "markdown": "on"
-                    })
-                });
-            }
-            let changed = migrated != current;
-            let report = json!({
-                "schemaVersion": 1,
-                "applied": false,
-                "changed": changed,
-                "fromVersion": current["version"],
-                "toVersion": migrated["version"],
-                "config": migrated,
-            });
-            if args.flag_bool("json") || args.flag_string("format") == Some("json") {
-                return Some(print_json(&report));
-            }
-            println!("migrate config: changed={changed}, applied=false");
-            Some(0)
-        }
-        // Fail-closed: anchor migration requires the canonical anchor rewriter.
-        Some("anchors") => None,
+        // Only the anchored planner can report a config migration. Unsupported
+        // plans and operations must keep the original scope refusal.
+        Some("config" | "anchors") => None,
         other => {
             eprintln!(
                 "ERROR [INVALID_TASK_INPUT] unknown 'migrate' subcommand: {}",
