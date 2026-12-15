@@ -3,7 +3,7 @@ import { appendFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
 
 export type CiProfile = "contract" | "full" | "focused";
-export type CiOs = "ubuntu-latest" | "windows-latest" | "macos-15";
+export type CiOs = "ubuntu-latest" | "windows-latest";
 
 export interface CiLane {
   os: CiOs;
@@ -61,7 +61,6 @@ export const FOCUSED_TEST_TARGETS = new Set([
 export const TEST_SHARDS: Readonly<Record<CiOs, number>> = {
   "ubuntu-latest": 2,
   "windows-latest": 4,
-  "macos-15": 2,
 };
 
 function lane(os: CiOs, profile: CiProfile, targets = "", smoke = false): CiLane {
@@ -74,7 +73,7 @@ function sharded(suite: CiLane): CiLane[] {
 }
 
 const CONTRACT = lane("ubuntu-latest", "contract");
-const CROSS_OS: readonly CiOs[] = ["windows-latest", "macos-15"];
+const CROSS_OS: readonly CiOs[] = ["windows-latest"];
 
 function fallback(reason: string): CiPlan {
   return {

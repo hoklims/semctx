@@ -14,7 +14,7 @@ from pathlib import Path
 
 from check_mixed_regressions import run_cases
 from check_mixed_tasks import run_task_cases
-from compare_native import CASES, ROOT, SUFFIX, compare, digest, environment, git, measure, run, stage, write
+from compare_native import CASES, ROOT, SUFFIX, checker_hashes, compare, digest, environment, git, measure, run, stage, write
 
 
 def require(condition, message):
@@ -520,6 +520,10 @@ def check_windows_checkout(cli, root, env, version):
 
 
 def main():
+    modules = ("check_ordinary.py", "check_mixed_regressions.py", "check_mixed_tasks.py")
+    producers = checker_hashes(*modules)
+    expectations = ROOT / "examples/sample-typescript-repo/semctx-bench.json"
+    expected_hash = digest(expectations)
     report, output, compiled, reference = measure()
     verify_comparison(report, output)
     with tempfile.TemporaryDirectory(dir=output) as temp:
@@ -528,8 +532,8 @@ def main():
         require(all(digest(cli.parent / k) == v for k, v in report["candidateArtifacts"].items()),
                 "the application or compiler changed between checks")
         env = environment(sandbox)
-        run_cases(cli, sandbox, env, command, require)
-        run_task_cases(cli, sandbox, env, command, require)
+        regressions = run_cases(cli, sandbox, env, command, require)
+        tasks = run_task_cases(cli, sandbox, env, command, require)
         consumer = check_consumer(reference, cli, sandbox, env)
         write(output / "consumer.json", consumer)
         booking, complete, scenarios = check_booking(reference, cli, sandbox, env)
@@ -553,8 +557,18 @@ def main():
         refusal = command(cli, root, env, "index", "--json")
         require(refusal.returncode == 1 and b"qualified analysis is unavailable" in refusal.stderr
                 and digest(db) == saved, "private compiler must not publish qualified indexes")
+    # Bind the actual completed cases and the observations consumed by the
+    # usage report. Never create a success receipt on a partial test run.
+    observations = ("comparison.json", "consumer.json", "booking.json", "booking-full.json",
+                    "booking-tasks.json", "partial.json")
+    require(producers == checker_hashes(*modules) and expected_hash == digest(expectations),
+            "test sources changed during comparison")
     write(output / "ordinary-contract.json", {
         "source": report["source"], "dirty": report["dirty"], "ordinaryContract": "passed",
+        "producers": producers,
+        "completed": {"regressions": regressions, "tasks": tasks},
+        "observations": {name: digest(output / name) for name in observations},
+        "bookingExpectations": expected_hash,
         "historicalDifferences": [r["case"] for r in report["cases"] if not r["match"]],
         "consumer": consumer["match"],
         "bookingTypescript": booking["match"], "bookingFull": complete["match"],

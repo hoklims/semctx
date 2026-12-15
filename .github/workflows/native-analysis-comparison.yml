@@ -30,10 +30,6 @@ jobs:
             target: linux-arm64
             extension: tar.gz
             sha: 95feedbba4542b804856d3cc24d595bba3a4293906f586e5e9d2765e52da1f90
-          - os: macos-15
-            target: darwin-arm64
-            extension: tar.gz
-            sha: c3f82dbedfaf46ef359c3c1ae08ecb91c00c24bfdf91278141c04fc901b73a84
           - os: windows-latest
             target: win32-x64
             extension: zip
@@ -77,7 +73,7 @@ jobs:
           app_features="native-analysis-preview"
           compiler_features=""
           case "$TARGET" in
-            linux-arm64|darwin-arm64)
+            linux-arm64)
               test "$(uname -m)" = aarch64 || test "$(uname -m)" = arm64
               app_features="native-analysis-arm-sha2"
               compiler_features="native-analysis-arm-sha2"
@@ -92,8 +88,8 @@ jobs:
           export SEMCTX_PINNED_RUST_BUILD_INPUT
           cargo +1.95.0 build --release --locked --manifest-path rust/app/Cargo.toml --features "$app_features" --bin semctx
           # Reuse the CLI target directory to avoid rebuilding Wasmtime for each test binary.
-          cargo +1.95.0 test --release --locked --manifest-path rust/app/Cargo.toml --features "$app_features" --bin semctx -- --test-threads=3
-          cargo +1.95.0 test --release --locked --manifest-path rust/typescript-index/Cargo.toml --target-dir rust/app/target --features partial-rust --lib -- --test-threads=3
+          cargo +1.95.0 test --release --locked --manifest-path rust/app/Cargo.toml --features "$app_features" --bin semctx --test task_create -- --test-threads=3
+          cargo +1.95.0 test --release --locked --manifest-path rust/typescript-index/Cargo.toml --target-dir rust/app/target --features partial-rust --lib --test preview_protocol -- --test-threads=3
           cargo +1.95.0 test --release --locked --manifest-path rust/context-pack/Cargo.toml --target-dir rust/app/target --lib
       - name: Compare ordinary inputs, syntax errors, changed assets and 150-file workloads
         run: |
@@ -111,6 +107,11 @@ jobs:
           python -B rust/typescript-index/examples/check_self.py \
             "$RUNNER_TEMP/reference/bin/semctx$ext" "rust/app/target/release/semctx$ext" \
             "$RUNNER_TEMP/observations/self"
+      - name: Summarize navigation, refusals and end-to-end timings
+        run: |
+          set -euo pipefail
+          python -B rust/typescript-index/examples/test_usage_report.py
+          python -B rust/typescript-index/examples/usage_report.py "$RUNNER_TEMP/observations" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Preserve the measured differences
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

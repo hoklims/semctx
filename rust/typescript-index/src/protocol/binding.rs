@@ -318,6 +318,53 @@ fn configuration_limit_is_bound(limit: &Value, digest: &str, coverage: &[Value])
         && coverage[0]["negative_evidence_eligible"] == false
 }
 
+fn validate_javascript_limits(limits: &Value, roots: &BTreeSet<String>, mixed: bool) -> Result<()> {
+    let entries = limits
+        .as_object()
+        .ok_or("missing JavaScript limitation inventory")?;
+    if entries.len() != roots.len() {
+        return Err("unbound JavaScript limitation inventory".into());
+    }
+    for path in roots {
+        let reasons = entries
+            .get(path)
+            .and_then(Value::as_array)
+            .ok_or("missing JavaScript limitation entry")?;
+        let mut last = None;
+        for value in reasons {
+            let reason = value.as_str().ok_or("invalid JavaScript limitation")?;
+            let known = matches!(
+                reason,
+                "JAVASCRIPT_COMMONJS_UNSUPPORTED"
+                    | "JAVASCRIPT_DEFAULT_EXPRESSION_UNSUPPORTED"
+                    | "JAVASCRIPT_DYNAMIC_CALL_UNSUPPORTED"
+                    | "JAVASCRIPT_DYNAMIC_EVALUATION_UNSUPPORTED"
+                    | "JAVASCRIPT_DYNAMIC_IMPORT_UNSUPPORTED"
+                    | "JAVASCRIPT_DYNAMIC_SCOPE_UNSUPPORTED"
+                    | "JAVASCRIPT_EXPORTED_DESTRUCTURING_UNSUPPORTED"
+                    | "JAVASCRIPT_JSDOC_IMPORT_UNSUPPORTED"
+                    | "JAVASCRIPT_TAGGED_TEMPLATE_UNSUPPORTED"
+                    | "SOURCE_COMMONJS_UNSUPPORTED"
+                    | "SOURCE_DEFAULT_EXPRESSION_UNSUPPORTED"
+                    | "SOURCE_DYNAMIC_CALL_UNSUPPORTED"
+                    | "SOURCE_JSDOC_IMPORT_UNSUPPORTED"
+                    | "SOURCE_TAGGED_TEMPLATE_UNSUPPORTED"
+            ) || reason
+                .strip_prefix("JAVASCRIPT_NATIVE_MODULE_MEMBER_UNSUPPORTED:")
+                .is_some_and(|member| !member.is_empty())
+                || mixed
+                    && reason
+                        .strip_prefix("JAVASCRIPT_IMPORT_UNRESOLVED:")
+                        .is_some_and(|specifier| !specifier.is_empty());
+            if !known || last.is_some_and(|previous| previous >= reason) {
+                return Err("unknown, duplicate or unordered JavaScript limitation".into());
+            }
+            last = Some(reason);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn validate(
     batch: &Value,
     capture: &CapturedSources,
@@ -394,6 +441,7 @@ pub(super) fn validate(
     let mut expected = json!({});
     let mut declaration_inputs = BTreeMap::new();
     let mut limited_inputs = BTreeMap::new();
+    let mut javascript_roots = BTreeSet::new();
     let limits = if capture.mixed() {
         Some(
             batch["configurationLimits"]
@@ -406,6 +454,17 @@ pub(super) fn validate(
     for path in &capture.roots {
         let name = relative(path, capture.root())?;
         let role = capture.roles.get(&name).copied().unwrap_or("source");
+        if capture.multi_language()
+            && matches!(
+                name.rsplit_once('.').map(|(_, ext)| ext),
+                Some("js" | "jsx" | "cjs" | "mjs")
+            )
+            && !parse_failures.contains_key(name.as_str())
+            && (!limits.is_some_and(|items| items.contains_key(&name))
+                || batch["configurationLimits"][&name]["nodeNextEdgesMatched"] == true)
+        {
+            javascript_roots.insert(name.clone());
+        }
         if capture.multi_language()
             && [".d.ts", ".d.mts", ".d.cts"]
                 .iter()
@@ -516,6 +575,13 @@ pub(super) fn validate(
     {
         return Err("missing native subject".into());
     }
+    if capture.multi_language() {
+        validate_javascript_limits(
+            &batch["javascriptLimits"],
+            &javascript_roots,
+            capture.mixed(),
+        )?;
+    }
     check_facts(batch, &expected)?;
     check_inputs(batch, capture, sdk, &expected)
 }
@@ -525,6 +591,30 @@ mod tests {
     use super::*;
     use crate::acquire::{normal_root, retain_discovery};
     use std::fs;
+
+    #[test]
+    fn javascript_diagnostics_are_bound_to_analyzed_roots_and_known_reasons() {
+        let roots = BTreeSet::from(["a.js".to_string()]);
+        let reason = "JAVASCRIPT_COMMONJS_UNSUPPORTED";
+        for mixed in [true, false] {
+            validate_javascript_limits(&json!({"a.js":[reason]}), &roots, mixed).unwrap();
+            validate_javascript_limits(&json!({"a.js":[]}), &roots, mixed).unwrap();
+            for bad in [
+                json!(null),
+                json!({}),
+                json!({"a.js":[],"b.js":[]}),
+                json!({"b.js":[]}),
+                json!({"a.js":null}),
+                json!({"a.js":[23]}),
+                json!({"a.js":["UNKNOWN"]}),
+                json!({"a.js":["JAVASCRIPT_IMPORT_UNRESOLVED:"]}),
+                json!({"a.js":[reason,reason]}),
+                json!({"a.js":["SOURCE_COMMONJS_UNSUPPORTED",reason]}),
+            ] {
+                assert!(validate_javascript_limits(&bad, &roots, mixed).is_err());
+            }
+        }
+    }
 
     fn sample() -> (CapturedSources, Value, Value) {
         let tmp = tempfile::tempdir().unwrap();

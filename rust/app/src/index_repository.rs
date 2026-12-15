@@ -18,6 +18,8 @@ use crate::semantic_slice::indexing::IndexingSemantics;
 
 mod attestations;
 mod backend;
+#[cfg(feature = "native-analysis-preview")]
+mod runtime_files;
 pub(crate) use backend::has_extractor;
 
 #[cfg(feature = "native-analysis-preview")]
@@ -532,7 +534,16 @@ fn build_index(
         Some(generation) => {
             anchor.replace_existing_if(&generation, &snapshot, || validate(None))?
         }
-        None => anchor.publish_first_if(&snapshot, |stage| validate(Some(stage)))?,
+        None => {
+            anchor.publish_first_if(&snapshot, |stage| validate(Some(stage)))?;
+            #[cfg(feature = "native-analysis-preview")]
+            if mode == IndexMode::Ordinary
+                && config["version"] == 2
+                && config["selectionMode"] == "globs-v1"
+            {
+                runtime_files::initialize(&anchor);
+            }
+        }
     }
     let mut payload = payload(
         &analysis.rows,

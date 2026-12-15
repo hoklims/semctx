@@ -33,16 +33,16 @@ reported explicitly, not as proof that the future Rust product works.
 The Rust planner binds the exact base commit, candidate commit, tree and compiled gate policy.
 It discovers workspace dependencies and follows reverse transitive consumers to establish a
 classifiable scope, including CLI, MCP, Action and plugin integration targets. Under the
-[2026-10-16 amendment to ADR 0031](0031-change-scoped-ci-gates.md),
-that scope selects Linux full tests and the configured Windows/macOS boundary tests. Unknown
-paths, dependency manifests, missing targets and empty diffs select the complete three-OS
+[2026-12-15 amendment to ADR 0031](0031-change-scoped-ci-gates.md),
+that scope selects Linux full tests and the configured Windows boundary tests. Unknown
+paths, dependency manifests, missing targets and empty diffs select the complete two-OS
 fallback. Shared plugin changes retain the fallback because their consumer graph is incomplete.
 A missing immutable Git subject refuses planning.
 
 The contract lane runs shared static quality once. Classifiable product changes use four full
-Ubuntu shards, two Windows boundary shards and one macOS boundary shard. The boundary list is
+Ubuntu shards and two Windows boundary shards. The boundary list is
 part of the compiled policy hash; an absent/non-file witness selects full fallback. Fallback
-uses four Ubuntu, four Windows and two macOS full shards. Runtime integration checks and the
+uses four Ubuntu and four Windows full shards. Runtime integration checks and the
 worker equivalence smoke remain required once per OS. Invalid coordinates and substituted
 boundary targets are refused. The retained TypeScript evaluators describe the previous policy,
 not the current shard counts or CI policy owner. Existing `verify-pr.ts` callers use a thin
@@ -53,7 +53,7 @@ outcomes, complete bounded outputs and digests. The aggregator recomputes the pl
 exactly every planned lane and step. Missing, duplicated, foreign, altered, skipped or failed
 evidence cannot satisfy `semctx-required`. Digests establish content integrity, not signatures.
 
-The separate Rust matrix executes both Rust suites on all three OSes and qualifies real CLI/MCP
+The separate Rust matrix executes both Rust suites on Linux and Windows and qualifies real CLI/MCP
 artifacts outside the source checkout. Qualification covers named positive, partial, refused,
 stale and recovery scenarios. Its verifier checks all expected OS reports, case inventories,
 artifact identities and raw observations. Host activation remains `not_observed`; a correct

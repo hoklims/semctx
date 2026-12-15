@@ -145,6 +145,18 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             Err(_) => return None,
         };
         let nodes = facts["graph"]["nodes"].as_array()?;
+        #[cfg(feature = "native-analysis-preview")]
+        if !mixed
+            && (index.metadata().contains_key("plane_a_index_snapshot_v1")
+                || nodes.iter().any(|node| {
+                    !matches!(
+                        node["kind"].as_str(),
+                        Some("repository" | "migration" | "invariant")
+                    )
+                }))
+        {
+            crate::context_prepare::require_replayed_facts(root, &index, &facts)?;
+        }
         let names = nodes
             .iter()
             .filter(|n| n["kind"] == "invariant")

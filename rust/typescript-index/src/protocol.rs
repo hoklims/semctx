@@ -54,7 +54,7 @@ pub(crate) fn validate_disabled(row: &Value, language: &str) -> Result<()> {
     Ok(())
 }
 
-fn has_mixed_sources(discovery: &Value) -> bool {
+fn has_mixed_sources(config: &Value, discovery: &Value) -> bool {
     discovery["files"].as_array().is_some_and(|files| {
         files
             .iter()
@@ -64,6 +64,13 @@ fn has_mixed_sources(discovery: &Value) -> bool {
         // in the mixed inventory as well, including for verification replay.
         rows.iter().any(|row| {
             row["selectionDecision"] == "selected" && row["analysisOutcome"] == "disabled"
+                || row["selectionDecision"] == "excluded"
+                    && matches!(
+                        row["relPath"]
+                            .as_str()
+                            .and_then(|path| disabled_language(config, path)),
+                        Some("typescript" | "javascript")
+                    )
         })
     })
 }
@@ -181,7 +188,7 @@ fn discover(
             candidate["language"] = json!("rust");
         }
     }
-    let mixed = mixed && has_mixed_sources(&discovery);
+    let mixed = mixed && has_mixed_sources(config, &discovery);
     let mut dependencies = BTreeSet::new();
     let candidates = discovery["candidates"].clone();
     for probe in discovery["resolution_probes"]
@@ -249,7 +256,7 @@ fn capture(
         Some(discovery) => discovery.clone(),
         None => discover(&root, config, compiler, artifact, partial, mixed)?,
     };
-    let mixed = mixed && has_mixed_sources(&discovery);
+    let mixed = mixed && has_mixed_sources(config, &discovery);
     if mixed && config.get("rust").is_some() {
         return Err("ordinary structural capture cannot supply configured Rust navigation".into());
     }

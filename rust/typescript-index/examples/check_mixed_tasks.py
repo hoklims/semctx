@@ -176,11 +176,12 @@ def run_task_cases(cli, sandbox, env, command, require, cases=None):
         require(proc.returncode == expected, f"{root.name} {args} exit {proc.returncode}: {proc.stderr[:170]}")
         return json.loads(proc.stdout)
 
-    def setup(name, files, languages=("typescript", "javascript"), partial=False):
+    def setup(name, files, languages=("typescript", "javascript"), partial=False, *, fresh=False):
         root = sandbox / ("mixed-task-" + name)
         root.mkdir()
         git(root, "init", "-q")
-        write(root / ".git/info/exclude", ".semctx/\n")
+        if not fresh:
+            write(root / ".git/info/exclude", ".semctx/\n")
         config = json.loads((ROOT / "packages/core/src/config-defaults-v1.json").read_bytes())
         extensions = {"typescript": "ts", "javascript": "js", "python": "py", "rust": "rs", "markdown": "md"}
         config.update(version=2, selectionMode="globs-v1", include=["**/*." + extensions[k] for k in languages],
@@ -190,10 +191,20 @@ def run_task_cases(cli, sandbox, env, command, require, cases=None):
             write(root / path, body)
         git(root, "add", ".")
         git(root, "commit", "-qm", "Synthetic task fixture")
+        if fresh:
+            exclude = root / ".git/info/exclude"
+            prior = exclude.read_bytes() if exclude.exists() else None
         result = run(root, "index", *(["--allow-partial"] if partial else []), "--json")
         require(result["indexed"] and bool(result.get("partial")) == partial, "wrong fixture index mode")
         status = run(root, "status", "--json", expected=3 if partial else 0)
         require(status["verdict"] == ("UNSEALED" if partial else "FRESH"), "wrong fixture status")
+        if fresh:
+            require(git(root, "ls-files", ".semctx") == ".semctx/config.json"
+                    and not git(root, "status", "--porcelain"), "index dirtied a fresh checkout")
+            require((exclude.read_bytes() if exclude.exists() else None) == prior
+                    and not (root / ".gitignore").exists(), "unexpected repository-wide ignore rules")
+        else:
+            require(not (root / ".semctx/.gitignore").exists(), "existing exclusions already cover runtime data")
         return root
 
     def proper(root, path, symbol, tests=(), text=None):
@@ -231,6 +242,38 @@ def run_task_cases(cli, sandbox, env, command, require, cases=None):
                            "test/charges.test.ts": "import { chargeTotal } from '../src/charges';\nchargeTotal();\n",
                            "test/noise.test.ts": "export function unrelated() { return 3; }\n"})
         proper(root, "src/charges.ts", "chargeTotal", ("test/charges.test.ts",))
+
+        # A clone of a repository with just the shared config loses local Git excludes.
+        root = setup("fresh", source, fresh=True)
+        proper(root, "src/charges.ts", "chargeTotal")
+        proper(root, "src/shipping.js", "shippingRate")
+        require(run(root, "status", "--json")["verdict"] == "FRESH", "context invalidated its own index")
+        generated = ".semctx/context-packs/task_01234567.json"
+        aliases = [".semctx/context-packs/Task_ABCDEF01.MD", ".semctx/SEMCTX.DB"]
+        for mode, expected in (("true", [generated, *aliases]), ("false", [generated])):
+            matches = git(root, "-c", "core.ignorecase=" + mode, "check-ignore", "--no-index",
+                          "--", generated, *aliases, ".semctx/context-packs/Task_ABCDEF0G.MD")
+            require(matches.splitlines() == expected, "runtime file names do not follow Git case rules")
+        neighbors = {".semctx/context-packs/notes.md", ".semctx/context-packs/task_0123456g.json",
+                     ".semctx/context-packs/task_01234567.json/owned.ts", ".semctx/semctx.db.backup",
+                     ".semctx/guard.json"}
+        for path in neighbors:
+            write(root / path, "user file\n")
+        require(set(git(root, "ls-files", "--others", "--exclude-standard").splitlines()) == neighbors,
+                "runtime rules hid unrelated files")
+        status = run(root, "status", "--json", expected=3)
+        require(status["verdict"] == "STALE" and "WORKING_DIFF_MISMATCH" in status["reasons"],
+                "untracked changes were hidden")
+        write(root / "src/charges.ts", ts.replace("7", "8"))
+        require(git(root, "diff", "--name-only") == "src/charges.ts", "tracked source edit disappeared")
+        refuse(root, task)
+        for path, reason in [(".semctx/verification-state.json", "SEMANTIC_LIFECYCLE_INVALID"),
+                             (".semctx/semantic/project/owned.sem", "SEMANTIC_MODEL_INVALID")]:
+            write(root / path, "invalid\n")
+            status = run(root, "status", "--json", expected=3)
+            require(path in git(root, "ls-files", "--others", "--exclude-standard").splitlines()
+                    and status["verdict"] == "UNSEALED" and reason in status["reasons"],
+                    "invalid project state must remain visible and block verification")
 
     def javascript():
         proper(setup("js", source), "src/shipping.js", "shippingRate")
@@ -399,6 +442,54 @@ def run_task_cases(cli, sandbox, env, command, require, cases=None):
 
         reject_replay(root, task, frame)
 
+        # A plain v1 declaration is decoded without the mixed graph fallback.
+        # It must still be bound to the same analysis before saving a task.
+        simple = setup("replay-v1-simple", {"src/charges.ts": ts})
+        write(simple / ".semctx/config.json", json.loads(
+            (ROOT / "packages/core/src/config-defaults-v1.json").read_bytes()))
+        run(simple, "index", "--json")
+        frame = run(simple, "task", "create", "--text", task, "--mode", "bugfix", "--json")
+        reject_replay(simple, task, frame)
+        write(simple / "unrelated.txt", "untracked\n")
+        stale = run(simple, "status", "--json", expected=3)
+        require(stale["verdict"] == "STALE" and stale["reasons"] == ["WORKING_DIFF_MISMATCH"],
+                "expected an unchanged source inventory with a stale working tree")
+        diff = run(simple, "verify", "diff", "--format", "json", expected=3)
+        require(diff["verdict"] == "BLOCK" and diff["changedFiles"] == [] and any(
+            f["rule"] == "analysis_scope_incomplete" for f in diff["findings"]
+        ), "a stale v1 snapshot authorized an empty diff")
+
+    def simple_v1():
+        # A refusal has value only if the same request worked on a valid
+        # checkpoint. Use the actual compiler and exercise both transports.
+        root = sandbox / "simple-v1"
+        root.mkdir()
+        git(root, "init", "-q")
+        write(root / ".git/info/exclude", ".semctx/\n")
+        write(root / ".semctx/config.json", json.loads(
+            (ROOT / "packages/core/src/config-defaults-v1.json").read_bytes()))
+        write(root / "billing.ts",
+              "export function invoiceTotal(amount: number): number { return amount; }\n"
+              "function accountDiscount(amount: number): number { return amount; }\n")
+        git(root, "add", ".")
+        git(root, "commit", "-qm", "Typed billing functions")
+        require(run(root, "index", "--json")["indexed"], "no v1 checkpoint")
+        require(run(root, "status", "--json")["verdict"] == "FRESH", "v1 checkpoint stale")
+        text = "Fix invoiceTotal"
+        frame = run(root, "task", "create", "--text", text, "--mode", "bugfix", "--json")
+        pack = run(root, "context", "prepare", frame["id"], "--json")
+        ident = _target(root, "billing.ts", "invoiceTotal", [], require)
+        _check_pack(root, text, frame, pack, ident, "billing.ts", [], require)
+        reply = _mcp(cli, root, env, text, require)
+        _check_pack(root, text, reply["taskFrame"], reply["contextPack"], ident, "billing.ts", [], require)
+        require(pack["taskFrame"] == frame and reply["taskFrame"]["id"] == frame["id"]
+                and _stable(pack) == _stable(reply["contextPack"]), "different simple v1 contexts")
+        require(any(node["name"] == "invoiceTotal" and node["filePath"] == "billing.ts"
+                    for node in pack["primaryNodes"]), "billing target was not resolved")
+        require(any(row["path"] == "billing.ts" and row["evidenceIds"]
+                    for row in pack["recommendedReads"]), "billing declaration lacks evidence")
+        reject_replay(root, text, frame)
+
     def mixed_v1_replay():
         root = sandbox / "mixed-task-replay-v1"
         example = ROOT / "examples/sample-typescript-repo"
@@ -471,13 +562,16 @@ def run_task_cases(cli, sandbox, env, command, require, cases=None):
     all_cases = (typescript, javascript, python, rust, pure_python, homonyms, wrong_target, stale,
                  navigation, unsupported, corrupt, incidental_name, punctuation, nested_methods,
                  incidental_tokens, unrelated_failure, profile, reindexed_edit, call_graph,
-                 decorated_paths, incomplete_paths, fresh_not_reproduced, mixed_v1_replay)
+                 decorated_paths, incomplete_paths, fresh_not_reproduced, mixed_v1_replay, simple_v1)
     if cases is not None:
         require(set(cases) <= {case.__name__ for case in all_cases}, "unknown task scenario")
+    completed = []
     for case in all_cases:
         if cases is None or case.__name__ in cases:
             case()
+            completed.append(case.__name__)
             print("Passed mixed task", case.__name__, flush=True)
+    return completed
 
 
 def main():

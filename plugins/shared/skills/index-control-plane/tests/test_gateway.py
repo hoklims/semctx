@@ -11,6 +11,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from fixture_environment import fixture_environment
+
 
 GATEWAY = Path(__file__).parents[1] / "scripts" / "gateway.py"
 SPEC = importlib.util.spec_from_file_location("index_gateway", GATEWAY)
@@ -578,7 +580,7 @@ class GatewayProtocolTests(unittest.TestCase):
                 "INDEX_CONTROL_GATEWAY_CONTROLLER": str(gateway_module.DEFAULT_CONTROLLER),
                 "INDEX_CONTROL_ROUTE_OBSERVATION_TTL_SECONDS": "0",
             }
-            with mock.patch.object(Path, "home", return_value=home), mock.patch.dict(os.environ, env):
+            with mock.patch.object(Path, "home", return_value=home), fixture_environment(env):
                 receipt = probe("codex", repo)
                 self.assertIn("native_intent", receipt)
                 receipt.update({"build_attempted_at": "build", "source_state_id": "source"})

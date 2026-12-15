@@ -192,3 +192,13 @@ Acceptance requires:
 - a successful `semctx-required` run before the ruleset makes that exact context mandatory;
 - live confirmation that Dependabot security controls and the `main` ruleset are active, and that
   the CodeQL advanced workflow successfully uploads analyses for all four configured languages.
+
+## Amendment — native release targets (accepted 2026-12-15)
+
+For future tags, the [Windows and Linux decision](0031-change-scoped-ci-gates.md)
+replaces the preceding four-archive requirement. Each of Linux x64, Linux ARM64
+and Windows x64 must build and install successfully. The public prerelease must
+contain exactly those three archives, `checksums.sha256` and `release-manifest.json`.
+Compare all five files byte for byte before publication and promotion. All six
+source groups, the two extension checks and the permission boundaries remain
+mandatory. Never remove an archive from an existing tag.

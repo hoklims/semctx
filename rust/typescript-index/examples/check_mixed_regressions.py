@@ -166,7 +166,34 @@ def run_cases(cli, sandbox, env, command, require, cases=None):
                 and "JAVASCRIPT_COMMONJS_UNSUPPORTED" not in candidate["analysisReasons"],
                 "the ESM control was classified as CommonJS")
 
+        for label, body, cjs_expected in (("cjs", "module.exports = { x: 1 };\n", True),
+                                           ("esm", "export const x = 1;\n", False)):
+            partial = setup("partial-" + label, {**mixed, "src/tool.js": body})
+            row = next(r for r in snapshot(index(partial, True))["sidecar"]["discoveryLedger"]
+                       if r["candidateIdentity"] == "javascript:src/tool.js")
+            require("JAVASCRIPT_PARTIAL_STATIC_ONLY" in row["analysisReasons"] and
+                    ("JAVASCRIPT_COMMONJS_UNSUPPORTED" in row["analysisReasons"]) == cjs_expected,
+                    "navigation misplaced the CommonJS limitation")
+
     def disabled_languages():
+        for active, ext, disabled_language, other in (("typescript", "ts", "javascript", "js"),
+                                                       ("javascript", "js", "typescript", "ts")):
+            root = setup("opaque-" + ext, {"src/main." + ext: value})
+            cfg = root / ".semctx/config.json"
+            doc = json.loads(cfg.read_bytes())
+            doc.update(include=["src/**", "excluded." + other], exclude=["excluded." + other],
+                       languages={active: "on", disabled_language: "off"})
+            write(cfg, doc)
+            for label in ("excluded", "outside"):
+                (root / (label + "." + other)).write_bytes(b"\xff")
+            git(root, "add", ".")
+            git(root, "commit", "-qm", "Opaque excluded sources")
+            rows = {r["candidateIdentity"]: r for r in snapshot(index(root))["sidecar"]["discoveryLedger"]}
+            for label, reason in (("excluded", "EXCLUDE_MATCH"), ("outside", "INCLUDE_MISS")):
+                row = rows[disabled_language + ":" + label + "." + other]
+                require(row["selectionDecision"] == "excluded" and row["analysisOutcome"] == "not_applicable"
+                        and row["selectionReasons"] == [reason] and "selectedProducer" not in row,
+                        "disabled exclusion was lost or analyzed")
         languages = {"typescript": "ts", "javascript": "js", "python": "py",
                      "markdown": "md", "sql": "sql", "rust": "rs"}
         for partial in (False, True):
@@ -809,6 +836,7 @@ def run_cases(cli, sandbox, env, command, require, cases=None):
                 else:
                     require(item["analysisOutcome"] == "analyzed", "valid inherited parent was lost")
 
+    completed = []
     for case in (disabled_languages, excluded_members, incomplete_members, negated_member, config_chain, config_parent, package_patterns, missing_reference_data,
                  history, dirty, navigation, declarations, excluded, inline_rust, cjs, node_next,
                  stale_baseline, failed_files, workspace, unsupported_rust, task_scope,
@@ -818,4 +846,6 @@ def run_cases(cli, sandbox, env, command, require, cases=None):
                  current_v1_edit, both_failures, task_without_marker, cargo_workspace):
         if cases is None or case.__name__ in cases:
             case()
+            completed.append(case.__name__)
             print("Passed mixed regression", case.__name__, flush=True)
+    return completed

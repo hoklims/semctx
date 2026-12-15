@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import time
 
-from compare_native import ROOT, SUFFIX, digest, environment, git, stage, write
+from compare_native import ROOT, SUFFIX, checker_hashes, digest, environment, git, stage, write
 from check_ordinary import require
 
 
@@ -73,6 +73,8 @@ def launch(binary, root, env, *args):
 
 
 def exercise(root, output, reference, native, env, sha):
+    producers = checker_hashes("check_self.py", "check_ordinary.py", "check_mixed_tasks.py",
+                               "check_mixed_regressions.py")
     require(git(root, "rev-parse", "HEAD") == sha and not git(root, "status", "--porcelain"),
             "wrong or dirty checkout")
     db = root / ".semctx/semctx.db"
@@ -171,6 +173,10 @@ def exercise(root, output, reference, native, env, sha):
     write(output / "self.json", report)
     print("Stored graph compared. Historical diagnostic differences:", len(differences["ledgerDifferences"]))
     exercise_rust(root, output, native, env, report, candidate, tracked)
+    require(producers == checker_hashes("check_self.py", "check_ordinary.py", "check_mixed_tasks.py",
+                                        "check_mixed_regressions.py"), "self checker changed during replay")
+    report.update(producers=producers, cleanSource=True, completed=True)
+    write(output / "self.json", report)
 
 
 def exercise_rust(root, output, native, env, report, original, tracked):

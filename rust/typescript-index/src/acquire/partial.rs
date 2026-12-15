@@ -66,6 +66,13 @@ pub(crate) fn retain_mixed(
             || !(excluded || row["reason"] == "INCLUDE_MISS")
         {
             return Err(format!("unsupported exclusion: {path}"));
+        } else if let Some(language) = off {
+            // Exclusion takes precedence in the ledger. Keep the path
+            // forbidden to dependency resolution and never read its bytes.
+            if row["language"] != language {
+                return Err(format!("invalid disabled exclusion: {path}"));
+            }
+            continue;
         } else if !partial
             && (matches!(row["language"].as_str(), Some("typescript" | "javascript"))
                 || configuration && excluded)
@@ -247,6 +254,28 @@ mod tests {
         for partial in [true, false] {
             let capture = retain_mixed(&root, &config, &discovery, true, partial).unwrap();
             assert!(capture.files.is_empty() && capture.roots.is_empty());
+            for reason in ["EXCLUDE_MATCH", "INCLUDE_MISS"] {
+                let mut omitted = discovery.clone();
+                for row in omitted["candidates"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .skip(1)
+                {
+                    row["selectionDecision"] = json!("excluded");
+                    row["reason"] = json!(reason);
+                    row["analysisOutcome"] = json!("not_applicable");
+                }
+                let opaque = retain_mixed(&root, &config, &omitted, true, partial).unwrap();
+                assert!(opaque.files.is_empty() && opaque.roots.is_empty());
+                for path in ["a.ts", "a.js"] {
+                    omitted["dependencies"] = json!([path]);
+                    assert!(
+                        retain_mixed(&root, &config, &omitted, true, partial)
+                            .is_err_and(|e| e.starts_with("excluded or disabled dependency:"))
+                    );
+                }
+            }
             for (path, _) in cases {
                 let mut invalid = discovery.clone();
                 invalid["dependencies"] = json!([path]);

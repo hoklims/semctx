@@ -172,6 +172,14 @@ fn historical_binding(
 ) -> Result<bool, Failure> {
     let seal = &status["freshnessSeal"];
     let qualified = config["selectionMode"] == "qualified-static-v1";
+    // The pinned v1 producer copies the repository scope digest into
+    // sourceDigest. An outer hash cannot repair a disagreement between them.
+    if config["version"] == 1
+        && (!plane["sidecar"]["sourceDigest"].is_string()
+            || plane["sidecar"]["sourceDigest"] != plane["sidecar"]["scope"]["sourceStateDigest"])
+    {
+        return Ok(false);
+    }
     match status["verdict"].as_str() {
         Some("STALE") => {}
         Some("DIRTY_KNOWN") if qualified || !allow_working_tree => {}

@@ -1787,26 +1787,31 @@ fn analyze_for_output(
                     continue;
                 }
             }
-            if mixed && subject["outcome"] == "analyzed" && ast::is_in_js_file(file) {
+            if subject["outcome"] == "analyzed" && ast::is_in_js_file(file) {
                 let js_path = relative.clone();
                 let scan = program::with_type_checker_for_file(file, move |checker| {
                     javascript::inspect(file, checker, &js_path, retained)
                 });
-                let exports = serde_json::to_string(&scan.static_exports)
-                    .map_err(|error| error.to_string())?;
-                let mut details = serde_json::to_value(&scan).map_err(|error| error.to_string())?;
-                let mut limitations = scan.reasons.into_iter().collect::<BTreeSet<_>>();
-                let links = static_javascript_links(
-                    &fs,
-                    path,
-                    &repository_root,
-                    file,
-                    &frontend,
-                    &mut details,
-                    &mut limitations,
-                )?;
-                subject["graphMetadata"] =
-                    serde_json::json!({"staticExports":exports,"staticModuleLinks":links});
+                // Navigation needs the same source diagnostics, but cannot
+                // claim ordinary static module resolution.
+                let mut limitations = scan.reasons.iter().cloned().collect::<BTreeSet<_>>();
+                if mixed {
+                    let exports = serde_json::to_string(&scan.static_exports)
+                        .map_err(|error| error.to_string())?;
+                    let mut details =
+                        serde_json::to_value(&scan).map_err(|error| error.to_string())?;
+                    let links = static_javascript_links(
+                        &fs,
+                        path,
+                        &repository_root,
+                        file,
+                        &frontend,
+                        &mut details,
+                        &mut limitations,
+                    )?;
+                    subject["graphMetadata"] =
+                        serde_json::json!({"staticExports":exports,"staticModuleLinks":links});
+                }
                 js_limits.insert(relative.clone(), limitations);
             }
             partial_subjects.push(subject);
@@ -2452,9 +2457,9 @@ fn main() {
             }
             if mixed_mode {
                 batch["configurationLimits"] = observed["configurationLimits"].clone();
-                batch["javascriptLimits"] = observed["javascriptLimits"].clone();
             }
             if partial_mode || mixed_mode {
+                batch["javascriptLimits"] = observed["javascriptLimits"].clone();
                 batch["declarations"] = observed["declarations"].clone();
             }
             Ok(batch)

@@ -4,7 +4,9 @@ import importlib.util
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -22,6 +24,32 @@ class InventoryTests(unittest.TestCase):
     def setUp(self):
         self.tests = gate.discover_tests(gate.TESTS_DIR)
         self.manifest = gate.load_manifest(gate.MANIFEST)
+
+    def test_scoped_environment_reaches_children_and_preserves_empty_entries(self):
+        # Set the empty entry at process creation. Restoring it via putenv
+        # after a global clear would silently delete it on Windows.
+        check = """
+import os, subprocess, sys
+from fixture_environment import fixture_environment
+def observed():
+    code = "import os; print(os.environ['FIXTURE_KEEP'] + os.environ['FIXTURE_VALUE'])"
+    return subprocess.check_output([sys.executable, "-B", "-c", code], text=True).strip()
+assert observed() == 'original'
+try:
+    with fixture_environment({'FIXTURE_VALUE': 'temporary', 'FIXTURE_NEW': '1'}):
+        assert observed() == 'temporary'
+        if os.name == 'nt':
+            assert os.environ['Fixture_Value'] == 'temporary'
+        raise RuntimeError('exercise cleanup')
+except RuntimeError as error:
+    assert str(error) == 'exercise cleanup'
+assert 'FIXTURE_NEW' not in os.environ
+assert observed() == 'original'
+"""
+        subprocess.run(
+            [sys.executable, "-B", "-c", check], cwd=gate.TESTS_DIR, check=True,
+            env={**os.environ, "FIXTURE_KEEP": "", "FIXTURE_VALUE": "original"},
+        )
 
     def test_baseline_inventory_covers_every_module_and_more_than_four_regressions(self):
         selected, excluded = gate.select_tests(self.tests, self.manifest, "nt")

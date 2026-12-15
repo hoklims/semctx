@@ -17,8 +17,17 @@ mod preset_preview;
 ))]
 pub(crate) use platform::{
     Repository as WindowsRepositoryAnchor, open_directory as open_windows_directory,
-    publish_new as publish_new_windows_file,
 };
+
+#[cfg(all(
+    windows,
+    feature = "native-only",
+    any(
+        feature = "windows-semantic-handoff-preview",
+        feature = "native-analysis-preview"
+    )
+))]
+pub(crate) use platform::publish_new as publish_new_windows_file;
 
 use serde_json::{Value, json};
 use std::error::Error;

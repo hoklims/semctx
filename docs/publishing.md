@@ -2,13 +2,16 @@
 
 Semctx ships one universal npm launcher and two plugins at the same version. Each launcher
 uses Node 22.12.0 or newer. The first launch needs network access to the matching GitHub
-Release unless the runtime is already available. Linux x64, Linux arm64, macOS Apple Silicon
-and Windows x64 receive the Rust CLI and its analysis companion in one archive.
+Release unless the runtime is already available. Linux x64, Linux arm64 and Windows x64
+receive the Rust CLI and its analysis companion in one archive.
 
 The npm package embeds `release-manifest.json` with a SHA-256 per archive. The plugin
 launchers and tagged Action obtain the matching `checksums.sha256` from the release.
-They check the bytes before extracting the archive. Keep the four archives, checksums
+They check the bytes before extracting the archive. Keep the three archives, checksums
 and manifest together. Replacing an archive would break existing npm installations.
+
+The three-target policy applies to future releases. Keep all existing tagged downloads intact,
+including the macOS archives already referenced by published packages.
 
 ## Release path
 
@@ -21,12 +24,12 @@ short-lived OIDC credentials; no long-lived `NPM_TOKEN` is stored. Its permissio
    and reviewed release notes. The complete verification inventory runs in
    [six mandatory groups](adr/0031-change-scoped-ci-gates.md) with ripgrep available.
    The source must have passed the required PR checks before tagging.
-2. `build-native` checks all six results against the tag commit and builds four
+2. `build-native` checks all six results against the tag commit and builds three
    archives. `pack-npm` collects their checksums, requires
    exactly one per supported platform, and embeds the resulting manifest in the
    npm tarball. The package records the source commit as `gitHead`.
 3. `stage-assets` uses `contents: write` to create a public prerelease without moving
-   `latest` or `stable`. It downloads all six files anonymously and compares their
+   `latest` or `stable`. It downloads all five files anonymously and compares their
    bytes with the candidate. A retry preserves existing downloads. Investigate any
    mismatch before proceeding. The publisher and promotion job each repeat this
    comparison on every attempt. Never overwrite an archive referenced by npm.
@@ -271,7 +274,7 @@ refuses a dirty tracked verifier checkout immediately before execution. It
 holds no publish, tag, `stable` or Release permission; it only reads and uploads an artifact.
 
 Do not publish directly from `apps/cli`. Its developer build carries local binaries.
-Only the tag workflow creates the universal package from all four archives.
+Only the tag workflow creates the universal package from all three archives.
 
 The lockstep policy resolves the release-cadence decision in
 [#38](https://github.com/hoklims/semctx/issues/38): plugin-facing changes do not advance the plugin

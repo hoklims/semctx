@@ -18,6 +18,16 @@ const ISO_MILLISECONDS: &[time::format_description::BorrowedFormatItem<'static>]
 );
 
 #[cfg(feature = "native-analysis-preview")]
+pub(crate) fn require_replayed_facts(
+    root: &Path,
+    generation: &semctx_index_write::IndexGeneration,
+    facts: &Value,
+) -> Option<()> {
+    let replay = crate::index_repository::health::task_graph(root, generation)?;
+    (replay.facts == *facts).then_some(())
+}
+
+#[cfg(feature = "native-analysis-preview")]
 pub(crate) fn mixed_facts(
     root: &Path,
     generation: &semctx_index_write::IndexGeneration,
@@ -151,8 +161,16 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         {
             let decoded =
                 decode_index_fact_rows(rows.nodes, rows.edges, rows.evidence, rows.claims);
+            #[cfg(feature = "native-analysis-preview")]
+            let generation = semctx_index_write::capture_index_generation(&database).ok()?;
+            #[cfg(feature = "native-analysis-preview")]
+            if !inputs.matches_generation(&generation) {
+                return None;
+            }
             match decoded {
                 Ok(facts) => {
+                    #[cfg(feature = "native-analysis-preview")]
+                    require_replayed_facts(&root, &generation, &facts)?;
                     let build = match config_version {
                         ConfigVersion::V1 => build_typescript_context_pack,
                         ConfigVersion::V2 => build_python_context_pack,
@@ -161,11 +179,6 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
                 }
                 #[cfg(feature = "native-analysis-preview")]
                 Err(_) if config_version == ConfigVersion::V1 => {
-                    let generation =
-                        semctx_index_write::capture_index_generation(&database).ok()?;
-                    if !inputs.matches_generation(&generation) {
-                        return None;
-                    }
                     let facts = mixed_facts(&root, &generation)?;
                     semctx_context_pack::build_mixed_context_pack(&facts, inputs.task_frame(), &now)
                 }

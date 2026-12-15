@@ -395,12 +395,27 @@ fn execute_verify_inner(
                 backend::extract(&capture.request)
             });
             if current.is_ok() {
-                status::require_unchanged(
+                // Edited sources do not reproduce the preimage. Check its
+                // stored binding and the rows actually used for impact.
+                let previous = health::observe_with_status_mode(
                     &root,
                     recovery_mode,
-                    &status_report,
-                    &analyzed_semantic_hash,
+                    Some((&status_report, &analyzed_semantic_hash)),
+                    false,
                 )?;
+                if previous.report["binding"]["status"] != "valid"
+                    || status_report["freshnessSeal"]["indexedRepositoryGraphHash"]
+                        != analyzed_facts_hash
+                {
+                    append_finding(
+                        report,
+                        json!({
+                            "rule":"analysis_scope_incomplete","tier":"strict","severity":"block",
+                            "message":"The stored pre-edit analysis is inconsistent. Reindex before verification.",
+                            "nodeIds":[],"locations":[]
+                        }),
+                    );
+                }
             } else {
                 append_finding(
                     report,
@@ -426,6 +441,15 @@ fn execute_verify_inner(
             {
                 block_unreproduced_analysis(report);
             }
+        } else {
+            append_finding(
+                report,
+                json!({
+                    "rule":"analysis_scope_incomplete","tier":"strict","severity":"block",
+                    "message":"The working tree or verification inputs changed since indexing. Reindex before verification.",
+                    "nodeIds":[],"locations":[]
+                }),
+            );
         }
     }
     if config["version"] == 2 {

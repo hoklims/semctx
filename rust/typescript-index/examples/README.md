@@ -25,11 +25,11 @@ cargo +1.95.0 build --release --locked --manifest-path rust/app/Cargo.toml --fea
 python -B rust/typescript-index/examples/check_ordinary.py --volume --native-cli rust/app/target/release/semctx.exe C:\reference\bin\semctx.exe C:\work\comparison
 ```
 
-On Linux and macOS, export `SEMCTX_PINNED_RUST_BUILD_INPUT` with the absolute
+On Linux, export `SEMCTX_PINNED_RUST_BUILD_INPUT` with the absolute
 path to `packages/rust-analyzer/vendor`, set both snapshot variables to zero and export the
 SHA-256 of the locally built compiler before building the CLI. Omit the
 Windows suffix. The [comparison workflow](../../../.github/workflows/native-analysis-comparison.yml)
-uses the native binaries for each host and checks the published archive.
+checks the pinned 0.5.3 archive separately on Linux x64, Linux ARM64 and Windows x64.
 For the AArch64 comparison only, add `--features native-analysis-arm-sha2`
 to the compiler build and use that feature instead of
 `native-analysis-preview` for the CLI. This preserves the same SHA-256
@@ -156,3 +156,110 @@ of the same checkout and refuses any unrelated edit.
 
 The published executable, package builder and host paths are unchanged.
 The private bundle must not be used to replace files in a user's installation.
+
+## Read the evidence by use case
+
+The private comparison workflow writes `usage.json` and a job summary for
+each platform. To produce the same view locally, run the ordinary comparison
+with `--volume` and put the self-index results in `OUTPUT/self`, then run
+
+```sh
+python -B rust/typescript-index/examples/test_usage_report.py
+python -B rust/typescript-index/examples/usage_report.py OUTPUT
+```
+
+The summary checks the completed scenario names, the hashes of the ordinary
+observations, the booking expectations and the revision and executable identities
+shared with the self-index. Timing uses the median of four complete sequences.
+The cost of verification remains visible even if indexing gets faster.
+An interrupted run may still upload diagnostics. It has no complete usage result.
+A local working copy carries a dirty marker. Never transfer its results to CI.
+
+The distributed profile still tests reading legacy checkpoints. The native
+preview must refuse a fabricated code checkpoint without writing a task.
+The distributed profile isolates the unknown-marker assertion. In preview
+both synthetic graphs lack a binding, so their refusal alone cannot prove
+the cause was an unknown marker. The usual product suite runs the default
+profile. The comparison workflow also runs the private profile.
+Its positive control indexes a real TypeScript function, prepares a matching
+context through the CLI and MCP, then rejects the same request after the stored
+analysis is altered. Creating a task frame alone does not demonstrate that a
+context was prepared. An expected `BLOCK` checks refusal behavior and leaves the
+change blocked. A timeout or internal error cannot satisfy that expectation.
+
+### Optional local project histories
+
+Choose the expected outcomes before running the candidate. Keep the plan and all
+project observations outside the checkout. Use trusted local Git repositories
+with the intended Semctx v2 configuration committed at both endpoints. Pin the
+two commits and choose a function in a changed file. A plan is a nonempty JSON
+array. An entry for an expected warning looks like this.
+
+```json
+[{
+  "name": "billing",
+  "root": "/absolute/path/to/local/repo",
+  "base": "0123456789abcdef0123456789abcdef01234567",
+  "head": "123456789abcdef0123456789abcdef012345678",
+  "symbol": "invoiceTotal",
+  "path": "src/billing.ts",
+  "verdict": "WARN",
+  "rule": "analysis_scope_incomplete",
+  "requiredTests": ["test/billing.test.ts"]
+}]
+```
+
+For `PASS`, set `rule` to `null`. For `BLOCK` or `WARN`, supply the intended
+rule. When a project needs its generated `.svelte-kit/tsconfig.json`, pin that
+file with `svelteConfigSha256`. Use a new destination for each invocation.
+The plan digest excludes only the local `root` field. Remove that field for
+offline reporting. The two commits, expected outcomes and generated input
+identity stay bound. Report generation checks the producer files against
+their SHA-256 digests. The self-index always uses a clean source revision,
+even when the executable came from a locally modified checkout.
+
+```sh
+python -B rust/typescript-index/examples/check_projects.py --cli CLI --plan PLAN.json --output FIELD.json --jobs 2
+python -B rust/typescript-index/examples/usage_report.py OUTPUT --projects FIELD.json --plan PLAN.json --output USAGE.json
+```
+
+The first command works on disposable clones. It records the actual diff,
+coverage, the first recommended source, evidence links, the CLI result,
+freshness after context creation and agreement with a fresh MCP process.
+Local Git excludes do not travel with a clone. If generated context packs
+make the next operation stale, retain the failure. A comparison using
+versioned setup rules belongs to a separately identified project plan.
+The report includes the number of linked tests. Zero means no coverage link
+was established. It says nothing about whether the project's tests passed.
+
+With no project plan the summary states that external projects were not run.
+With a plan, a failed project produces a report and exit code 1. Incomplete
+or inconsistent observations make the summary exit 2. A successful replay
+requires zero untracked files after CLI publication and a clean Git status
+after MCP. It does not grant R0 credit, release authorization or a required
+CI result.
+
+### What a fresh checkout writes
+
+The private preview can create a local `.semctx/.gitignore` after the first
+successful ordinary v2 `globs-v1` index. This applies to a workspace with
+only the tracked config and the newly created untracked database. An existing
+workspace, local policy, staged deletion or already ignored database prevents
+this initialization. It never rewrites an existing file, the repository's
+root rules or Git configuration. Partial and recording runs do not install it.
+
+The rules reserve the local ignore file itself, the SQLite database and
+its journal, WAL and SHM files, and direct children of `context-packs` named
+`task_<eight hex digits>.json` or `.md`. Store authored notes elsewhere.
+Names in this namespace are local even if a future pack has yet to be
+generated. Tracked edits, other file names and same-named directories stay
+visible. Projects that manage specific exceptions for individual pack IDs
+should supply their own `.semctx/.gitignore` before the first index.
+Git applies the checkout's case rules. With `core.ignorecase=true`, the
+reserved names also cover case variants such as `Task_ABCDEF01.MD` and
+`SEMCTX.DB`. With it set to false, the rules match lowercase names only.
+The initializer does not change this setting.
+
+To check the behavior, run the `typescript` case in `check_mixed_tasks.py`.
+It exercises two task IDs through both interfaces, checks Git cleanliness
+and verifies that unrelated files and invalid control state block reuse.

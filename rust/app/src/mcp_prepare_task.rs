@@ -73,7 +73,14 @@ pub(crate) fn prepare(root: &Path, task: &str, mode: Option<&str>) -> Result<Val
             decode_sql_fact_rows(rows.nodes, rows.edges, rows.evidence, rows.claims)
         };
         let (facts, mixed) = match decoded {
-            Ok(facts) => (facts, false),
+            Ok(facts) => {
+                #[cfg(feature = "native-analysis-preview")]
+                if declaration_graph {
+                    crate::context_prepare::require_replayed_facts(root, &generation, &facts)
+                        .ok_or(PrepareError::Unsupported)?;
+                }
+                (facts, false)
+            }
             #[cfg(feature = "native-analysis-preview")]
             Err(_) if declaration_graph && version == ConfigVersion::V1 => (
                 crate::context_prepare::mixed_facts(root, &generation)

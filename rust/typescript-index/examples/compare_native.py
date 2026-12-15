@@ -40,6 +40,11 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def checker_hashes(*names):
+    """Bind the on-disk producer modules separately from the runtime under test."""
+    return {name: digest(Path(__file__).with_name(name)) for name in ("compare_native.py", *names)}
+
+
 def volume_case():
     files = {}
     for i in range(120):
