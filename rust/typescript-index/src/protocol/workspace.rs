@@ -442,10 +442,39 @@ pub(crate) fn project(repository: &str, layout: &Value, rows: &Value) -> Result<
         edges.push(json!({"id":format!("workspace_member_of:{id}->{to}"),"kind":"workspace_member_of","from":id,"to":to,"evidence":unit["evidence"]}));
     }
     edges.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    let diagnostics = projected_diagnostics(layout)?;
     Ok(
         json!({"schemaVersion":1,"repositoryId":repository,"nodes":nodes,"edges":edges,
-        "candidates":layout["candidates"],"diagnostics":layout["diagnostics"]}),
+        "candidates":layout["candidates"],"diagnostics":diagnostics}),
     )
+}
+
+// Keep the rejected declaration as evidence. A literal glob such as
+// packages/** is not an ancestor of any real file. Until its membership
+// is understood, preflight must also see the declaring manifest's root.
+fn projected_diagnostics(layout: &Value) -> Result<Vec<Value>> {
+    let mut diagnostics = layout["diagnostics"]
+        .as_array()
+        .ok_or("missing workspace diagnostics")?
+        .clone();
+    let mut owners = BTreeMap::new();
+    for issue in &diagnostics {
+        let Some([item]) = issue["evidence"].as_array().map(Vec::as_slice) else {
+            continue;
+        };
+        let field = text(item, "field")?;
+        if field.starts_with("workspaces[") || field.starts_with("workspaces.packages[") {
+            let path = text(item, "manifestPath")?;
+            let root = path.rsplit_once('/').map_or(".", |(dir, _)| dir);
+            owners.entry(root.to_owned()).or_insert_with(|| json!({
+                "code": "AMBIGUOUS_LAYOUT", "roots": [root],
+                "message": format!("Check {path}: use direct workspace paths or one-level member globs."),
+                "evidence": [item],
+            }));
+        }
+    }
+    diagnostics.extend(owners.into_values());
+    Ok(diagnostics)
 }
 
 #[cfg(all(test, feature = "partial-index"))]
@@ -787,6 +816,28 @@ mod tests {
         let diagnostics = result["diagnostics"].as_array().unwrap();
         assert_eq!(diagnostics.len(), 4);
         assert!(diagnostics.iter().all(|d| d["code"] == "AMBIGUOUS_LAYOUT"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_rejected_glob_blocks_its_declaring_subtree_and_keeps_the_pattern() -> Result<()> {
+        let layout = workspace(
+            &[
+                (
+                    "web/package.json",
+                    r#"{"workspaces":{"packages":["libs/**"]}}"#,
+                ),
+                ("web/libs/a/package.json", r#"{"name":"a"}"#),
+                ("other/package.json", r#"{"name":"other"}"#),
+            ],
+            None,
+        )?;
+        let bound = project("repo:test", &layout, &json!({"graph":{"nodes":[]}}))?;
+        let issues = bound["diagnostics"].as_array().unwrap();
+        assert_eq!(issues.len(), 2);
+        assert_eq!(issues[0]["roots"], json!(["libs/**"]));
+        assert_eq!(issues[1]["roots"], json!(["web"]));
+        assert_eq!(issues[1]["evidence"][0]["manifestPath"], "web/package.json");
         Ok(())
     }
 

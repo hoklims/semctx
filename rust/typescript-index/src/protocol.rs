@@ -75,6 +75,67 @@ fn has_mixed_sources(config: &Value, discovery: &Value) -> bool {
     })
 }
 
+// Nested TS projects need the retained workspace reader even if all the
+// selected sources use a single language. Do not opt flat projects into
+// this path merely because a different, unselected package exists.
+fn has_typescript_workspace(discovery: &Value) -> bool {
+    let Some(files) = discovery["files"].as_array() else {
+        return false;
+    };
+    let roots: BTreeSet<_> = discovery["candidates"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["relPath"].as_str()?.rsplit_once('/'))
+        .filter_map(|(root, name)| matches!(name, "package.json" | "tsconfig.json").then_some(root))
+        .collect();
+    !roots.is_empty()
+        && files.iter().any(|file| {
+            file["language"] == "typescript"
+                && file["relPath"].as_str().is_some_and(|path| {
+                    path.match_indices('/')
+                        .any(|(i, _)| roots.contains(&path[..i]))
+                })
+        })
+}
+
+fn requires_workspace(config: &Value, discovery: &Value) -> bool {
+    let languages = &config["languages"];
+    let mixed = languages["python"] == "on"
+        || languages["rust"] == "on"
+        || languages
+            .as_object()
+            .is_some_and(|settings| settings.values().any(|mode| mode == "off"));
+    mixed && has_mixed_sources(config, discovery)
+        || languages["typescript"] == "on" && has_typescript_workspace(discovery)
+}
+
+#[cfg(test)]
+#[test]
+fn nested_workspace_capture_requires_a_selected_typescript_descendant() {
+    let cfg = json!({"languages":{"typescript":"on"}});
+    for (manifest, path, language, expected) in [
+        (
+            "packages/app/package.json",
+            "packages/app/src/a.ts",
+            "typescript",
+            true,
+        ),
+        ("lib/tsconfig.json", "lib/a.ts", "typescript", true),
+        ("lib/package.json", "library/a.ts", "typescript", false),
+        ("lib/package.json", "lib/a.js", "javascript", false),
+        ("package.json", "lib/a.ts", "typescript", false),
+    ] {
+        let inventory = json!({"files":[{"language":language,"relPath":path}],
+                               "candidates":[{"relPath":manifest}]});
+        assert_eq!(
+            requires_workspace(&cfg, &inventory),
+            expected,
+            "{manifest} {path}"
+        );
+    }
+}
+
 fn validate_request(input: &Value) -> Result<bool> {
     if input["schemaVersion"] != 1 {
         return Err("unsupported preview protocol schema".into());
@@ -188,7 +249,7 @@ fn discover(
             candidate["language"] = json!("rust");
         }
     }
-    let mixed = mixed && has_mixed_sources(config, &discovery);
+    let mixed = mixed && requires_workspace(config, &discovery);
     let mut dependencies = BTreeSet::new();
     let candidates = discovery["candidates"].clone();
     for probe in discovery["resolution_probes"]
@@ -246,17 +307,12 @@ fn capture(
         && cfg!(feature = "partial-index")
         && !partial
         && config["version"] == 2
-        && config["selectionMode"] == "globs-v1"
-        && (config["languages"]["python"] == "on"
-            || config["languages"]["rust"] == "on"
-            || config["languages"]
-                .as_object()
-                .is_some_and(|settings| settings.values().any(|mode| mode == "off")));
+        && config["selectionMode"] == "globs-v1";
     let discovery = match previous {
         Some(discovery) => discovery.clone(),
         None => discover(&root, config, compiler, artifact, partial, mixed)?,
     };
-    let mixed = mixed && has_mixed_sources(config, &discovery);
+    let mixed = mixed && requires_workspace(config, &discovery);
     if mixed && config.get("rust").is_some() {
         return Err("ordinary structural capture cannot supply configured Rust navigation".into());
     }

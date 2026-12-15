@@ -384,6 +384,50 @@ def run_cases(cli, sandbox, env, command, require, cases=None):
                     require(scopes and all(s.get("workspaceUnitId") == unit for s in scopes),
                             "missing unit in " + key + " for " + path)
 
+        # A TypeScript-only workspace must bind the same package and
+        # compiler inputs without needing a Python or Rust source to trigger it.
+        path = "packages/alpha/src/value.ts"
+        for duplicate in (False, True):
+            root = setup("ts-workspace-" + str(duplicate), {
+                "package.json": {"name": "root", "workspaces": ["packages/*"]},
+                "packages/alpha/package.json": {"name": "@scope/alpha"},
+                "packages/alpha/tsconfig.json": {"compilerOptions": {"strict": True}, "include": ["src/**/*.ts"]},
+                path: value,
+                "packages/beta/package.json": {"name": "@scope/alpha" if duplicate else "@scope/beta"},
+                "packages/beta/src/other.ts": "export const other = 2;\n",
+            })
+            cfg = root / ".semctx/config.json"
+            write(cfg, {**json.loads(cfg.read_bytes()), "languages": {"typescript": "on"}, "include": ["**/*.ts"]})
+            base = git(root, "rev-parse", "HEAD")
+            write(root / path, value.replace("1", "3"))
+            git(root, "add", path)
+            git(root, "commit", "-qm", "Change one workspace member")
+            db = index(root)
+            plane = snapshot(db)
+            health = observe(root, "index-health", "--json", expected=3 if duplicate else 2)
+            report = observe(root, "verify", "diff", "--base", base, "--head", "HEAD", "--format", "json",
+                             expected=3 if duplicate else 0)
+            require(health["binding"]["status"] == "valid" and health["freshness"]["verdict"] == "FRESH"
+                    and report["changedFiles"] == [path], "workspace verification was not bound to the edit")
+            if duplicate:
+                require(report["verdict"] == "BLOCK" and any(
+                    f["rule"] == "analysis_scope_incomplete" and f["severity"] == "block"
+                    and all(s in f["message"] for s in ("AMBIGUOUS_LAYOUT", "packages/alpha/package.json",
+                                                        "packages/beta/package.json", "semctx index"))
+                    for f in report["findings"]), "missing affected directories or recovery for ambiguous layout")
+                blocked_recording(root, db, "ambiguous TS workspace")
+            else:
+                require(not plane["workspace"]["diagnostics"] and health["coverage"]["analyzed"] == 2
+                        and any(c["path"] == path and c["workspaceUnitId"] == "workspace:packages/alpha"
+                                for c in health["candidates"]), "valid TypeScript subproject lost its ownership")
+                require(report["verdict"] == "WARN" and any(
+                    f["rule"] == "analysis_scope_incomplete" and f["severity"] == "warn"
+                    for f in report["findings"]), "workspace lost negative coverage warning")
+                write(root / "packages/beta/package.json", {"name": "@scope/changed"})
+                status = observe(root, "status", "--json", expected=3)
+                require(status["verdict"] == "STALE" and "ANALYSIS_INPUT_MISMATCH" in status["reasons"],
+                        "changed workspace manifest did not invalidate captured inputs")
+
     def task_scope():
         root = setup("task-scope", {**mixed, "README.md": "# Mixed example\n"})
         cfg_file = root / ".semctx/config.json"

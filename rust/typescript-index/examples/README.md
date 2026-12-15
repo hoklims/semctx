@@ -103,8 +103,14 @@ The private CLI uses `index --json` on v2 glob selections with actual Python
 or Rust subjects, including libraries without TypeScript. It captures nested
 workspace manifests and resolver inputs and binds them to the published
 snapshot. The ordinary limits remain 2,048 entries, 1 MiB per file and
-8 MiB total. The compiler runs with one worker. The original narrow profile
-still applies to v1 and ordinary TS/JS-only selections.
+8 MiB total. The compiler runs with one worker. Ordinary v2 projects with a
+selected TypeScript source under a nested `package.json` or `tsconfig.json`
+use the same retained workspace inputs even without Python or Rust.
+Flat TypeScript projects, JavaScript-only selections and v1 keep their prior
+capture rules. A duplicate identity blocks changes in the ambiguous roots.
+An unsupported package member pattern also blocks the declaring subtree.
+Resolve the conflicting names or use direct paths and one-level member globs,
+then run `semctx index` again.
 
 Run `status --json`, `index-health --json` and `verify diff --format json`.
 The index inventory is available under `sourceOutcomes` and `limitations`.

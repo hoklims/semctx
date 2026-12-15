@@ -859,7 +859,10 @@ fn apply_health_preflight(
             partial_negative_paths.insert(path);
         }
     }
-    push_preflight_findings(report, blocking_paths, partial_negative_paths);
+    let workspace = (cfg!(feature = "native-analysis-preview")
+        && config["selectionMode"] == "globs-v1")
+        .then_some(&health["workspace"]);
+    push_preflight_findings(report, blocking_paths, partial_negative_paths, workspace);
     Ok(())
 }
 
@@ -909,9 +912,63 @@ fn push_preflight_findings(
     report: &mut Value,
     blocking_paths: BTreeSet<String>,
     partial_negative_paths: BTreeSet<String>,
+    workspace: Option<&Value>,
 ) {
     if !blocking_paths.is_empty() {
         let paths: Vec<String> = blocking_paths.into_iter().collect();
+        let mut message = format!(
+            "Analysis scope incomplete for changed path(s): {}",
+            paths.join(", ")
+        );
+        let mut roots = BTreeSet::new();
+        let mut manifests = BTreeSet::new();
+        for issue in workspace
+            .and_then(|w| w["diagnostics"].as_array())
+            .into_iter()
+            .flatten()
+        {
+            let Some(directories) = issue["roots"].as_array() else {
+                continue;
+            };
+            if issue["code"] == "AMBIGUOUS_LAYOUT"
+                && directories.iter().filter_map(Value::as_str).any(|root| {
+                    root == "."
+                        || paths.iter().any(|p| {
+                            p == root || p.strip_prefix(root).is_some_and(|s| s.starts_with('/'))
+                        })
+                })
+            {
+                roots.extend(directories.iter().filter_map(Value::as_str));
+                manifests.extend(
+                    issue["evidence"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|item| item["manifestPath"].as_str()),
+                );
+            }
+        }
+        if !roots.is_empty() {
+            let names = roots
+                .into_iter()
+                .map(|root| {
+                    if root == "." {
+                        "the repository root"
+                    } else {
+                        root
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let files = if manifests.is_empty() {
+                "the affected manifests".to_owned()
+            } else {
+                manifests.into_iter().collect::<Vec<_>>().join(", ")
+            };
+            message.push_str(&format!(
+                ". AMBIGUOUS_LAYOUT in {names}. Check {files} for unique package names and direct or one-level workspace patterns, then run semctx index."
+            ));
+        }
         let locations: Vec<Value> = paths.iter().map(|path| json!({"file": path})).collect();
         append_finding(
             report,
@@ -919,7 +976,7 @@ fn push_preflight_findings(
                 "rule": "analysis_scope_incomplete",
                 "tier": "strict",
                 "severity": "block",
-                "message": format!("Analysis scope incomplete for changed path(s): {}", paths.join(", ")),
+                "message": message,
                 "nodeIds": [],
                 "locations": locations,
             }),
