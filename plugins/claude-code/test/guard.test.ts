@@ -680,6 +680,42 @@ describe("guardDecision — diff-hash gate (ADR 0007)", () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
+  it("passes one offline flag before Windows can merge mixed-case environment keys", async () => {
+    const { root } = await isolatedRecoveryFixture();
+    try {
+      const node = Bun.which("node");
+      if (!node) throw new Error("this guard probe requires Node");
+      // The child can see "1" even if its parent sent two conflicting keys. Observe the
+      // actual spawn options in a separate process, before Node normalizes the environment.
+      const probe = `
+        import assert from "node:assert/strict";
+        import childProcess from "node:child_process";
+        import { syncBuiltinESMExports } from "node:module";
+        import { join } from "node:path";
+        const root = process.cwd();
+        const executable = join(root, process.platform === "win32" ? "node.exe" : "node");
+        const bundle = join(root, "dist", "semctx.js");
+        const calls = [];
+        childProcess.spawnSync = (file, args, { env }) => {
+          assert.equal(file, executable);
+          assert.deepEqual(args, [bundle, "--version"]);
+          calls.push(Object.fromEntries(Object.entries(env).filter(([key]) => /^semctx_disable_auto_download$/i.test(key))));
+          return { status: 1, stdout: "" };
+        };
+        syncBuiltinESMExports();
+        const { verifyRecordCommand } = await import("./hooks/guard.mjs");
+        const input = Object.freeze({ PATH: root, Semctx_Disable_Auto_Download: "0", SEMCTX_DISABLE_AUTO_DOWNLOAD: "0" });
+        const reason = verifyRecordCommand(input, file => file === executable || file === bundle, root);
+        console.log(JSON.stringify({ calls, reason }));
+      `;
+      const observed = JSON.parse(execFileSync(node, ["--input-type=module", "-e", probe], {
+        cwd: root, env: {}, encoding: "utf8", timeout: 10_000,
+      }));
+      expect(observed.reason).toContain("Recovery unavailable:");
+      expect(observed.calls).toEqual([{ SEMCTX_DISABLE_AUTO_DOWNLOAD: "1" }]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   it("probes the packaged launcher locally without bootstrapping a missing verifier", async () => {
     const { root, guard } = await isolatedRecoveryFixture();
     try {
