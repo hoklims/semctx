@@ -927,12 +927,10 @@ fn apply_health_preflight(
                 partial_negative_paths.insert(path);
                 continue;
             }
-            let live_excluded = live_candidates
-                .iter()
-                .find(|entry| entry["path"] == path)
-                .is_some_and(|entry| entry["selectionDecision"] == "excluded");
-            let verified_launcher =
-                version_change.is_some() && launchers::PATHS.contains(&path.as_str());
+            let launcher = launchers::PATHS.contains(&path.as_str());
+            let live_excluded =
+                health_ok && !launcher && live_excludes_path(&live_candidates, &path);
+            let verified_launcher = version_change.is_some() && launcher;
             if !live_excluded && !verified_launcher {
                 blocking_paths.insert(path);
             }
@@ -983,6 +981,23 @@ fn collect_scope_paths(parsed: &ParsedDiffChanges) -> BTreeSet<String> {
         }
     }
     paths
+}
+
+// Discovery uses relPath. Only the health projection names this field path.
+// An exclusion cannot be inferred from absence or from an ambiguous row.
+fn live_excludes_path(candidates: &[Value], path: &str) -> bool {
+    let mut matching = candidates.iter().filter(|row| row["relPath"] == path);
+    let Some(row) = matching.next() else {
+        return false;
+    };
+    matching.next().is_none()
+        && row.get("path").is_none()
+        && row["selectionDecision"] == "excluded"
+        && row["analysisOutcome"] == "not_applicable"
+        && matches!(
+            row["reason"].as_str(),
+            Some("EXCLUDE_MATCH" | "INCLUDE_MISS")
+        )
 }
 
 fn discover_live_candidates(root: &Path, config: &Value) -> Result<Vec<Value>, Failure> {
@@ -1330,5 +1345,61 @@ fn emit_error(error: &Failure) -> i32 {
         3
     } else {
         1
+    }
+}
+
+#[cfg(test)]
+mod live_exclusion_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_unique_live_exclusion_can_explain_a_missing_path() {
+        let path = "src/later.py";
+        let excluded = json!({
+            "relPath": path, "language": "python", "selectionDecision": "excluded",
+            "analysisOutcome": "not_applicable", "reason": "EXCLUDE_MATCH"
+        });
+        let outside = json!({
+            "relPath": "docs/notes.txt", "language": "unknown", "selectionDecision": "excluded",
+            "analysisOutcome": "not_applicable", "reason": "INCLUDE_MISS"
+        });
+        let live = [excluded.clone(), outside];
+        assert!(
+            live_excludes_path(&live, path),
+            "explicit relPath exclusion lost"
+        );
+        assert!(live_excludes_path(&live, "docs/notes.txt"));
+        assert!(!live_excludes_path(&live, "src/other.py"));
+        assert!(!live_excludes_path(&[], path));
+
+        let selected = json!({
+            "relPath": path, "language": "python", "selectionDecision": "selected",
+            "reason": "SELECTED"
+        });
+        assert!(!live_excludes_path(std::slice::from_ref(&selected), path));
+        assert!(!live_excludes_path(
+            &[excluded.clone(), selected.clone()],
+            path
+        ));
+        assert!(!live_excludes_path(&[selected, excluded.clone()], path));
+        assert!(!live_excludes_path(
+            &[excluded.clone(), excluded.clone()],
+            path
+        ));
+
+        let mut projected = excluded.clone();
+        projected["path"] = json!(path);
+        assert!(!live_excludes_path(std::slice::from_ref(&projected), path));
+        projected.as_object_mut().unwrap().remove("relPath");
+        assert!(!live_excludes_path(&[projected], path));
+        for (field, value) in [
+            ("selectionDecision", "selected"),
+            ("analysisOutcome", "failed"),
+            ("reason", "IGNORED_GENERATED_OUTPUT"),
+        ] {
+            let mut row = excluded.clone();
+            row[field] = json!(value);
+            assert!(!live_excludes_path(&[row], path));
+        }
     }
 }

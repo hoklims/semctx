@@ -193,7 +193,7 @@ const UPLOAD_ARTIFACT =
   "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2";
 const DOWNLOAD_ARTIFACT =
   "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2";
-const REQUIRED_PRODUCERS = ["plan", "gates", "rust-gates", "rust-product-gates"];
+const REQUIRED_PRODUCERS = ["plan", "gates", "rust-gates", "rust-product-gates", "native-preview"];
 const REQUIRE_PRODUCERS = [
   'test "$PLAN_RESULT" = "success"',
   'test "$GATES_RESULT" = "success"',

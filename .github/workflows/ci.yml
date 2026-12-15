@@ -18,6 +18,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
+      native_preview: ${{ github.event_name == 'pull_request' && github.repository == 'hoklims/semctx' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'codex/semctx-native-analysis-') && 'required' || 'not_applicable' }}
     env:
       SEMCTX_VERIFY_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
       SEMCTX_VERIFY_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -377,10 +378,17 @@ jobs:
           path: ${{ runner.temp }}/native-artifacts/
           if-no-files-found: error
 
+  native-preview:
+    needs: plan
+    if: needs.plan.outputs.native_preview == 'required'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/native-analysis-comparison.yml
+
   semctx-required:
     name: semctx-required
     if: always()
-    needs: [plan, gates, rust-gates, rust-product-gates]
+    needs: [plan, gates, rust-gates, rust-product-gates, native-preview]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -395,6 +403,15 @@ jobs:
           test "$GATES_RESULT" = "success"
           test "$RUST_RESULT" = "success"
           test "$RUST_PRODUCT_RESULT" = "success"
+      - name: Check native preview result
+        env:
+          PREVIEW_SCOPE: ${{ needs.plan.outputs.native_preview }}
+          PREVIEW_RESULT: ${{ needs.native-preview.result }}
+        run: |
+          case "$PREVIEW_SCOPE/$PREVIEW_RESULT" in
+            required/success|not_applicable/skipped) ;;
+            *) exit 1 ;;
+          esac
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}

@@ -47,6 +47,27 @@ threeOS354, reserved23/26 and R0 remain pending. No global admission, public
 assembly or qualification freeze follows. The [current CI/publication rules](resumption/owner-ci-rules-20261019.json)
 continue to govern milestone pushes; this tranche supplies no full `verify:pr` result.
 
+## Current private verification scope, 2026-12-15
+
+The [platform decision](../../adr/0031-change-scoped-ci-gates.md) limits new
+product comparisons to Windows x64, Linux x64 and Linux ARM64. Earlier
+measurements, including those on macOS, retain their original scope.
+The [CI workflow](../../../.github/workflows/ci.yml) now requires the
+[private comparison](../../../.github/workflows/native-analysis-comparison.yml)
+on pull requests from this repository's `codex/semctx-native-analysis-*`
+branches. Each target checks out the pull request head. A missing result
+or a failed comparison blocks the aggregate check on these branches.
+The three jobs retain their 60-minute limits.
+
+The four private repository integration cases use the same Rust files as
+the CLI and MCP rehearsal. They check a Rust risk declaration, an excluded
+Python file, an excluded active compiler input and source drift. The
+shipping profile still runs the complete repository suite separately.
+An unresolved Rust call cannot supply a test edge. Structural annotations
+must remain partial, and a missing test on an invariant must still block.
+The private build, the public release and formal qualification remain
+separate decisions. No additional qualification queries are authorized.
+
 ## Source annotations in the private v2 preview, 2026-12-15
 
 Ordinary mixed indexing must keep annotations on Python and Rust
@@ -106,7 +127,7 @@ python -B rust/typescript-index/examples/check_mixed_tasks.py /path/to/semctx
 ```
 
 Scope for this increment is one optimized build per corrected candidate,
-four local change ranges, the booking fixture, self-analysis, four hosted
+four local change ranges, the booking fixture, self-analysis, three hosted
 comparisons, the affected suites and an independent review. These are public
 development checks. The formal 240-obligation campaign remains closed.
 
@@ -116,7 +137,7 @@ Correct the five review findings about diagnostic history, navigation
 reasons, declaration eligibility, excluded manifests and inline Rust
 modules. Exercise the exact reindexed working tree separately from committed
 ranges. Estimate one optimized local build per corrected candidate, six
-regression scenarios, four public comparison targets, the four local project
+regression scenarios, three public comparison targets, the four local project
 snapshots, self-indexing, affected PR checks and an external review of the
 aggregate change. Prepare the updated source proposal offline. No reserved
 cases, formal queries, protocol activation or release are part of these tests.
@@ -173,7 +194,7 @@ older Windows campaign, evaluator and qualification decision remain closed.
 The next public increment targets ordinary v2 indexing on four local source
 snapshots, a mixed-language regression and an offline candidate protocol
 for review. Estimate one local release build per corrected candidate,
-the affected suites and the existing four comparison targets and PR checks.
+the affected suites and the three current comparison targets and PR checks.
 The proposal preserves the historical evaluator, the 240 obligations and
 the public recipe and support denominators. No formal or reserved queries
 are part of protocol preparation. A proposal grants no admission or credit.
@@ -181,7 +202,7 @@ are part of protocol preparation. A proposal grants no admission or credit.
 The mixed-language follow-up covers the existing private comparison, an
 extended Rust selection on the same Semctx checkout, four local project
 snapshots, a checkout-conversion regression and public preparation checks.
-Estimate one optimized build per target and the existing four comparison
+Estimate one optimized build per target and the three current comparison
 jobs plus the affected PR checks. The public preparation covers the existing
 354 units and 51 supports with zero formal queries. No reserved case, new
 qualification input, or change to the frozen evaluator is included.
@@ -218,7 +239,7 @@ The next public comparison links the Rust adapter into an opt-in CLI,
 pins the compiler and checks ordinary v2 reproduction under the private
 [ADR 0034 amendment](../../adr/0034-javascript-static-esm.md). Measure
 the nine original cases and four alternating volume pairs locally on
-Windows and on the four release targets. Allow one read-only job per
+Windows and on the three current release targets. Allow one read-only job per
 target, each with a 60-minute ceiling. Check the two public example
 repositories separately with their default and TS-only configurations.
 Preserve the historical syntax mismatch, previous index contents and all
@@ -231,16 +252,17 @@ cases and retained the historical syntax mismatch. For 150 files the
 median indexing times in seconds (reference / candidate) were 1.544 /
 0.812 on Linux x64, 1.867 / 1.821 on Linux ARM64, 1.948 / 2.349 on macOS
 ARM64 and 2.500 / 1.557 on Windows x64. macOS verification took 1.711 /
-2.838 seconds. For one further four-host comparison with the same cases
-and limits, enable RustCrypto's ARM SHA-256 backend in the private CLI
-and compiler on the two AArch64 hosts. Keep all byte checks, digests and
-the default distribution build unchanged. Results belong to each separate
-build and cannot establish the economic qualification.
+2.838 seconds. The follow-up experiment on those four historical targets
+enabled RustCrypto's ARM SHA-256 backend in the private CLI and compiler
+on the two AArch64 hosts. Current comparisons use that backend on Linux
+ARM64. Keep all byte checks, digests and the default distribution build
+unchanged. Results belong to each separate build and cannot establish the
+economic qualification.
 
 The next public development run uses a clean temporary copy of the full
 booking example and a clone of the actual Semctx revision with its tracked
 configuration. Budget one local compiler build, the affected suites and
-the existing four hosted comparisons with the same job limits. Check the
+the three current hosted comparisons with the same job limits. Check the
 booking graph and change report, then compare the Semctx graph, evidence,
 workspace, per-file outcomes and reasons. Retain all differences. A
 partial index cannot certify any decision. This adds no reserved run or

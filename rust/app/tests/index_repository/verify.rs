@@ -6,6 +6,9 @@ use std::process::{Command, Output};
 
 #[path = "verify/launchers.rs"]
 mod launchers;
+#[cfg(feature = "native-analysis-preview")]
+#[path = "verify/native_preview.rs"]
+mod native_preview;
 
 fn verify_cli(binary: &Path, root: &Path, args: &[&str]) -> Output {
     Command::new(binary)

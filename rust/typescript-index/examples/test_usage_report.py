@@ -13,7 +13,7 @@ from unittest.mock import patch
 import check_ordinary
 from check_projects import MODULES, check_change, check_context, plan_digest, validate_plan
 from compare_native import checker_hashes, digest
-from qualify_bundle import FILES, SUFFIX, check_report, inventory
+from qualify_bundle import FILES, SUFFIX, check_index_tests, check_report, inventory
 from usage_report import BASE, TASKS, check_booking, check_projects, check_self, check_suite, compare_rows, markdown
 
 
@@ -61,6 +61,42 @@ class MixedExecution(unittest.TestCase):
 
 
 class BundleEvidence(unittest.TestCase):
+    def test_preview_index_tests_must_run_once_per_expected_name(self):
+        names = [
+            "rust_risk_marker_keeps_partial_analysis_usable",
+            "an_exclusion_cannot_hide_active_typescript_from_the_compiler",
+            "excluded_python_requires_a_fresh_discovery_before_verification",
+            "cli_and_mcp_observe_source_drift_without_rewriting_the_index",
+        ]
+        for target, filtered in [("win32-x64", 65), ("linux-x64", 66), ("linux-arm64", 66)]:
+            rows = [f"test verify::native_preview::{name} ... ok" for name in names]
+            roster = [f"verify::native_preview::{name}: test" for name in names]
+            roster.extend(f"general_{i}: test" for i in range(filtered))
+            listing = "\n".join([*roster, "", f"{len(roster)} tests, 0 benchmarks"])
+            result = (f"test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; "
+                      f"{filtered} filtered out; finished in 9.40s")
+            output = "\r\n".join(["", "running 4 tests", *rows, "", result, ""])
+            self.assertEqual(check_index_tests(target, listing, output), sorted(names))
+            for bad in ["", listing.replace(roster[1], roster[0]),
+                        listing.replace(roster[0], "other: test"),
+                        listing.replace(roster[-1], "verify::native_preview::new_test: test"),
+                        listing.replace("0 benchmarks", "1 benchmark")]:
+                with self.subTest(target=target, bad=bad), self.assertRaises(ValueError):
+                    check_index_tests(target, bad, output)
+            for bad in [
+                "", "running 0 tests\n", output.replace("running 4 tests", "running 0 tests"),
+                output.replace(rows[0], ""), output.replace(rows[0], rows[1]),
+                output.replace(rows[3], rows[3].replace(" ... ok", " ... ignored")),
+                output.replace("0 ignored", "1 ignored"), output.replace("0 failed", "1 failed"),
+                output.replace("0 measured", "1 measured"), output.replace("4 passed", "3 passed"),
+                output.replace(f"{filtered} filtered", "0 filtered"),
+                output.replace(f"{filtered} filtered", f"{filtered + 1} filtered"),
+                output.replace("native_preview::", "other::"), output.replace(result, ""),
+                output + "\n" + result, output + "\n" + rows[2], output + "\npanicked at unknown",
+            ]:
+                with self.subTest(target=target, bad=bad), self.assertRaises(ValueError):
+                    check_index_tests(target, listing, bad)
+
     def test_only_the_observed_native_programs_and_platform_can_supply_the_result(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

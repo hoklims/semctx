@@ -1,9 +1,7 @@
 name: Native analysis comparison
 
 on:
-  push:
-    branches:
-      - "codex/semctx-native-analysis-*"
+  workflow_call:
 
 permissions: {}
 
@@ -14,7 +12,6 @@ concurrency:
 jobs:
   compare:
     name: Compare ordinary analysis (${{ matrix.target }})
-    if: github.repository == 'hoklims/semctx'
     permissions:
       contents: read
     timeout-minutes: 60
@@ -47,6 +44,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
         with:
@@ -67,6 +65,7 @@ jobs:
             /usr/bin/tar -xzf "$archive" -C reference
           fi
       - name: Build the Rust compiler and pin its bytes into the private CLI
+        id: preview
         run: |
           set -euo pipefail
           rustup toolchain install 1.95.0 --profile minimal
@@ -91,6 +90,7 @@ jobs:
           export SEMCTX_NATIVE_COMPILER_SHA256
           SEMCTX_PINNED_RUST_BUILD_INPUT="$(python -c 'import pathlib; print(pathlib.Path("packages/rust-analyzer/vendor").resolve(strict=True))')"
           export SEMCTX_PINNED_RUST_BUILD_INPUT
+          printf 'features=%s\ncompiler=%s\ngrammar=%s\n' "$app_features" "$SEMCTX_NATIVE_COMPILER_SHA256" "$SEMCTX_PINNED_RUST_BUILD_INPUT" >> "$GITHUB_OUTPUT"
           cargo +1.95.0 build --release --locked --manifest-path rust/app/Cargo.toml --features "$app_features" --bin semctx
           # Reuse the CLI target directory to avoid rebuilding Wasmtime for each test binary.
           cargo +1.95.0 test --release --locked --manifest-path rust/app/Cargo.toml --features "$app_features" --bin semctx --test task_create --test change_lists --test change_inspect -- --test-threads=3
@@ -102,6 +102,18 @@ jobs:
           set -euo pipefail
           cargo +1.95.0 build --release --locked --manifest-path tools/qualification/Cargo.toml --target-dir rust/app/target --bin semctx-qualification
           python -B rust/typescript-index/examples/qualify_bundle.py "$TARGET" "$RUNNER_TEMP/rehearsal"
+      - name: Check the preview index against the rehearsed bundle
+        env:
+          APP_FEATURES: ${{ steps.preview.outputs.features }}
+          SEMCTX_NATIVE_COMPILER_SHA256: ${{ steps.preview.outputs.compiler }}
+          SEMCTX_PINNED_RUST_BUILD_INPUT: ${{ steps.preview.outputs.grammar }}
+        run: |
+          set -euo pipefail
+          export SEMCTX_PREVIEW_TEST_BUNDLE="$RUNNER_TEMP/rehearsal/bin"
+          cargo +1.95.0 test --release --locked --manifest-path rust/app/Cargo.toml --features "$APP_FEATURES" --test index_repository -- --list > "$RUNNER_TEMP/rehearsal/index-repository.list"
+          cargo +1.95.0 test --release --locked --manifest-path rust/app/Cargo.toml --features "$APP_FEATURES" --test index_repository verify::native_preview:: -- --test-threads=3 | tee "$RUNNER_TEMP/rehearsal/index-repository.log"
+          python -B rust/typescript-index/examples/qualify_bundle.py "$TARGET" "$RUNNER_TEMP/rehearsal" --check-index-tests
+          git diff --exit-code HEAD
       - name: Compare ordinary inputs, syntax errors, changed assets and 150-file workloads
         run: |
           set -euo pipefail
@@ -130,6 +142,8 @@ jobs:
           name: native-comparison-${{ matrix.target }}
           path: |
             ${{ runner.temp }}/rehearsal/observations/
+            ${{ runner.temp }}/rehearsal/index-repository.list
+            ${{ runner.temp }}/rehearsal/index-repository.log
             ${{ runner.temp }}/observations/*.json
             ${{ runner.temp }}/observations/self/self.json
           if-no-files-found: error

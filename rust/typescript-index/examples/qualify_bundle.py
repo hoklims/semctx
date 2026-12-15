@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -41,6 +42,47 @@ def check_report(target, directory, expected, report):
             raise ValueError(f"unbound private runtime artifact: {name}")
 
 
+def check_index_tests(target, listing, output):
+    """Count only named private cases. The shipping profile runs separately."""
+    expected = sorted([
+        "an_exclusion_cannot_hide_active_typescript_from_the_compiler",
+        "cli_and_mcp_observe_source_drift_without_rewriting_the_index",
+        "excluded_python_requires_a_fresh_discovery_before_verification",
+        "rust_risk_marker_keeps_partial_analysis_usable",
+    ])
+    roster = [line for line in listing.splitlines() if line.strip()]
+    if not roster or roster[-1] != f"{len(roster) - 1} tests, 0 benchmarks":
+        raise ValueError("invalid index_repository inventory")
+    names = [line.removesuffix(": test") for line in roster[:-1]]
+    if (len(names) != len(set(names))
+            or not all(re.fullmatch(r"[a-zA-Z0-9_:]+: test", line) for line in roster[:-1])
+            or sorted(n for n in names if "verify::native_preview::" in n)
+            != ["verify::native_preview::" + n for n in expected]):
+        raise ValueError("unexpected index_repository selection")
+    lines = [line for line in output.splitlines() if line.strip()]
+    if target not in TARGETS or len(lines) != len(expected) + 2 or lines[0] != f"running {len(expected)} tests":
+        raise ValueError("unexpected index_repository execution")
+    if sorted(lines[1:-1]) != [f"test verify::native_preview::{name} ... ok" for name in expected]:
+        raise ValueError("missing, duplicate or unsuccessful preview test")
+    summary = re.fullmatch(
+        rf"test result: ok\. {len(expected)} passed; 0 failed; 0 ignored; 0 measured; "
+        r"(\d+) filtered out; finished in \d+(?:\.\d+)?s", lines[-1])
+    # Other repository tests exercise the published analyzer. Do not count
+    # these as executed by this command or assume a fixed platform count.
+    if not summary or len(names) <= len(expected) or int(summary[1]) != len(names) - len(expected):
+        raise ValueError("incomplete index_repository test result")
+    return expected
+
+
+def check_rehearsed_index(target, folder):
+    directory = folder / "bin"
+    report = json.loads((folder / "observations/report.json").read_bytes())
+    check_report(target, directory, inventory(directory), report)
+    tests = check_index_tests(target, (folder / "index-repository.list").read_text(encoding="utf-8"),
+                             (folder / "index-repository.log").read_text(encoding="utf-8"))
+    print(target, "passed", len(tests), "private index_repository integration tests")
+
+
 def rehearse(target, output):
     output = output.resolve()
     if output.is_relative_to(ROOT):
@@ -72,5 +114,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", choices=TARGETS)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--check-index-tests", action="store_true",
+                        help="check the repository test log and recheck the rehearsed files")
     args = parser.parse_args()
-    rehearse(args.target, args.output)
+    if args.check_index_tests:
+        check_rehearsed_index(args.target, args.output.resolve(strict=True))
+    else:
+        rehearse(args.target, args.output)

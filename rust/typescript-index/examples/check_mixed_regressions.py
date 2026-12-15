@@ -792,6 +792,30 @@ def run_cases(cli, sandbox, env, command, require, cases=None):
                     "src/lib.rs": source}
         return {"billing.py": source}
 
+    def check_rust_health(health, report, *, invariant):
+        require(health["binding"]["status"] == "valid" and health["freshness"]["verdict"] == "FRESH"
+                and health["coverage"]["status"] == "partial"
+                and health["reasonSummary"] == ["NEGATIVE_COMPLETENESS_MISSING"],
+                "Rust markers must remain partial without losing a declared capability")
+        kinds = {"risk", "related_to"}
+        if invariant:
+            kinds.update({"bounded_context", "capability", "contract", "invariant", "belongs_to",
+                          "declares", "implements_capability", "constrained_by"})
+        decisions = [d for d in health["evaluations"]["decisions"]
+                     if d["candidateIdentity"] == "rust:src/lib.rs" and d["factKind"] in kinds]
+        require(len(decisions) == len(kinds) and {d["factKind"] for d in decisions} == kinds
+                and all(d["gates"]["capabilityMatch"] == "passed"
+                        and d["gates"]["negativeCompleteness"] == "failed"
+                        and d["primaryReason"] == "NEGATIVE_COMPLETENESS_MISSING"
+                        and d["admissible"] is False for d in decisions),
+                "Rust marker evidence is missing or overstates its authority")
+        expected = [("analysis_scope_incomplete", "warn", "advisory")]
+        if invariant:
+            expected.append(("invariant_touched_without_test", "block", "strict"))
+        require(report["verdict"] == ("BLOCK" if invariant else "WARN")
+                and sorted((f["rule"], f["severity"], f["tier"]) for f in report["findings"]) == sorted(expected),
+                "the guard and partial Rust coverage must be reported independently")
+
     def check_native_markers(language, path):
         files = native_declarations(language, "apply at most once")
         root = setup("markers-" + language, files)
@@ -835,12 +859,36 @@ def run_cases(cli, sandbox, env, command, require, cases=None):
         require(report["verdict"] == "BLOCK" and digest(db) == saved
                 and any(f["rule"] == "invariant_touched_without_test" and symbol in f["nodeIds"]
                         for f in report["findings"]), "missing protection of an annotated function")
+        if language == "rust":
+            health = observe(root, "index-health", "--json", expected=2)
+            check_rust_health(health, report, invariant=True)
+            require(digest(db) == saved, "health modified the Rust index")
 
     def python_markers():
         check_native_markers("python", "billing.py")
 
     def rust_markers():
         check_native_markers("rust", "src/lib.rs")
+        files = native_declarations("rust", "apply at most once")
+        files["src/lib.rs"] = "/// @risk duplicate: bill only once\npub fn transfer() -> u32 { 1 }\n"
+        files["tests/transfer.rs"] = (
+            "#[test]\nfn transfer_returns_positive() -> Result<(), &'static str> {\n"
+            '    if sample::transfer() > 0 { Ok(()) } else { Err("not positive") }\n}\n')
+        root = setup("risk-only-rust", files)
+        index(root)
+        write(root / "src/lib.rs", files["src/lib.rs"].replace(" 1 ", " 2 "))
+        git(root, "add", "src/lib.rs")
+        git(root, "commit", "-qm", "change the risk-marked function")
+        db = index(root)
+        saved = digest(db)
+        health = observe(root, "index-health", "--json", expected=2)
+        report = observe(root, "verify", "diff", "--base", "HEAD^", "--head", "HEAD", "--json")
+        check_rust_health(health, report, invariant=False)
+        with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            require(conn.execute("select 1 from nodes where kind='test' and file_path='tests/transfer.rs'").fetchone()
+                    and not conn.execute("select 1 from edges where kind in ('tested_by','covers','calls')").fetchone()
+                    and not report["recommendedTests"] and digest(db) == saved,
+                    "structural Rust must not invent a resolved test relation")
 
     def rust_marker_roles():
         test = "spec/case.rs"

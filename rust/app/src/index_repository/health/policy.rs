@@ -41,7 +41,9 @@ const PYTHON: &[&str] = &[
     "constrained_by",
     "related_to",
 ];
-const RUST: &[&str] = &[
+// A replay of written declarations and their markers proves no resolved
+// call, reference or test edge. Keep these profiles disjoint at admission.
+const RUST_STRUCTURAL: &[&str] = &[
     "module",
     "test",
     "function",
@@ -59,11 +61,8 @@ const RUST: &[&str] = &[
     "constrained_by",
     "related_to",
     "imports",
-    "references",
-    "calls",
-    "tested_by",
-    "covers",
 ];
+const RUST_NAVIGATION: &[&str] = &["references", "calls", "tested_by", "covers"];
 const MARKDOWN: &[&str] = &[
     "document",
     "capability",
@@ -234,7 +233,9 @@ impl Evidence {
             Some("rust") => {
                 version == 2
                     && matches!(dialect.as_str(), Some("2018" | "2021" | "2024"))
-                    && RUST.contains(&kind)
+                    && (RUST_STRUCTURAL.contains(&kind)
+                        || (!cfg!(feature = "native-analysis-preview")
+                            && RUST_NAVIGATION.contains(&kind)))
             }
             Some("markdown") => dialect.is_null() && MARKDOWN.contains(&kind),
             Some("sql") => dialect.is_null() && SQL.contains(&kind),
@@ -267,26 +268,10 @@ impl Evidence {
                         "python-static-local-imports-v1",
                     )
                 }
-                "rust"
-                    if completeness == "partial"
-                        && matches!(
-                            kind,
-                            "module"
-                                | "test"
-                                | "function"
-                                | "type"
-                                | "symbol"
-                                | "enum"
-                                | "belongs_to"
-                                | "declares"
-                                | "imports"
-                        ) =>
-                {
-                    (
-                        "@semantic-context/rust-extract/experimental-native",
-                        "rust-structural-v1",
-                    )
-                }
+                "rust" if completeness == "partial" => (
+                    "@semantic-context/rust-extract/experimental-native",
+                    "rust-structural-v1",
+                ),
                 _ => return None,
             };
             let schema =
@@ -344,9 +329,8 @@ impl Evidence {
                 "soundnessClaim":"best-effort-static","completenessClaim":"producer-declared"
             }));
         }
-        let (identity, resolution, claims): (&str, &str, &[&str]) = match scope["language"]
-            .as_str()?
-        {
+        let language = scope["language"].as_str()?;
+        let (identity, resolution, claims): (&str, &str, &[&str]) = match language {
             "typescript" => (
                 "@semantic-context/ts-analyzer",
                 "typescript-static-v1",
@@ -366,7 +350,7 @@ impl Evidence {
                 "@semantic-context/rust-analyzer",
                 match kind {
                     "imports" => "rust-module-imports-partial-v1",
-                    "references" | "calls" | "tested_by" | "covers" => "rust-navigation-test-v1",
+                    _ if RUST_NAVIGATION.contains(&kind) => "rust-navigation-test-v1",
                     _ => "rust-source-structure-v1",
                 },
                 &["partial"],
@@ -487,6 +471,78 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[cfg(feature = "native-analysis-preview")]
+    #[test]
+    fn rust_marker_requirements_only_cover_replayed_structural_facts() {
+        let mut evidence = Evidence {
+            binding: true,
+            native: Some(NativeReplay::Compiler {
+                config_version: 2,
+                version: "pinned".into(),
+            }),
+        };
+        let scope = json!({"language":"rust","dialectVersion":"2021"});
+        let contract = |proof: &Evidence, kind: &str, claim: &str| {
+            proof.requirement(&json!(2), "config", &scope, kind, &json!(claim))
+        };
+        for kind in [
+            "capability",
+            "invariant",
+            "contract",
+            "risk",
+            "bounded_context",
+            "implements_capability",
+            "constrained_by",
+            "declares",
+            "related_to",
+            "belongs_to",
+        ] {
+            let profile = contract(&evidence, kind, "partial")
+                .unwrap_or_else(|| panic!("missing structural Rust requirement for {kind}"));
+            assert_eq!(
+                profile["producer"]["identity"],
+                "@semantic-context/rust-extract/experimental-native"
+            );
+            assert_eq!(profile["producerConfigurationDigest"], "config");
+            assert_eq!(profile["resolutionSemantics"], "rust-structural-v1");
+            assert_eq!(profile["completenessClaim"], "partial");
+            assert!(contract(&evidence, kind, "complete").is_none());
+            assert!(contract(&evidence, kind, "producer-declared").is_none());
+        }
+        for kind in [
+            "references",
+            "calls",
+            "tested_by",
+            "covers",
+            "migration",
+            "tag",
+        ] {
+            assert!(!evidence.admitted(&json!(2), &scope, kind), "{kind}");
+            assert!(contract(&evidence, kind, "partial").is_none());
+        }
+        assert!(!evidence.admitted(&json!(1), &scope, "invariant"));
+        let invalid = json!({"language":"rust","dialectVersion":"unknown"});
+        assert!(!evidence.admitted(&json!(2), &invalid, "invariant"));
+        evidence.binding = false;
+        assert!(contract(&evidence, "invariant", "partial").is_none());
+        evidence.binding = true;
+        evidence.native = None;
+        assert!(contract(&evidence, "invariant", "partial").is_none());
+    }
+
+    #[cfg(not(feature = "native-analysis-preview"))]
+    #[test]
+    fn registered_rust_navigation_retains_its_separate_resolution_contract() {
+        let evidence = Evidence { binding: true };
+        let scope = json!({"language":"rust","dialectVersion":"2021"});
+        for kind in ["references", "calls", "tested_by", "covers"] {
+            let profile = evidence
+                .requirement(&json!(2), "config", &scope, kind, &json!("partial"))
+                .unwrap();
+            assert_eq!(profile["resolutionSemantics"], "rust-navigation-test-v1");
         }
     }
 

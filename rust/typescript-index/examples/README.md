@@ -24,6 +24,8 @@ $env:SEMCTX_NATIVE_COMPILER_SHA256 = (Get-FileHash -LiteralPath 'tools/rust-ts-r
 cargo +1.95.0 build --release --locked --manifest-path rust/app/Cargo.toml --features distribution-windows,native-analysis-preview --bin semctx
 cargo +1.95.0 build --release --locked --manifest-path tools/qualification/Cargo.toml --target-dir rust/app/target --bin semctx-qualification
 python -B rust/typescript-index/examples/qualify_bundle.py win32-x64 C:\work\rehearsal
+$env:SEMCTX_PREVIEW_TEST_BUNDLE = 'C:\work\rehearsal\bin'
+cargo +1.95.0 test --release --locked --manifest-path rust/app/Cargo.toml --features distribution-windows,native-analysis-preview --test index_repository verify::native_preview:: -- --test-threads=3
 python -B rust/typescript-index/examples/check_ordinary.py --volume --native-cli rust/app/target/release/semctx.exe C:\reference\bin\semctx.exe C:\work\comparison
 ```
 
@@ -34,6 +36,14 @@ Windows suffix. Use `distribution-unix` in place of `distribution-windows` and
 select the `linux-x64` or `linux-arm64` rehearsal target.
 The [comparison workflow](../../../.github/workflows/native-analysis-comparison.yml)
 checks the pinned 0.5.3 archive separately on Linux x64, Linux ARM64 and Windows x64.
+The [required PR check](../../../.github/workflows/ci.yml) includes this
+comparison for same-repository `codex/semctx-native-analysis-*` pull
+requests. It runs once on the exact head, with one job per target.
+The private `index_repository` tests check the rehearsed executable
+against the Cargo binary, require the paired MCP executable and refuse a
+bundle with the historical companion. CI checks the names and results of
+all four tests. The default product suite exercises its own unfiltered
+`index_repository` target with the published analyzer.
 For the AArch64 comparison only, add `--features native-analysis-arm-sha2`
 to the compiler build and use that feature instead of
 `native-analysis-preview` for the CLI. This preserves the same SHA-256
@@ -183,6 +193,13 @@ to check the refusal. These commands must exit 3 for this partial index.
 The inventory is visible, the control snapshot is absent and high-risk
 operations are unavailable. The partial flag cannot replace an ordinary
 index or record verification. Keep it separate from a production checkout.
+
+Partial indexing writes `.semctx/semctx.db` without creating ignore rules.
+On a fresh clone, run `git status --short --untracked-files=all` before
+and after indexing. If the database appears, leave it untracked. Use a
+disposable clone for navigation, or configure the project's local ignore
+rules before indexing. Keep tracked configuration and authored files
+visible. See [what a fresh checkout writes](#what-a-fresh-checkout-writes).
 
 Run `python -B rust/typescript-index/examples/check_self.py REFERENCE CANDIDATE OUTPUT`
 from a clean commit. Use the same binaries as for the ordinary comparison

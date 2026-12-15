@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 type Step = { name?: string; uses?: string; run?: string; if?: string; shell?: string; "continue-on-error"?: boolean; "working-directory"?: string; with?: Record<string, unknown>; env?: Record<string, string> };
-type Job = { "runs-on"?: string; needs?: string | string[]; if?: string; "continue-on-error"?: boolean; "timeout-minutes"?: number | string; steps?: Step[]; strategy?: { matrix?: { os?: string[] } }; env?: Record<string, string>; defaults?: { run?: { shell?: string } } };
+type Job = { "runs-on"?: string; needs?: string | string[]; if?: string; "continue-on-error"?: boolean; "timeout-minutes"?: number | string; steps?: Step[]; strategy?: { matrix?: { os?: string[] } }; env?: Record<string, string>; defaults?: { run?: { shell?: string } }; outputs?: Record<string, string> };
 type Workflow = { jobs: Record<string, Job> };
 
 const source = readFileSync(join(import.meta.dir, "../../.github/workflows/ci.yml"), "utf8");
@@ -139,7 +139,25 @@ function wiringProblems(text: string): string[] {
   if (!commands(gates).includes("ci-run --root")) problems.push("Rust executor is missing");
   if (gates.needs !== "plan" || native.needs !== "plan" || product.needs !== "plan") problems.push("producers must consume the plan");
   const dependencies = Array.isArray(required.needs) ? [...required.needs].sort() : [];
-  if (JSON.stringify(dependencies) !== JSON.stringify(["gates", "plan", "rust-gates", "rust-product-gates"])) problems.push("required producers are incomplete");
+  if (JSON.stringify(dependencies) !== JSON.stringify(["gates", "native-preview", "plan", "rust-gates", "rust-product-gates"])) problems.push("required producers are incomplete");
+  if (plan.outputs?.native_preview !== "${{ github.event_name == 'pull_request' && github.repository == 'hoklims/semctx' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'codex/semctx-native-analysis-') && 'required' || 'not_applicable' }}" ||
+    !isDeepStrictEqual(jobs["native-preview"], {
+      needs: "plan",
+      if: "needs.plan.outputs.native_preview == 'required'",
+      permissions: { contents: "read" },
+      uses: "./.github/workflows/native-analysis-comparison.yml",
+    })) problems.push("native preview scope is not bound to the PR");
+  const previewResult = required.steps?.find(step => step.name === "Check native preview result");
+  if (!isDeepStrictEqual(previewResult?.env, {
+    PREVIEW_SCOPE: "${{ needs.plan.outputs.native_preview }}",
+    PREVIEW_RESULT: "${{ needs.native-preview.result }}",
+  })) problems.push("native preview result is not bound to its producer");
+  enforceStep(required, "Check native preview result", [
+    'case "$PREVIEW_SCOPE/$PREVIEW_RESULT" in',
+    "required/success|not_applicable/skipped) ;;",
+    "*) exit 1 ;;",
+    "esac",
+  ]);
   if (required.if !== "always()") problems.push("aggregate must run after failures");
   const producerResults = { PLAN_RESULT: "plan", GATES_RESULT: "gates", RUST_RESULT: "rust-gates", RUST_PRODUCT_RESULT: "rust-product-gates" };
   const requireProducers = required.steps?.find(step => step.name === "Require all producers to succeed");
@@ -309,9 +327,14 @@ describe("Rust gate invocation and admission", () => {
 
   test("rejects omissions and compile-only substitutions in the real workflow", () => {
     const replacements: [string, string][] = [
-      ["needs: [plan, gates, rust-gates, rust-product-gates]", "needs: [plan, gates, rust-product-gates]"],
-      ["needs: [plan, gates, rust-gates, rust-product-gates]", "needs: [plan, rust-gates, rust-product-gates]"],
-      ["needs: [plan, gates, rust-gates, rust-product-gates]", "needs: [plan, gates, rust-gates]"],
+      ["needs: [plan, gates, rust-gates, rust-product-gates, native-preview]", "needs: [plan, gates, rust-product-gates, native-preview]"],
+      ["needs: [plan, gates, rust-gates, rust-product-gates, native-preview]", "needs: [plan, rust-gates, rust-product-gates, native-preview]"],
+      ["needs: [plan, gates, rust-gates, rust-product-gates, native-preview]", "needs: [plan, gates, rust-gates, native-preview]"],
+      ["needs: [plan, gates, rust-gates, rust-product-gates, native-preview]", "needs: [plan, gates, rust-gates, rust-product-gates]"],
+      ["needs.native-preview.result", "needs.gates.result"],
+      ["required/success|not_applicable/skipped", "required/skipped|not_applicable/skipped"],
+      ["needs.plan.outputs.native_preview == 'required'", "false"],
+      ["startsWith(github.head_ref,", "endsWith(github.head_ref,"],
       ["aggregate --root", "aggregate-disabled --root"],
       ["semctx-qualification verify --reports", "semctx-qualification report-only --reports"],
       ["--runtime native --native-artifacts", "--runtime native"],
@@ -413,9 +436,9 @@ describe("Rust gate invocation and admission", () => {
     const workflow = Bun.YAML.parse(source) as Workflow;
     for (const job of Object.values(workflow.jobs)) {
       const step = { run: "python tools/rust-ts-r0/qualification/run_windows_milestone.py" };
-      job.steps!.push(step);
+      (job.steps ??= []).push(step);
       expect(wiringProblems(Bun.YAML.stringify(workflow))).toContain(diagnostic);
-      job.steps!.pop();
+      job.steps.pop();
     }
   });
 });
@@ -437,11 +460,20 @@ test("native comparison exercises the shipping commands in an isolated Rust bund
     expect(product).toContain(`"${alias}"`);
     expect(commands(comparison)).toContain(`distribution="${alias}"`);
   }
-  const rehearsal = comparison.steps!.filter(step => step.run?.includes("qualify_bundle.py"));
+  const invocations = comparison.steps!.filter(step => step.run?.includes("qualify_bundle.py"));
+  expect(invocations.map(step => step.name)).toEqual([
+    "Exercise CLI and MCP in a new Rust-only bundle",
+    "Check the preview index against the rehearsed bundle",
+  ]);
+  const rehearsal = invocations.filter(step => step.name === "Exercise CLI and MCP in a new Rust-only bundle");
   expect(rehearsal).toHaveLength(1);
   expect(rehearsal[0]?.if).toBeUndefined();
   expect(rehearsal[0]?.["continue-on-error"]).toBeUndefined();
-  expect(rehearsal[0]?.run).toContain('python -B rust/typescript-index/examples/qualify_bundle.py "$TARGET"');
+  expect(rehearsal[0]?.run?.trimEnd().split("\n")).toEqual([
+    "set -euo pipefail",
+    "cargo +1.95.0 build --release --locked --manifest-path tools/qualification/Cargo.toml --target-dir rust/app/target --bin semctx-qualification",
+    'python -B rust/typescript-index/examples/qualify_bundle.py "$TARGET" "$RUNNER_TEMP/rehearsal"',
+  ]);
   expect(commands(comparison)).toContain('app_features="$distribution,$app_features"');
   expect(commands(comparison)).toContain('--features "$app_features" --bin semctx --test task_create --test change_lists --test change_inspect');
   // The parser is a dependency of the mixed index. Cargo does not run
@@ -455,6 +487,46 @@ test("native comparison exercises the shipping commands in an isolated Rust bund
   expect(lines.filter(line => line.includes("rust/rust-extract/Cargo.toml"))).toEqual([
     "cargo +1.95.0 test --release --locked --manifest-path rust/rust-extract/Cargo.toml --target-dir rust/app/target --package semctx-rust-extract --features pinned-wasm --lib --test frozen_input --test recorded_extraction -- --test-threads=3",
   ]);
+});
+
+test("the PR comparison checks out its head and runs the private index_repository submodule", () => {
+  const path = join(import.meta.dir, "../../.github/workflows/native-analysis-comparison.yml");
+  const parsed = Bun.YAML.parse(readFileSync(path, "utf8")) as Workflow & { on: unknown };
+  expect(parsed.on).toEqual({ workflow_call: null });
+  const compare = parsed.jobs.compare!;
+  expect(compare.if).toBeUndefined();
+  expect(compare["continue-on-error"]).toBeUndefined();
+  expect(compare["timeout-minutes"]).toBe(60);
+  expect(compare.defaults?.run?.shell).toBe("bash");
+  const checkout = compare.steps!.filter(step => step.uses?.startsWith("actions/checkout@"));
+  expect(checkout).toHaveLength(1);
+  expect(checkout[0]?.with).toEqual({
+    ref: "${{ github.event.pull_request.head.sha }}",
+    "persist-credentials": false,
+  });
+  const steps = compare.steps!;
+  const test = steps.filter(step => step.name === "Check the preview index against the rehearsed bundle");
+  expect(test).toHaveLength(1);
+  expect(steps.indexOf(test[0]!)).toBeGreaterThan(steps.findIndex(step => step.name === "Exercise CLI and MCP in a new Rust-only bundle"));
+  expect(test[0]?.if).toBeUndefined();
+  expect(test[0]?.["continue-on-error"]).toBeUndefined();
+  expect(test[0]?.shell).toBeUndefined();
+  expect(test[0]?.env).toEqual({
+    APP_FEATURES: "${{ steps.preview.outputs.features }}",
+    SEMCTX_NATIVE_COMPILER_SHA256: "${{ steps.preview.outputs.compiler }}",
+    SEMCTX_PINNED_RUST_BUILD_INPUT: "${{ steps.preview.outputs.grammar }}",
+  });
+  expect(test[0]?.run?.trimEnd().split("\n")).toEqual([
+    "set -euo pipefail",
+    'export SEMCTX_PREVIEW_TEST_BUNDLE="$RUNNER_TEMP/rehearsal/bin"',
+    'cargo +1.95.0 test --release --locked --manifest-path rust/app/Cargo.toml --features "$APP_FEATURES" --test index_repository -- --list > "$RUNNER_TEMP/rehearsal/index-repository.list"',
+    'cargo +1.95.0 test --release --locked --manifest-path rust/app/Cargo.toml --features "$APP_FEATURES" --test index_repository verify::native_preview:: -- --test-threads=3 | tee "$RUNNER_TEMP/rehearsal/index-repository.log"',
+    'python -B rust/typescript-index/examples/qualify_bundle.py "$TARGET" "$RUNNER_TEMP/rehearsal" --check-index-tests',
+    'git diff --exit-code HEAD',
+  ]);
+  const retained = steps.find(step => step.name === "Preserve the measured differences");
+  expect(retained?.with?.path).toContain("${{ runner.temp }}/rehearsal/index-repository.list");
+  expect(retained?.with?.path).toContain("${{ runner.temp }}/rehearsal/index-repository.log");
 });
 
 test("native comparison uses the three supported release targets with their frozen references", () => {

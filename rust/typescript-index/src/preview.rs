@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs::{File, symlink_metadata};
-use std::io::{Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
 const SDK_LIMIT: u64 = 4 * 1024 * 1024;
@@ -120,12 +120,16 @@ pub(crate) fn workspace_projection(
 }
 
 pub(crate) fn compiler_digest(path: &Path) -> Result<String, String> {
-    let mut digest = Sha256::new();
     let file = File::open(path).map_err(|error| error.to_string())?;
-    if std::io::copy(&mut file.take(COMPILER_LIMIT + 1), &mut digest)
-        .map_err(|error| error.to_string())?
-        > COMPILER_LIMIT
-    {
+    hash_compiler(file, COMPILER_LIMIT)
+}
+
+fn hash_compiler(input: impl Read, limit: u64) -> Result<String, String> {
+    let mut digest = Sha256::new();
+    // Apply the bound before buffering so a refill cannot read past the
+    // first excess byte. Each observation still checks the entire binary.
+    let mut reader = BufReader::with_capacity(128 * 1024, input.take(limit + 1));
+    if std::io::copy(&mut reader, &mut digest).map_err(|error| error.to_string())? > limit {
         return Err("preview compiler exceeds identity limit".into());
     }
     Ok(format!("sha256:{:x}", digest.finalize()))
@@ -168,4 +172,47 @@ pub(crate) fn preview_assets(bundle: &Path) -> Result<PreviewAssets, String> {
         sdk: VerifiedSdk(bytes),
         dialect: pinned.composition.compiler_version,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Counted<'a> {
+        remaining: &'a [u8],
+        calls: usize,
+    }
+
+    impl Read for Counted<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.calls += 1;
+            self.remaining.read(buf)
+        }
+    }
+
+    #[test]
+    fn compiler_reads_are_bounded_and_cover_every_byte_on_each_call() {
+        let mut bytes = vec![37; 512 * 1024 + 17];
+        let size = bytes.len() as u64;
+        let mut reader = Counted {
+            remaining: &bytes,
+            calls: 0,
+        };
+        let first = hash_compiler(&mut reader, size).unwrap();
+        assert_eq!(first, format!("sha256:{:x}", Sha256::digest(&bytes)));
+        assert!(reader.remaining.is_empty());
+        assert!(reader.calls <= 10, "too many small reads: {}", reader.calls);
+        bytes[512 * 1024] ^= 1;
+        assert_ne!(hash_compiler(bytes.as_slice(), size).unwrap(), first);
+        let mut oversized = bytes.as_slice();
+        assert_eq!(
+            hash_compiler(&mut oversized, size - 2).unwrap_err(),
+            "preview compiler exceeds identity limit"
+        );
+        assert_eq!(
+            oversized.len(),
+            1,
+            "read past the first byte over the limit"
+        );
+    }
 }

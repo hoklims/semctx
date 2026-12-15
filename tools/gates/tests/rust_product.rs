@@ -411,7 +411,12 @@ fn counted_oracle_step_is_unconditional_in_the_native_ci_matrix() {
     assert_eq!(native.matches(upload).count(), 1);
     assert_eq!(required.matches(downstream).count(), 1);
     assert_eq!(required.matches("verify-oracle-receipts").count(), 1);
-    assert!(required.contains("\n    needs: [plan, gates, rust-gates, rust-product-gates]\n"));
+    assert!(
+        required.contains(
+            "\n    needs: [plan, gates, rust-gates, rust-product-gates, native-preview]\n"
+        )
+    );
+    assert!(required.contains("\n          PREVIEW_RESULT: ${{ needs.native-preview.result }}\n"));
     assert!(required.contains("\n          RUST_RESULT: ${{ needs.rust-gates.result }}\n"));
     assert!(required.contains("\n          test \"$RUST_RESULT\" = \"success\"\n"));
     let title = "      - name: Verify counted TS7 oracle tools\n";
