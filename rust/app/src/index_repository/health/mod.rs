@@ -1,4 +1,5 @@
 mod evaluation;
+mod lookup;
 mod policy;
 mod shape;
 
@@ -253,8 +254,11 @@ fn report(
         return missing(None, "absent");
     };
     let plane = match serde_json::from_str::<Value>(raw) {
-        Ok(plane) if shape::plane(&plane) => plane,
-        _ => return missing(None, "invalid"),
+        Ok(plane) => plane,
+        Err(_) => return missing(None, "invalid"),
+    };
+    let Some(lookup) = shape::plane(&plane) else {
+        return missing(None, "invalid");
     };
     let Ok(rows) = decode_repository_facts(snapshot.clone()) else {
         return missing(Some(&plane), "invalid");
@@ -348,23 +352,15 @@ fn report(
             )
     });
     for entry in entries {
-        let matching: Vec<_> = profiles
-            .iter()
-            .filter(|profile| {
-                profile["scope"] == entry["scope"]
-                    && profile["producer"] == entry["selectedProducer"]
-                    && !entry["selectedProducer"].is_null()
-            })
-            .collect();
         candidates.push(json!({
             "candidateIdentity":entry["candidateIdentity"], "path":candidate_path(entry)?, "language":entry["scope"]["language"],
             "workspaceUnitId":entry["scope"]["workspaceUnitId"], "selectionDecision":entry["selectionDecision"],
             "analysisOutcome":entry["analysisOutcome"], "selectionReasons":entry["selectionReasons"],
             "analysisReasons":entry["analysisReasons"], "producer":entry["selectedProducer"],
-            "negativeEvidenceEligible":!replay_missing && !matching.is_empty() && matching.iter().all(|profile| profile["negativeEvidenceEligible"] == true),
+            "negativeEvidenceEligible":!replay_missing && lookup.eligible(entry),
         }));
     }
-    let evaluations = evaluation::evaluate_all(&plane, status, config, &evidence)?;
+    let evaluations = evaluation::evaluate_all(&plane, status, config, &evidence, &lookup)?;
     let mut codes = Vec::new();
     if !valid {
         codes.push(json!("BINDING_INVALID"));
