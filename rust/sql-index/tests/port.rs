@@ -70,9 +70,7 @@ fn replays_recorded_legacy_sql_facts() -> Result<(), Box<dyn std::error::Error>>
     Ok(())
 }
 
-#[test]
-fn rust_written_sql_index_roundtrips_generation_and_facts() -> Result<(), Box<dyn std::error::Error>>
-{
+fn sql_fixture() -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     let root = temp.path();
     for (args, failure) in [
@@ -108,6 +106,67 @@ fn rust_written_sql_index_roundtrips_generation_and_facts() -> Result<(), Box<dy
         root.join(".semctx/config.json"),
         include_str!("../../../packages/core/src/config-defaults-v1.json"),
     )?;
+    Ok(temp)
+}
+
+#[test]
+fn restored_lf_migration_survives_git_conversion_warning() -> Result<(), Box<dyn std::error::Error>>
+{
+    let temp = sql_fixture()?;
+    let root = temp.path();
+    for (name, value) in [("core.autocrlf", "true"), ("core.safecrlf", "warn")] {
+        let out = Command::new("git")
+            .current_dir(root)
+            .args(["config", name, value])
+            .output()?;
+        assert!(out.status.success(), "git config {name}");
+    }
+    let path = root.join("migrations/001.sql");
+    let original = fs::read(&path)?;
+    let initial = semctx_sql_index::capture(root)?;
+    let index = root.join(".git/index");
+    let before = fs::read(&index)?;
+    fs::write(&path, "CREATE TABLE changed (id text);\n")?;
+    assert!(semctx_sql_index::capture(root).is_err());
+    fs::write(&path, &original)?;
+    // Keep the Git stat cache stale, even on a coarse filesystem. No intervening
+    // Git command may refresh it before the production reader sees the warning.
+    fs::File::options()
+        .write(true)
+        .open(&path)?
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(946_684_800))?;
+    let diff = semctx_git_observation::git_object_output(
+        root,
+        &[
+            "-c",
+            "diff.autoRefreshIndex=false",
+            "--no-optional-locks",
+            "diff",
+            "--binary",
+            "--full-index",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "HEAD",
+            "--",
+            ".",
+        ],
+        4096,
+    )?;
+    assert!(diff.status.success() && diff.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&diff.stderr).contains("LF will be replaced by CRLF"));
+    let restored = semctx_sql_index::capture(root).expect("restored migration is clean");
+    assert_eq!(restored, initial);
+    assert_eq!(fs::read(&index)?, before);
+    assert_eq!(fs::read(&path)?, original);
+    Ok(())
+}
+
+#[test]
+fn rust_written_sql_index_roundtrips_generation_and_facts() -> Result<(), Box<dyn std::error::Error>>
+{
+    let temp = sql_fixture()?;
+    let root = temp.path();
     let captured = semctx_sql_index::capture(root)?;
     let prepared =
         semctx_sql_index::prepare_index(root, &captured, "2026-01-02T03:04:05.678Z", "fixture")?;

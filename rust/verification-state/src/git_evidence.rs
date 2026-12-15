@@ -1,4 +1,5 @@
 use semctx_git_observation::require_no_replacement_refs;
+pub use semctx_git_observation::stderr_is_only_crlf_conversion_warning;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, Metadata};
@@ -38,22 +39,6 @@ fn git_bytes(root: &Path, args: &[&str], max_stream_bytes: usize) -> io::Result<
         )));
     }
     Ok(output.stdout)
-}
-
-// Git writes "LF will be replaced by CRLF" to stderr when core.autocrlf is
-// true (the Git for Windows default) and still exits 0. Disabling autocrlf
-// would hide a CRLF checkout of an LF blob from the configured filters.
-pub fn stderr_is_only_crlf_conversion_warning(stderr: &[u8]) -> bool {
-    stderr.is_empty()
-        || std::str::from_utf8(stderr).is_ok_and(|text| {
-            text.lines().all(|line| {
-                let Some(path) = line.strip_prefix("warning: in the working copy of '") else {
-                    return false;
-                };
-                path.strip_suffix("', LF will be replaced by CRLF the next time Git touches it")
-                    .is_some_and(|path| !path.is_empty())
-            })
-        })
 }
 
 fn git(root: &Path, args: &[&str]) -> io::Result<String> {

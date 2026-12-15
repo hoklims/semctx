@@ -1,6 +1,6 @@
 use crate::facts::{IndexedLanguage, Refusal, discover, legacy_excluded_path};
 use semctx_config_projection::{ConfigProjection, ConfigVersion, project_config};
-use semctx_git_observation::require_no_replacement_refs;
+use semctx_git_observation::{require_no_replacement_refs, stderr_is_only_crlf_conversion_warning};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{self, Read};
@@ -36,13 +36,21 @@ const DIFF: &[&str] = &[
     ".",
 ];
 
+fn accepts_git_diagnostics(args: &[&str], stdout: &[u8], stderr: &[u8]) -> bool {
+    // Restoring the original LF bytes can leave a stale stat cache. With
+    // autocrlf enabled, Git then warns even though the full patch is empty.
+    // Keep conversion filters and both observations of the working tree.
+    stderr.is_empty()
+        || (args == DIFF && stdout.is_empty() && stderr_is_only_crlf_conversion_warning(stderr))
+}
+
 fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, io::Error> {
-    let args: Vec<_> = ["-c", "core.fsmonitor=false"]
+    let git_args: Vec<_> = ["-c", "core.fsmonitor=false"]
         .into_iter()
         .chain(args.iter().copied())
         .collect();
-    let output = semctx_git_observation::git_object_output(root, &args, LIMIT as usize + 1)?;
-    if output.status.success() && output.stderr.is_empty() {
+    let output = semctx_git_observation::git_object_output(root, &git_args, LIMIT as usize + 1)?;
+    if output.status.success() && accepts_git_diagnostics(args, &output.stdout, &output.stderr) {
         Ok(output.stdout)
     } else {
         Err(io::Error::other("Git observation refused"))
@@ -826,4 +834,33 @@ fn observe_sql_v2_files(
         return Err(io::Error::other("no selected SQL migrations"));
     }
     Ok((files, candidates, edited_checkout))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DIFF, STATUS, accepts_git_diagnostics};
+
+    #[test]
+    fn only_empty_full_diffs_may_carry_checkout_warnings() {
+        let warning = "warning: in the working copy of '001.sql', LF will be replaced by CRLF the next time Git touches it\n";
+        assert!(accepts_git_diagnostics(DIFF, b"", warning.as_bytes()));
+        assert!(accepts_git_diagnostics(
+            DIFF,
+            b"",
+            warning.repeat(2).as_bytes()
+        ));
+        assert!(accepts_git_diagnostics(DIFF, b"patch", b""));
+        assert!(!accepts_git_diagnostics(DIFF, b"patch", warning.as_bytes()));
+        assert!(!accepts_git_diagnostics(STATUS, b"", warning.as_bytes()));
+        assert!(!accepts_git_diagnostics(&["diff"], b"", warning.as_bytes()));
+        for other in [
+            format!("{warning}fatal: unreadable object\n"),
+            format!("unrelated warning\n{warning}"),
+            warning.replace("001.sql", ""),
+            warning.replace("CRLF", "LF"),
+        ] {
+            assert!(!accepts_git_diagnostics(DIFF, b"", other.as_bytes()));
+        }
+        assert!(!accepts_git_diagnostics(DIFF, b"", b"\xff"));
+    }
 }
