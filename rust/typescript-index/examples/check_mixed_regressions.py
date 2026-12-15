@@ -49,13 +49,18 @@ def run_cases(cli, sandbox, env, command, require, cases=None):
         modules = ["src/f7am8in.ts", "src/f10hpgyc.ts"]
         cross = ["src/f3h1c8t.py", "src/fc5yhig.ts"]
         interfaces = ["src/f1a0jv2k.ts", "src/f1hp5s0z.ts"]
-        imports = ["m_lvfrevwcupwd", "m_hxjmeaixwukp"]
+        # Reuse the import graph exercised by the Python extractor. Pin
+        # its bytes independently of the expected edge IDs below.
+        fixture = ROOT / "rust/python-extract/tests/fixtures/graph/python-graph-import-collision.stdin"
+        raw = fixture.read_bytes()
+        require(hashlib.sha256(raw).hexdigest() == "a7eda4d1142c291286e2aa4afc6b7cb29e315f44edcb3d81289ac040f20b7d27",
+                "Python import collision fixture changed")
+        imports = {f["relPath"]: f["content"] for f in json.loads(raw)["files"]}
         root = setup("identity-collisions", {
             **{name: value for name in modules}, "src/plain.ts": value,
             **{name: "export interface Shared { value: number; }\n" for name in interfaces},
             cross[0]: mixed["src/tool.py"], cross[1]: value,
-            "source.py": "".join(f"import {name}\n" for name in imports),
-            **{name + ".py": "" for name in imports},
+            **imports,
         })
 
         def suffix(identity):
@@ -71,7 +76,8 @@ def run_cases(cli, sandbox, env, command, require, cases=None):
                 return edges, claims, links
 
         edges, claims, links = records(index(root))
-        targets = ["mod:" + name + ".py" for name in imports]
+        targets = ["mod:" + path for path in imports if path != "source.py"]
+        require(len(targets) == 2, "expected two distinct Python import targets")
         require(links == sorted(("edge:imports:174fde48" + suffix(["edge-v1", "imports", "mod:source.py", target]),
                                  "mod:source.py", target) for target in targets), "lost or misbound Python imports")
         require(len(claims) == 2, "one exported contract overwrote another")
