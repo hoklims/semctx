@@ -29,22 +29,89 @@ fn ordered(records: Records) -> Value {
     Value::Array(rows)
 }
 
-fn edge_id(edge: &Value, path: &str) -> Result<String> {
+fn legacy_edge_id(edge: &Value) -> Result<String> {
     let from = text(edge, "from")?;
     let to = text(edge, "to")?;
-    // Rust structural edges are new. Bind their entire tuple, independent
-    // of insertion order, without renumbering historical graph identities.
-    if path.ends_with(".rs") {
-        let kind = text(edge, "kind")?;
-        let digest = semctx_canonical::digest_canonical(&json!(["rust-edge-v1", kind, from, to]))?;
-        return Ok(format!("edge:{kind}:{digest}"));
-    }
-    let hash = format!("{from}->{to}")
+    let hash = from
         .encode_utf16()
+        .chain("->".encode_utf16())
+        .chain(to.encode_utf16())
         .fold(0x811c9dc5u32, |h, c| {
             (h ^ u32::from(c)).wrapping_mul(0x01000193)
         });
     Ok(format!("edge:{}:{hash:08x}", text(edge, "kind")?))
+}
+
+fn edge_id(edge: &Value, path: &str) -> Result<String> {
+    // Rust structural edges are new. Bind their entire tuple, independent
+    // of insertion order, without renumbering historical graph identities.
+    if path.ends_with(".rs") {
+        let kind = text(edge, "kind")?;
+        let from = text(edge, "from")?;
+        let to = text(edge, "to")?;
+        let digest = semctx_canonical::digest_canonical(&json!(["rust-edge-v1", kind, from, to]))?;
+        return Ok(format!("edge:{kind}:{digest}"));
+    }
+    legacy_edge_id(edge)
+}
+
+/// A repeated occurrence of the same relation is not a hash collision.
+/// Mark every contested short key before assigning any projected identities,
+/// so neither the compiler nor the first encountered file wins the key.
+pub(super) struct EdgeIds(BTreeSet<String>);
+
+impl EdgeIds {
+    pub(super) fn from_sidecar(sidecar: &Value) -> Result<Self> {
+        let mut seen = BTreeMap::new();
+        let mut collisions = BTreeSet::new();
+        for batch in sidecar["factBatches"]
+            .as_array()
+            .ok_or("missing fact batches")?
+        {
+            if batch["scope"]["language"] == "rust" {
+                continue; // Structural Rust edges already use the full tuple digest.
+            }
+            for fact in batch["facts"].as_array().ok_or("missing source facts")? {
+                if fact["factType"] != "edge" {
+                    continue;
+                }
+                let id = legacy_edge_id(fact)?;
+                let endpoints = (text(fact, "from")?, text(fact, "to")?);
+                if seen.get(&id).is_some_and(|first| *first != endpoints) {
+                    collisions.insert(id);
+                } else {
+                    seen.insert(id, endpoints);
+                }
+            }
+        }
+        Ok(Self(collisions))
+    }
+
+    fn resolve(&self, edge: &Value, id: String) -> Result<String> {
+        if !self.0.contains(&id) {
+            return Ok(id);
+        }
+        let key = json!(["edge-v1", edge["kind"], edge["from"], edge["to"]]);
+        Ok(format!(
+            "{id}:{}",
+            semctx_canonical::digest_canonical(&key)?
+        ))
+    }
+
+    pub(super) fn apply_to_compiler(&self, batch: &mut crate::CapturedBatch) -> Result<()> {
+        for fact in &mut batch.facts {
+            if let crate::Fact::Edge { payload } = fact {
+                let id = legacy_edge_id(payload)?;
+                if payload["id"] != id {
+                    return Err("compiler edge identity mismatch".into());
+                }
+                if self.0.contains(&id) {
+                    payload["id"] = json!(self.resolve(payload, id)?);
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 fn merge_record(rows: &mut Records, id: String, mut row: Value, node: bool) -> Result<()> {
@@ -145,7 +212,7 @@ struct Fragments {
 }
 
 impl Fragments {
-    fn append(&mut self, path: &str, fact: &Value) -> Result<()> {
+    fn append(&mut self, path: &str, fact: &Value, ids: &EdgeIds) -> Result<()> {
         let refs = fact["evidence"]
             .as_array()
             .filter(|v| !v.is_empty())
@@ -183,7 +250,7 @@ impl Fragments {
                 )
             }
             "edge" => {
-                let id = edge_id(fact, path)?;
+                let id = ids.resolve(fact, edge_id(fact, path)?)?;
                 if fact["provenance"] == "authored" && !self.edges.contains_key(&id) {
                     self.authored.insert(id.clone());
                 } else if fact["provenance"] != "authored" {
@@ -196,7 +263,7 @@ impl Fragments {
     }
 }
 
-pub(super) fn structural(rows: &mut Value, sidecar: &Value) -> Result<Vec<Value>> {
+pub(super) fn structural(rows: &mut Value, sidecar: &Value, ids: &EdgeIds) -> Result<Vec<Value>> {
     let mut batches = Vec::new();
     for batch in sidecar["factBatches"]
         .as_array()
@@ -229,7 +296,7 @@ pub(super) fn structural(rows: &mut Value, sidecar: &Value) -> Result<Vec<Value>
     };
     for (_, path, batch) in batches {
         for fact in batch["facts"].as_array().ok_or("missing source facts")? {
-            merged.append(path, fact)?;
+            merged.append(path, fact, ids)?;
         }
     }
     let mut unresolved = Vec::new();
@@ -241,6 +308,11 @@ pub(super) fn structural(rows: &mut Value, sidecar: &Value) -> Result<Vec<Value>
         if !merged.nodes.contains_key(to) {
             if !merged.authored.contains(id) {
                 return Err(format!("missing edge target: {id}"));
+            }
+            // The unresolved-reference contract independently verifies the
+            // historical short key. Do not publish an invalid reference.
+            if ids.0.contains(&legacy_edge_id(edge)?) {
+                return Err(format!("unresolved edge identity collision: {id}"));
             }
             unresolved.push(
                 json!({"edgeId":id,"kind":edge["kind"],"from":edge["from"],"to":to,"missing":to}),
@@ -259,6 +331,66 @@ pub(super) fn structural(rows: &mut Value, sidecar: &Value) -> Result<Vec<Value>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn compiler_edges(edges: &[Value]) -> crate::CapturedBatch {
+        let facts = edges
+            .iter()
+            .map(|edge| crate::Fact::Edge {
+                payload: edge.clone(),
+            })
+            .collect();
+        crate::CapturedBatch {
+            schema_version: 1,
+            profile: "ordinary".into(),
+            terminal: "complete".into(),
+            complete: true,
+            facts,
+        }
+    }
+
+    #[test]
+    fn colliding_memberships_are_order_independent_but_duplicates_and_forgeries_fail() -> Result<()>
+    {
+        let legacy = "edge:belongs_to:aaf2ebe6";
+        let [a, b] = ["src/f7am8in.ts", "src/f10hpgyc.ts"].map(|path| {
+            json!({
+                "id":legacy, "factType":"edge", "kind":"belongs_to", "from":format!("mod:{path}"),
+                "to":"repo:semctx", "evidence":[{"filePath":path,"sourceKind":"code"}]
+            })
+        });
+        let keys = |edges: &[&Value]| {
+            EdgeIds::from_sidecar(&json!({
+                "factBatches":[{"scope":{"language":"typescript"},"facts":edges}]
+            }))
+        };
+        assert_eq!(legacy_edge_id(&a)?, legacy);
+        assert_eq!(legacy_edge_id(&b)?, legacy);
+        let repeated = keys(&[&a, &a])?;
+        assert_eq!(repeated.resolve(&a, legacy.into())?, legacy);
+        let ids = keys(&[&a, &b])?;
+        let reversed = keys(&[&b, &a])?;
+        let mut distinct = BTreeSet::new();
+        for edge in [&a, &b] {
+            let id = ids.resolve(edge, legacy.into())?;
+            assert_eq!(id, reversed.resolve(edge, legacy.into())?);
+            assert!(id.starts_with("edge:belongs_to:aaf2ebe6:sha256:"));
+            assert!(distinct.insert(id));
+        }
+        let mut duplicate = compiler_edges(&[a.clone(), a.clone(), b]);
+        ids.apply_to_compiler(&mut duplicate)?;
+        assert!(
+            crate::project_batch(duplicate, true)
+                .unwrap_err()
+                .starts_with("duplicate fact")
+        );
+        let mut forged = a;
+        forged["from"] = json!("mod:src/plain.ts");
+        assert!(
+            ids.apply_to_compiler(&mut compiler_edges(&[forged]))
+                .is_err()
+        );
+        Ok(())
+    }
 
     fn invariant(tag: &str, statement: &str) -> Value {
         json!({"kind":"invariant","name":"seats","tags":[tag],

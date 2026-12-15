@@ -382,7 +382,45 @@ fn documentation_claims(index: &Index<'_>, node: &Node) -> Result<Vec<Value>, St
     Ok(claims)
 }
 
+#[cfg(test)]
+#[test]
+fn colliding_contracts_preserve_distinct_subjects_and_reject_duplicate_claims() -> Result<(), String>
+{
+    let node = |path: &str| {
+        json!({
+            "id":format!("sym:interface:{path}:Shared"),"kind":"interface","name":"Shared","exported":true,
+            "evidence":[{"filePath":path,"sourceKind":"code"}],"tags":[],"metadata":{}
+        })
+    };
+    let claims = |nodes: &[&Value]| projected_claims(&json!({"nodes":nodes,"edges":[]}), true);
+    let a = node("src/f1a0jv2k.ts");
+    let b = node("src/f1hp5s0z.ts");
+    let c = node("src/other.ts");
+    let legacy = "claim:contract:exported-interface-shared-is-a-public-co-a4c95190";
+    assert_eq!(claims(&[&a])?[0]["id"], legacy);
+    assert_eq!(claims(&[&b])?[0]["id"], legacy);
+    let original = build_claims(&json!({"nodes":[a,b],"edges":[]}))?;
+    assert_eq!(original.len(), 2);
+    assert!(original.iter().all(|row| row["id"] == legacy));
+    let rows = claims(&[&a, &b, &c])?;
+    assert_eq!(rows, claims(&[&c, &b, &a])?);
+    assert_eq!(rows.len(), 3);
+    assert!(rows.contains(&claims(&[&c])?[0]));
+    let ids = rows
+        .iter()
+        .map(|r| crate::text(r, "id"))
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    assert_eq!(ids.len(), 3);
+    assert!(!ids.contains(legacy));
+    assert!(claims(&[&a, &a, &b]).is_err());
+    Ok(())
+}
+
 pub fn build_claims(graph: &Value) -> Result<Vec<Value>, String> {
+    projected_claims(graph, false)
+}
+
+pub(crate) fn projected_claims(graph: &Value, bound_sources: bool) -> Result<Vec<Value>, String> {
     let graph =
         Graph::deserialize(graph).map_err(|error| format!("invalid claim graph: {error}"))?;
     let index = Index::new(&graph)?;
@@ -406,12 +444,43 @@ pub fn build_claims(graph: &Value) -> Result<Vec<Value>, String> {
     for node in index.nodes_of_kind("document") {
         claims.extend(documentation_claims(&index, node)?);
     }
-    claims.sort_by(|left, right| {
+    let order = |left: &Value, right: &Value| {
         left["id"]
             .as_str()
             .unwrap_or_default()
             .encode_utf16()
             .cmp(right["id"].as_str().unwrap_or_default().encode_utf16())
-    });
+    };
+    claims.sort_by(order);
+    if !bound_sources {
+        return Ok(claims);
+    }
+    // SQLite stores one row per claim ID. Keep the historical short ID
+    // for singletons and bind every colliding claim to its own subjects.
+    let mut renamed = false;
+    for group in claims.chunk_by_mut(|left, right| left["id"] == right["id"]) {
+        if group.len() < 2 {
+            continue;
+        }
+        let mut digests = BTreeSet::new();
+        for claim in group {
+            let key = json!([
+                "claim-v1",
+                claim["kind"],
+                claim["subjectNodeIds"],
+                claim["statement"]
+            ]);
+            let digest = semctx_canonical::digest_canonical(&key)?;
+            let id = crate::text(claim, "id")?;
+            if !digests.insert(digest.clone()) {
+                return Err(format!("duplicate claim {id}"));
+            }
+            claim["id"] = json!(format!("{id}:{digest}"));
+        }
+        renamed = true;
+    }
+    if renamed {
+        claims.sort_by(order);
+    }
     Ok(claims)
 }

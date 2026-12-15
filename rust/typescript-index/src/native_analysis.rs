@@ -1,4 +1,4 @@
-use crate::build_claims;
+use crate::claims::projected_claims;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -67,14 +67,14 @@ pub fn extract_native_analysis(
     let output = invoke(command, request, timeout)?;
     let response: Response = serde_json::from_slice(&output)
         .map_err(|error| format!("invalid extractor response: {error}"))?;
-    decoded_analysis(response)
+    decoded_analysis(response, false)
 }
 
-fn decoded_analysis(response: Response) -> Result<ExtractedAnalysis, String> {
+fn decoded_analysis(response: Response, bound_sources: bool) -> Result<ExtractedAnalysis, String> {
     if response.schema_version != 1 {
         return Err("invalid extractor response: schema version".into());
     }
-    let claims = build_claims(&response.analysis.graph)?;
+    let claims = projected_claims(&response.analysis.graph, bound_sources)?;
     Ok(ExtractedAnalysis {
         rows: json!({
             "graph": response.analysis.graph,
@@ -177,7 +177,7 @@ impl PinnedPreview {
 
     pub fn extract(&self, request: &Value) -> Result<ExtractedAnalysis, String> {
         let response = serde_json::from_value(self.serve(request)?).map_err(|e| e.to_string())?;
-        decoded_analysis(response)
+        decoded_analysis(response, true)
     }
 
     pub fn reproject_workspace(

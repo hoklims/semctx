@@ -161,7 +161,7 @@ fn project_rows(batch: CapturedBatch, bound_sources: bool) -> Result<Value, Stri
         "nodes": ordered_rows(nodes.into_iter().map(|(id, row)| (id, row.clone()))),
         "edges": ordered_rows(edges.into_iter().map(|(id, row)| (id, row.clone()))),
     });
-    let claims = build_claims(&graph)?;
+    let claims = claims::projected_claims(&graph, bound_sources)?;
     Ok(json!({
         "graph": graph,
         "evidence": ordered_rows(evidence.iter().map(|(id, row)| (id.as_str(), row.clone()))),

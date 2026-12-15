@@ -1,4 +1,6 @@
-use semctx_python_extract::{PythonGraphInput, ReferenceRequired, python_graph_facts};
+use semctx_python_extract::{
+    PythonGraphInput, ReferenceRequired, python_graph_facts, python_ordinary_graph_facts,
+};
 use std::error::Error;
 
 #[test]
@@ -58,5 +60,30 @@ fn refuses_distinct_import_relations_with_the_same_edge_id() -> Result<(), Box<d
         python_graph_facts(&input),
         Err(ReferenceRequired::GraphImportCollision)
     );
+    Ok(())
+}
+
+#[test]
+fn ordinary_facts_keep_the_complete_import_tuples_for_projection() -> Result<(), Box<dyn Error>> {
+    let input: PythonGraphInput<'_> = serde_json::from_str(include_str!(
+        "fixtures/graph/python-graph-import-collision.stdin"
+    ))?;
+    let facts = python_ordinary_graph_facts(&input)?;
+    let edges: Vec<_> = facts["factsByPath"]["source.py"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|fact| fact["kind"] == "imports")
+        .collect();
+    assert_eq!(edges.len(), 2);
+    for (line, module) in [(1, "m_lvfrevwcupwd"), (2, "m_hxjmeaixwukp")] {
+        assert!(
+            edges.iter().any(|edge| edge["from"] == "mod:source.py"
+                && edge["to"] == format!("mod:{module}.py")
+                && edge["metadata"]["specifier"] == format!("{module}:{module}")
+                && edge["evidence"][0]["startLine"] == line),
+            "{edges:?}"
+        );
+    }
     Ok(())
 }

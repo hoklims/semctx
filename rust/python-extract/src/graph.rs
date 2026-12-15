@@ -239,7 +239,12 @@ fn graph_facts(
     import_edges.sort_by(|(left, _), (right, _)| compare_text(left, right));
     let mut import_ids = HashSet::new();
     for (_, group) in import_edges {
-        if !import_ids.insert(edge_endpoints_hash(group.from, group.to)) {
+        // The ordinary producer sends complete, already distinct endpoint
+        // tuples to the cross-language projector. Other consumers depend
+        // on the short key being unique within this batch.
+        if policy != ExtractionPolicy::Ordinary
+            && !import_ids.insert(edge_endpoints_hash(group.from, group.to))
+        {
             return Err(ReferenceRequired::GraphImportCollision);
         }
         let mut specifiers = group.specifiers.into_iter().collect::<Vec<_>>();

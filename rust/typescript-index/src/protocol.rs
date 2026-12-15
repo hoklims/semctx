@@ -351,12 +351,8 @@ pub(crate) fn process(input: &Value, bundle: &Path, pin: Option<&str>) -> Result
     if observed["request"] != *input {
         return Err("CAPTURE_CHANGED_DURING_ANALYSIS".into());
     }
-    let (mut rows, batch) = if retained.multi_language() && retained.roots.is_empty() {
-        let root = crate::sidecar::structural_repository(&retained)?;
-        (
-            json!({"graph":{"nodes":[root],"edges":[]},"evidence":[],"claims":[]}),
-            None,
-        )
+    let batch = if retained.multi_language() && retained.roots.is_empty() {
+        None
     } else {
         let batch = run_compiler(
             &assets.compiler,
@@ -377,16 +373,7 @@ pub(crate) fn process(input: &Value, bundle: &Path, pin: Option<&str>) -> Result
             serde_json::from_slice(&std::fs::read(&assets.sdk).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
         binding::validate(&batch, &retained, &artifact, &sdk)?;
-        let decoded = crate::CapturedBatch::deserialize(&batch).map_err(|e| e.to_string())?;
-        let rows = if retained.partial() {
-            // Binding has accounted for each diagnostic. Never promote this
-            // batch to a successful ordinary compiler terminal.
-            crate::project_rows(decoded, true)?
-        } else {
-            project_batch(decoded, true)?
-        };
-
-        (rows, Some(batch))
+        Some(batch)
     };
     let layout = retained
         .multi_language()
@@ -399,6 +386,23 @@ pub(crate) fn process(input: &Value, bundle: &Path, pin: Option<&str>) -> Result
         Some(&input["discovery"]),
         layout,
     )?;
+    // The verified compiler batch and its digests keep their original bytes.
+    // Resolve short identifiers only in the projection, across all producers.
+    let ids = compose::EdgeIds::from_sidecar(&sidecar)?;
+    let mut rows = if let Some(batch) = batch.as_ref() {
+        let mut decoded = crate::CapturedBatch::deserialize(batch).map_err(|e| e.to_string())?;
+        ids.apply_to_compiler(&mut decoded)?;
+        if retained.partial() {
+            // Binding has accounted for each diagnostic. Never promote this
+            // batch to a successful ordinary compiler terminal.
+            crate::project_rows(decoded, true)?
+        } else {
+            project_batch(decoded, true)?
+        }
+    } else {
+        let root = crate::sidecar::structural_repository(&retained)?;
+        json!({"graph":{"nodes":[root],"edges":[]},"evidence":[],"claims":[]})
+    };
     if retained.partial() {
         sidecar["partial"] = json!(true);
         if let Some(batch) = batch {
@@ -414,7 +418,7 @@ pub(crate) fn process(input: &Value, bundle: &Path, pin: Option<&str>) -> Result
         }
     }
     let repository = text(&sidecar["scope"], "repositoryIdentity")?;
-    let unresolved = compose::structural(&mut rows, &sidecar)?;
+    let unresolved = compose::structural(&mut rows, &sidecar, &ids)?;
     let workspace = if let Some(layout) = layout {
         workspace::project(repository, layout, &rows)?
     } else {

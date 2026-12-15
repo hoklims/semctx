@@ -1,5 +1,6 @@
 """CLI regressions for the private mixed index. Exercise the binary under test."""
 
+import hashlib
 import json
 import sqlite3
 from contextlib import closing
@@ -41,6 +42,56 @@ def run_cases(cli, sandbox, env, command, require, cases=None):
     def snapshot(db):
         with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
             return json.loads(conn.execute("select value from meta where key='plane_a_index_snapshot_v1'").fetchone()[0])
+
+    def identity_collisions():
+        # Three edge collisions (including a cross-language pair) and one
+        # claim collision in the historical UTF-16 FNV-1a keys.
+        modules = ["src/f7am8in.ts", "src/f10hpgyc.ts"]
+        cross = ["src/f3h1c8t.py", "src/fc5yhig.ts"]
+        interfaces = ["src/f1a0jv2k.ts", "src/f1hp5s0z.ts"]
+        imports = ["m_lvfrevwcupwd", "m_hxjmeaixwukp"]
+        root = setup("identity-collisions", {
+            **{name: value for name in modules}, "src/plain.ts": value,
+            **{name: "export interface Shared { value: number; }\n" for name in interfaces},
+            cross[0]: mixed["src/tool.py"], cross[1]: value,
+            "source.py": "".join(f"import {name}\n" for name in imports),
+            **{name + ".py": "" for name in imports},
+        })
+
+        def suffix(identity):
+            return ":sha256:" + hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
+
+        def records(db):
+            with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+                edges = conn.execute("select id, from_id, to_id, evidence from edges where kind='belongs_to' "
+                                     "order by id").fetchall()
+                claims = conn.execute("select id, subject_node_ids, evidence_ids from claims where kind='contract' "
+                                      "order by id").fetchall()
+                links = conn.execute("select id, from_id, to_id from edges where kind='imports' order by id").fetchall()
+                return edges, claims, links
+
+        edges, claims, links = records(index(root))
+        targets = ["mod:" + name + ".py" for name in imports]
+        require(links == sorted(("edge:imports:174fde48" + suffix(["edge-v1", "imports", "mod:source.py", target]),
+                                 "mod:source.py", target) for target in targets), "lost or misbound Python imports")
+        require(len(claims) == 2, "one exported contract overwrote another")
+        for path in modules + cross + ["src/plain.ts"]:
+            source, target = "mod:" + path, "repo:identity-collisions"
+            ident = "edge:belongs_to:38460f9e"
+            if path in modules or path in cross:
+                short = "948be796" if path in modules else "867d290b"
+                ident = "edge:belongs_to:" + short + suffix(["edge-v1", "belongs_to", source, target])
+            require([(key, to, json.loads(ev)) for key, start, to, ev in edges if start == source] ==
+                    [(ident, target, [{"filePath": path, "sourceKind": "code"}])], "lost or misbound module edge")
+        for path in interfaces:
+            subjects = ["sym:interface:" + path + ":Shared"]
+            statement = 'Exported interface "Shared" is a public, compiler-enforced contract.'
+            ident = "claim:contract:exported-interface-shared-is-a-public-co-a4c95190" + suffix(
+                ["claim-v1", "contract", subjects, statement])
+            require([(json.loads(s), json.loads(e)) for key, s, e in claims if key == ident] ==
+                    [(subjects, ["ev:code:" + path + ":1:1"])], "lost or misbound contract")
+        require(records(index(root)) == (edges, claims, links), "collision identities changed on replay")
+        require(observe(root, "status", "--json")["verdict"] == "FRESH", "replayed index is not fresh")
 
     def history():
         root = setup("history", mixed)
@@ -843,7 +894,7 @@ def run_cases(cli, sandbox, env, command, require, cases=None):
                  divergent, javascript_config, rust_off, ambiguous_record, semantic_history, recovered_import,
                  ts_only_config, historical_v1, damaged_navigation, overlapping_targets,
                  local_markers, unsealed_range, partial_reasons, cargo_paths, uv_workspace,
-                 current_v1_edit, both_failures, task_without_marker, cargo_workspace):
+                 current_v1_edit, both_failures, task_without_marker, cargo_workspace, identity_collisions):
         if cases is None or case.__name__ in cases:
             case()
             completed.append(case.__name__)

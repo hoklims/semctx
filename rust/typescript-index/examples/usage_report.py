@@ -19,7 +19,7 @@ package_patterns missing_reference_data history dirty navigation declarations ex
 stale_baseline failed_files workspace unsupported_rust task_scope divergent javascript_config rust_off
 ambiguous_record semantic_history recovered_import ts_only_config historical_v1 damaged_navigation
 overlapping_targets local_markers unsealed_range partial_reasons cargo_paths uv_workspace current_v1_edit
-both_failures task_without_marker cargo_workspace""".split()
+both_failures task_without_marker cargo_workspace identity_collisions""".split()
 TASKS = """typescript javascript python rust pure_python homonyms wrong_target stale navigation unsupported
 corrupt incidental_name punctuation nested_methods incidental_tokens unrelated_failure profile reindexed_edit
 call_graph decorated_paths incomplete_paths fresh_not_reproduced mixed_v1_replay simple_v1""".split()
