@@ -389,7 +389,8 @@ describe("registry availability gate", () => {
     expect(result.stdout).toContain("NPM_AVAILABILITY_TIMEOUT");
     expect(result.stdout).toContain("rerun failed jobs");
     expect(result.log.match(/^SLEEP /gm)?.length).toBe(60);
-    expect(result.log.match(/^SLEEP .*$/gm)).toEqual(Array(60).fill("SLEEP 30"));
+    const delays = result.log.split("\n").filter(line => line.startsWith("SLEEP "));
+    expect(delays).toEqual(Array<string>(60).fill("SLEEP 30"));
     expect(result.log.match(/^view semctx@1\.2\.3 gitHead /gm)?.length).toBe(60);
     expect(result.log).not.toContain("dist.integrity");
     expect(result.log).not.toContain("publish");
