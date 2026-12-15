@@ -125,8 +125,6 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-target
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -152,6 +150,8 @@ jobs:
           restore-keys: rust-app-${{ runner.os }}-1.95.0-
       - run: bun install --frozen-lockfile
       - name: Execute native app tests
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-target
         run: node scripts/ci-rust-product-test.mjs --scope=app
       - name: Require tested source to remain unchanged
         run: git diff --exit-code HEAD
@@ -168,8 +168,6 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-target
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -195,6 +193,8 @@ jobs:
           restore-keys: rust-crates-${{ runner.os }}-1.95.0-
       - run: bun install --frozen-lockfile
       - name: Discover and execute all native library crates
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-target
         run: node scripts/ci-rust-product-test.mjs --scope=crates
       - name: Require tested source to remain unchanged
         run: git diff --exit-code HEAD
@@ -212,7 +212,6 @@ jobs:
       run:
         shell: bash
     env:
-      CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-target
       SEMCTX_QUALIFICATION_OS: ${{ matrix.os }}
       SEMCTX_NATIVE_EXE: ${{ matrix.os == 'windows-latest' && '.exe' || '' }}
       SEMCTX_PLAN_ID: ${{ needs.classify.outputs.plan_id }}
@@ -241,11 +240,15 @@ jobs:
           restore-keys: native-qualify-${{ runner.os }}-1.95.0-
       - run: bun install --frozen-lockfile
       - name: Build candidate native CLI/MCP and qualification harness
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-target
         run: |
           printf '{"plan_id":"%s"}\n' "$SEMCTX_PLAN_ID" > "$RUNNER_TEMP/plan.json"
           bun scripts/build-native-product.ts "$RUNNER_TEMP/native-artifacts/$SEMCTX_QUALIFICATION_OS" --plan "$RUNNER_TEMP/plan.json"
           cargo build --manifest-path tools/qualification/Cargo.toml --locked --release
       - name: Qualify the actual CLI and MCP artifacts
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-target
         run: '"$CARGO_TARGET_DIR/release/semctx-qualification$SEMCTX_NATIVE_EXE" --cli "$RUNNER_TEMP/native-artifacts/$SEMCTX_QUALIFICATION_OS/bin/semctx$SEMCTX_NATIVE_EXE" --mcp "$RUNNER_TEMP/native-artifacts/$SEMCTX_QUALIFICATION_OS/bin/semctx-mcp$SEMCTX_NATIVE_EXE" --runtime native --out "$RUNNER_TEMP/qualification" --plan "$RUNNER_TEMP/plan.json" --os "$SEMCTX_QUALIFICATION_OS"'
       - name: Require tested source to remain unchanged
         run: git diff --exit-code HEAD
@@ -406,8 +409,6 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-target
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -433,6 +434,8 @@ jobs:
           restore-keys: tools-core-${{ runner.os }}-1.95.0-
       - run: bun install --frozen-lockfile
       - name: Check formatting, lints, and tests for gates and qualification
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-target
         run: |
           cargo fmt --manifest-path tools/gates/Cargo.toml --check
           cargo fmt --manifest-path tools/qualification/Cargo.toml --check
@@ -521,9 +524,6 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-target
-      SEMCTX_PROCESS_HELPER: ${{ runner.temp }}/cargo-target/debug/semctx-gates${{ matrix.os == 'windows-latest' && '.exe' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -549,6 +549,9 @@ jobs:
           restore-keys: tools-ts7-producer-${{ runner.os }}-1.95.0-
       - run: bun install --frozen-lockfile
       - name: Verify experimental TS7 producer
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-target
+          SEMCTX_PROCESS_HELPER: ${{ runner.temp }}/cargo-target/debug/semctx-gates${{ matrix.os == 'windows-latest' && '.exe' || '' }}
         run: |
           cargo build --manifest-path tools/gates/Cargo.toml --locked
           cargo fmt --manifest-path tools/rust-ts-r0-ts7-experimental/Cargo.toml --check
@@ -575,8 +578,6 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-target
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -594,6 +595,8 @@ jobs:
           key: tools-ts7-oracles-${{ runner.os }}-1.95.0-${{ hashFiles('tools/gates/Cargo.lock', 'tools/t00-ts7-oracle-*/Cargo.lock') }}
           restore-keys: tools-ts7-oracles-${{ runner.os }}-1.95.0-
       - name: Verify all TS7 oracle crates
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-target
         run: |
           for manifest in \
             tools/t00-ts7-oracle-emit-helpers/Cargo.toml \

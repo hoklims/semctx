@@ -77,6 +77,9 @@ function wiringProblems(text: string): string[] {
     if (job["continue-on-error"] || job.steps?.some((step) => step["continue-on-error"])) {
       problems.push(`${name}: continue-on-error is forbidden`);
     }
+    if (Object.values(job.env ?? {}).some((value) => String(value).includes("runner."))) {
+      problems.push(`${name}: runner context is not valid in job-level env`);
+    }
     if (commands(job).includes("--no-run")) {
       problems.push(`${name}: compile-only --no-run cannot substitute for test execution`);
     }
