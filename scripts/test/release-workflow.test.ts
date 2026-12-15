@@ -56,6 +56,8 @@ const githubReleaseScript = releaseScript(
 function runRegistry(mode: string): ShellResult {
   const script = releaseScript("registry-ready", "Wait for the accepted npm package to become public");
   return runShell(script, `
+# Only simulated sleeps advance the test clock.
+unset SECONDS
 SECONDS=0
 sleep() { SECONDS=$((SECONDS + $1)); printf 'SLEEP %s\\n' "$1" >> "$TEST_LOG"; }
 npm() {
@@ -67,7 +69,7 @@ npm() {
   fi
   if [[ "$3" != "gitHead" ]]; then return 99; fi
   case "$NPM_SCENARIO" in
-    delayed) if [[ "$SECONDS" -lt 450 ]]; then printf 'E404 pending\\n' >&2; return 1; fi ;;
+    delayed) if [[ "$SECONDS" -lt 450 ]]; then printf 'notice\\nE404 pending' >&2; return 1; fi ;;
     timeout) printf 'E404 pending\\n' >&2; return 1 ;;
     wrong) printf 'different-sha\\n'; return 0 ;;
     empty) return 0 ;;
@@ -387,6 +389,10 @@ describe("registry availability gate", () => {
     expect(result.stdout).toContain("NPM_AVAILABILITY_TIMEOUT");
     expect(result.stdout).toContain("rerun failed jobs");
     expect(result.log.match(/^SLEEP /gm)?.length).toBe(60);
+    const delays = result.log.split("\n").filter(line => line.startsWith("SLEEP "));
+    expect(delays).toEqual(Array<string>(60).fill("SLEEP 30"));
+    expect(result.log.match(/^view semctx@1\.2\.3 gitHead /gm)?.length).toBe(60);
+    expect(result.log).not.toContain("dist.integrity");
     expect(result.log).not.toContain("publish");
   });
 });
