@@ -280,6 +280,7 @@ jobs:
           cargo test --manifest-path tools/rust-ts-r0/Cargo.toml --locked --release --features qualification-observer --test qualification_replay comparator_ -- --skip comparator_native_relation_report_preserves_exact_descriptor_dev
           python -m unittest discover -s tools/rust-ts-r0/qualification -p 'test_*.py'
           python -m unittest discover -s tools/rust-ts-r0/qualification/supplement -p 'test_*.py'
+          python -B tools/rust-ts-r0/qualification/successor/test_propose_protocol.py -v
       - name: Require the tested source to remain unchanged
         run: git diff --exit-code HEAD
 

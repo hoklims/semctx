@@ -109,6 +109,7 @@ function wiringProblems(text: string): string[] {
     "cargo test --manifest-path tools/rust-ts-r0/Cargo.toml --locked --release --features qualification-observer --test qualification_replay comparator_ -- --skip comparator_native_relation_report_preserves_exact_descriptor_dev",
     "python -m unittest discover -s tools/rust-ts-r0/qualification -p 'test_*.py'",
     "python -m unittest discover -s tools/rust-ts-r0/qualification/supplement -p 'test_*.py'",
+    "python -B tools/rust-ts-r0/qualification/successor/test_propose_protocol.py -v",
   ]);
   const observer = (native.steps ?? []).find(step => step.name === "Exercise T00 observer comparators and recipe CLI");
   if (observer?.env?.GOPORT_LIB_PARSE_SNAPSHOT !== "0" || observer?.env?.GOPORT_LIB_SNAPSHOT !== "0") problems.push("observer comparators must run with both snapshot switches at 0");
@@ -298,6 +299,11 @@ describe("Rust gate invocation and admission", () => {
     expect(source.includes(skip)).toBe(true);
     expect(wiringProblems(source.replace(skip, " -- --skip comparator_"))).toContain(invocation);
     expect(wiringProblems(source.replace(skip, ""))).toContain(invocation);
+    const proposal = "python -B tools/rust-ts-r0/qualification/successor/test_propose_protocol.py -v";
+    expect(source).toContain(proposal);
+    for (const replacement of ["", proposal + " || true", proposal.replace(" -v", " --help")]) {
+      expect(wiringProblems(source.replace(proposal, replacement))).toContain(invocation);
+    }
     expect(source.includes(name)).toBe(true);
     expect(wiringProblems(source.replace(name, name + "        if: matrix.os == 'windows-latest'\n")))
       .toContain("Exercise T00 observer comparators and recipe CLI: conditional execution or ignored failure");
@@ -341,7 +347,7 @@ test("native comparison exercises the shipping commands in an isolated Rust bund
   expect(rehearsal[0]?.["continue-on-error"]).toBeUndefined();
   expect(rehearsal[0]?.run).toContain('python -B rust/typescript-index/examples/qualify_bundle.py "$TARGET"');
   expect(commands(comparison)).toContain('app_features="$distribution,$app_features"');
-  expect(commands(comparison)).toContain('--features "$app_features" --bin semctx');
+  expect(commands(comparison)).toContain('--features "$app_features" --bin semctx --test task_create --test change_lists --test change_inspect');
 });
 
 test("native comparison uses the three supported release targets with their frozen references", () => {

@@ -93,7 +93,7 @@ jobs:
           export SEMCTX_PINNED_RUST_BUILD_INPUT
           cargo +1.95.0 build --release --locked --manifest-path rust/app/Cargo.toml --features "$app_features" --bin semctx
           # Reuse the CLI target directory to avoid rebuilding Wasmtime for each test binary.
-          cargo +1.95.0 test --release --locked --manifest-path rust/app/Cargo.toml --features "$app_features" --bin semctx --test task_create -- --test-threads=3
+          cargo +1.95.0 test --release --locked --manifest-path rust/app/Cargo.toml --features "$app_features" --bin semctx --test task_create --test change_lists --test change_inspect -- --test-threads=3
           cargo +1.95.0 test --release --locked --manifest-path rust/typescript-index/Cargo.toml --target-dir rust/app/target --features partial-rust --lib --test preview_protocol -- --test-threads=3
           cargo +1.95.0 test --release --locked --manifest-path rust/context-pack/Cargo.toml --target-dir rust/app/target --lib
       - name: Exercise CLI and MCP in a new Rust-only bundle
