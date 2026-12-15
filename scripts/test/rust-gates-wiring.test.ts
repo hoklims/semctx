@@ -318,6 +318,32 @@ describe("Rust gate invocation and admission", () => {
   });
 });
 
+test("native comparison exercises the shipping commands in an isolated Rust bundle", () => {
+  const path = join(import.meta.dir, "../../.github/workflows/native-analysis-comparison.yml");
+  const comparison = (Bun.YAML.parse(readFileSync(path, "utf8")) as Workflow).jobs.compare!;
+  const product = readFileSync(join(import.meta.dir, "../build-native-product.ts"), "utf8");
+  const features = (Bun.TOML.parse(readFileSync(join(import.meta.dir, "../../rust/app/Cargo.toml"), "utf8")) as {
+    features: Record<string, string[]>;
+  }).features;
+  for (const [platform, expected] of [["unix", 13], ["windows", 24]] as const) {
+    const alias = `distribution-${platform}`;
+    const flags = features[alias]!;
+    expect(new Set(flags).size).toBe(expected);
+    expect(flags).toContain(`${platform}-mcp-legacy-handoff-proof`);
+    expect(flags).toContain("mcp-verify-authorization-proof");
+    expect(flags.some(flag => flag.startsWith("native-analysis-"))).toBe(false);
+    expect(product).toContain(`"${alias}"`);
+    expect(commands(comparison)).toContain(`distribution="${alias}"`);
+  }
+  const rehearsal = comparison.steps!.filter(step => step.run?.includes("qualify_bundle.py"));
+  expect(rehearsal).toHaveLength(1);
+  expect(rehearsal[0]?.if).toBeUndefined();
+  expect(rehearsal[0]?.["continue-on-error"]).toBeUndefined();
+  expect(rehearsal[0]?.run).toContain('python -B rust/typescript-index/examples/qualify_bundle.py "$TARGET"');
+  expect(commands(comparison)).toContain('app_features="$distribution,$app_features"');
+  expect(commands(comparison)).toContain('--features "$app_features" --bin semctx');
+});
+
 test("native comparison uses the three supported release targets with their frozen references", () => {
   const path = join(import.meta.dir, "../../.github/workflows/native-analysis-comparison.yml");
   type Comparison = {

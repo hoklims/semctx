@@ -10,7 +10,38 @@ from pathlib import Path
 
 from check_projects import MODULES, check_change, check_context, plan_digest, validate_plan
 from compare_native import checker_hashes, digest
+from qualify_bundle import FILES, SUFFIX, check_report, inventory
 from usage_report import BASE, TASKS, check_booking, check_projects, check_self, check_suite, compare_rows, markdown
+
+
+class BundleEvidence(unittest.TestCase):
+    def test_only_the_observed_native_programs_and_platform_can_supply_the_result(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "typescript-sdk").mkdir()
+            for name in FILES:
+                (root / name).write_bytes(b"fixture")
+            expected = inventory(root)
+            outputs = {key: {"path": str(root / key), "sha256": sha} for key, sha in expected.items()}
+            report = {"status": "qualified", "host_activation": "not_observed", "cases": [{}] * 13,
+                      "host_os": "linux", "host_arch": "aarch64", "artifacts": list(outputs.values()),
+                      "runtime": {"kind": "native", "cli": outputs["semctx" + SUFFIX],
+                                  "mcp": outputs["semctx-mcp" + SUFFIX]}}
+            check_report("linux-arm64", root, expected, report)
+            for altered in ({"host_arch": "x86_64"}, {"host_os": "windows"}, {"status": "failed"},
+                            {"cases": report["cases"][:-1]}, {"artifacts": report["artifacts"][1:]},
+                            {"runtime": dict(report["runtime"], mcp=report["runtime"]["cli"])},
+                            {"runtime": dict(report["runtime"], kind="interpreter")}):
+                with self.assertRaises(ValueError):
+                    check_report("linux-arm64", root, expected, report | altered)
+            companion = root / ("semctx-typescript-indexer" + SUFFIX)
+            companion.touch()
+            with self.assertRaisesRegex(ValueError, "unexpected private runtime"):
+                check_report("linux-arm64", root, expected, report)
+            companion.unlink()
+            (root / "typescript-sdk/sdk-input.json").write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "inventory changed"):
+                check_report("linux-arm64", root, expected, report)
 
 
 class UsageEvidence(unittest.TestCase):

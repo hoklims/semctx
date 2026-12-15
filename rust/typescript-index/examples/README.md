@@ -21,20 +21,31 @@ $env:GOPORT_LIB_SNAPSHOT = '0'
 $env:SEMCTX_PINNED_RUST_BUILD_INPUT = (Resolve-Path 'packages/rust-analyzer/vendor').Path
 cargo +1.95.0 build --release --locked --manifest-path tools/rust-ts-r0/Cargo.toml --bin semctx-r0-probe
 $env:SEMCTX_NATIVE_COMPILER_SHA256 = (Get-FileHash -LiteralPath 'tools/rust-ts-r0/target/release/semctx-r0-probe.exe').Hash.ToLowerInvariant()
-cargo +1.95.0 build --release --locked --manifest-path rust/app/Cargo.toml --features native-analysis-preview --bin semctx
+cargo +1.95.0 build --release --locked --manifest-path rust/app/Cargo.toml --features distribution-windows,native-analysis-preview --bin semctx
+cargo +1.95.0 build --release --locked --manifest-path tools/qualification/Cargo.toml --target-dir rust/app/target --bin semctx-qualification
+python -B rust/typescript-index/examples/qualify_bundle.py win32-x64 C:\work\rehearsal
 python -B rust/typescript-index/examples/check_ordinary.py --volume --native-cli rust/app/target/release/semctx.exe C:\reference\bin\semctx.exe C:\work\comparison
 ```
 
 On Linux, export `SEMCTX_PINNED_RUST_BUILD_INPUT` with the absolute
 path to `packages/rust-analyzer/vendor`, set both snapshot variables to zero and export the
 SHA-256 of the locally built compiler before building the CLI. Omit the
-Windows suffix. The [comparison workflow](../../../.github/workflows/native-analysis-comparison.yml)
+Windows suffix. Use `distribution-unix` in place of `distribution-windows` and
+select the `linux-x64` or `linux-arm64` rehearsal target.
+The [comparison workflow](../../../.github/workflows/native-analysis-comparison.yml)
 checks the pinned 0.5.3 archive separately on Linux x64, Linux ARM64 and Windows x64.
 For the AArch64 comparison only, add `--features native-analysis-arm-sha2`
 to the compiler build and use that feature instead of
 `native-analysis-preview` for the CLI. This preserves the same SHA-256
 inputs and outputs with runtime detection of ARM SHA-2 instructions.
 Both private features are disabled in release builds of the product.
+
+The rehearsal runs the 13 CLI and direct MCP journeys with the same command
+features as the public package. Its new directory contains two entry points,
+the Rust compiler, a case-mode file and the SDK descriptor. Only the test
+driver needs Python. The product path excludes Python, Bun, Node and npm.
+Review the raw observations and artifact digests in `rehearsal/observations`.
+This private run supplies no evidence of host activation or R0 admission.
 
 Inspect `comparison.json` and the per-case output. The eight valid cases
 must match the reference on graph, discovery, analysis, workspace, ledger

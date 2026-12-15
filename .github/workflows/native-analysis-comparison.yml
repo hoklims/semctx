@@ -81,7 +81,12 @@ jobs:
           esac
           cargo +1.95.0 build --release --locked --manifest-path tools/rust-ts-r0/Cargo.toml --bin semctx-r0-probe --features="$compiler_features"
           ext=""
-          if [[ "$RUNNER_OS" == Windows ]]; then ext=".exe"; fi
+          distribution="distribution-unix"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            ext=".exe"
+            distribution="distribution-windows"
+          fi
+          app_features="$distribution,$app_features"
           SEMCTX_NATIVE_COMPILER_SHA256="$(python -c 'import hashlib,pathlib,sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "tools/rust-ts-r0/target/release/semctx-r0-probe$ext")"
           export SEMCTX_NATIVE_COMPILER_SHA256
           SEMCTX_PINNED_RUST_BUILD_INPUT="$(python -c 'import pathlib; print(pathlib.Path("packages/rust-analyzer/vendor").resolve(strict=True))')"
@@ -91,6 +96,11 @@ jobs:
           cargo +1.95.0 test --release --locked --manifest-path rust/app/Cargo.toml --features "$app_features" --bin semctx --test task_create -- --test-threads=3
           cargo +1.95.0 test --release --locked --manifest-path rust/typescript-index/Cargo.toml --target-dir rust/app/target --features partial-rust --lib --test preview_protocol -- --test-threads=3
           cargo +1.95.0 test --release --locked --manifest-path rust/context-pack/Cargo.toml --target-dir rust/app/target --lib
+      - name: Exercise CLI and MCP in a new Rust-only bundle
+        run: |
+          set -euo pipefail
+          cargo +1.95.0 build --release --locked --manifest-path tools/qualification/Cargo.toml --target-dir rust/app/target --bin semctx-qualification
+          python -B rust/typescript-index/examples/qualify_bundle.py "$TARGET" "$RUNNER_TEMP/rehearsal"
       - name: Compare ordinary inputs, syntax errors, changed assets and 150-file workloads
         run: |
           set -euo pipefail
@@ -118,6 +128,7 @@ jobs:
         with:
           name: native-comparison-${{ matrix.target }}
           path: |
+            ${{ runner.temp }}/rehearsal/observations/
             ${{ runner.temp }}/observations/*.json
             ${{ runner.temp }}/observations/self/self.json
           if-no-files-found: error
