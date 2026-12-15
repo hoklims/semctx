@@ -183,24 +183,6 @@ function runGuardProcess(
 }
 
 describe("guard process input boundary", () => {
-  it("reports a missing directory without leaking Git diagnostics or suggesting its parent", () => {
-    const root = mkdtempSync(join(tmpdir(), "semctx-missing-path-"));
-    try {
-      execFileSync("git", ["init", "-q"], { cwd: root });
-      const cwd = join(root, "unavailable folder");
-      const input = JSON.stringify({ tool_name: "Bash", cwd, tool_input: { command: 'git commit -m "Update notes"' } });
-      const result = runGuardProcess(root, input, { SEMCTX_GUARD: "on" });
-      expect(result.code).toBe(2);
-      expect(result.stderr).toContain("no verification on record");
-      expect(result.stderr).toContain("target directory does not exist");
-      expect(result.stderr).not.toContain("fatal:");
-      expect(result.stderr).not.toContain("verify diff --record");
-      expect(existsSync(cwd)).toBe(false);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
   it("refuses a missing commit record before probing content, but checks a recorded commit", () => {
     const root = mkdtempSync(join(tmpdir(), "semctx-guard-trace-"));
     try {
@@ -240,6 +222,24 @@ describe("guard process input boundary", () => {
       const result = runGuardProcess(process.cwd(), input, { SEMCTX_GUARD: "on" });
       expect(result.code).toBe(2);
       expect(result.stderr).toContain("semctx guarded mode: invalid hook input");
+    }
+  });
+
+  it("reports a missing directory without leaking Git diagnostics or suggesting its parent", () => {
+    const root = mkdtempSync(join(tmpdir(), "semctx-missing-path-"));
+    try {
+      execFileSync("git", ["init", "-q"], { cwd: root });
+      const cwd = join(root, "unavailable folder");
+      const input = JSON.stringify({ tool_name: "Bash", cwd, tool_input: { command: 'git commit -m "Update notes"' } });
+      const result = runGuardProcess(root, input, { SEMCTX_GUARD: "on" });
+      expect(result.code).toBe(2);
+      expect(result.stderr).toContain("no verification on record");
+      expect(result.stderr).toContain("target directory does not exist");
+      expect(result.stderr).not.toContain("fatal:");
+      expect(result.stderr).not.toContain("verify diff --record");
+      expect(existsSync(cwd)).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 
