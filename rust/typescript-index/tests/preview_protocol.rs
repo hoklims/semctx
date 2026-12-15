@@ -20,6 +20,59 @@ fn private_protocol_never_uses_the_legacy_runtime_on_missing_assets() {
 }
 
 #[test]
+fn capture_checks_assets_without_staging_the_sdk() {
+    // Isolate the temporary directory settings from every other test. A regular
+    // file at the temp root makes an accidental SDK write fail deterministically.
+    const CHILD: &str = "SEMCTX_TEST_NO_SDK_TEMP";
+    if std::env::var_os(CHILD).is_some() {
+        let bundle = std::env::current_dir().unwrap();
+        assert!(tempfile::NamedTempFile::new().is_err());
+        let engine = PinnedPreview::new(bundle.clone(), &"0".repeat(64)).unwrap();
+        assert_eq!(
+            engine.serve(&request(&bundle)).unwrap_err(),
+            "native compiler does not match the CLI build",
+            "capture must check the compiler pin without staging the SDK"
+        );
+        println!("checked compiler pin");
+        return;
+    }
+
+    let bundle = tempfile::tempdir().unwrap();
+    let root = bundle.path();
+    let compiler = root.join(format!("semctx-r0-probe{}", std::env::consts::EXE_SUFFIX));
+    fs::write(&compiler, "inert fixture").unwrap();
+    fs::write(root.join("case-mode"), "case-sensitive").unwrap();
+    fs::create_dir(root.join("typescript-sdk")).unwrap();
+    let sdk = root.join("typescript-sdk/sdk-input.json");
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tools/rust-ts-r0/sdk/sdk-input.json");
+    fs::copy(fixture, &sdk).unwrap();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "capture_checks_assets_without_staging_the_sdk",
+            "--nocapture",
+        ])
+        .current_dir(root)
+        .env(CHILD, "1")
+        .env("TEMP", &compiler)
+        .env("TMP", &compiler)
+        .env("TMPDIR", &compiler)
+        .output()
+        .unwrap();
+    assert!(
+        child.status.success(),
+        "{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+    assert!(String::from_utf8_lossy(&child.stdout).contains("checked compiler pin"));
+
+    fs::write(&sdk, "modified SDK").unwrap();
+    let error = preview_protocol(&request(root), root).unwrap_err();
+    assert_eq!(error, "preview SDK digest mismatch");
+}
+
+#[test]
 fn private_workspace_projection_requires_the_same_build_and_package_capture() {
     let dir = tempfile::tempdir().unwrap();
     let make = |sha: &str| PinnedPreview::new(dir.path().into(), sha);

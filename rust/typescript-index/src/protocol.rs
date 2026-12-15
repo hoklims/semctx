@@ -377,6 +377,8 @@ pub(crate) fn process(input: &Value, bundle: &Path, pin: Option<&str>) -> Result
         return Err("partial index requires a pinned native compiler".into());
     }
     let assets = preview_assets(bundle)?;
+    // Discovery validates the SDK too, but never passes it to the compiler.
+    let sdk_for_extraction = (!capturing).then_some(assets.sdk);
     let mode = bundle.join("case-mode");
     if !std::fs::symlink_metadata(&mode).is_ok_and(|m| m.is_file() && m.len() <= 24) {
         return Err("explicit case-mode file required".into());
@@ -398,18 +400,19 @@ pub(crate) fn process(input: &Value, bundle: &Path, pin: Option<&str>) -> Result
         input.get("discovery"),
         pin.is_some(),
     )?;
-    if capturing {
+    let Some(sdk) = sdk_for_extraction else {
         if pin.is_some() && compiler_digest(&assets.compiler)? != artifact {
             return Err("compiler changed during native capture".into());
         }
         return Ok(observed);
-    }
+    };
     if observed["request"] != *input {
         return Err("CAPTURE_CHANGED_DURING_ANALYSIS".into());
     }
     let batch = if retained.multi_language() && retained.roots.is_empty() {
         None
     } else {
+        let sdk_path = sdk.into_temp_path()?;
         let batch = run_compiler(
             &assets.compiler,
             retained.root(),
@@ -423,10 +426,10 @@ pub(crate) fn process(input: &Value, bundle: &Path, pin: Option<&str>) -> Result
                 "--batch"
             },
             &retained,
-            Some(&assets.sdk),
+            Some(&sdk_path),
         )?;
         let sdk: Value =
-            serde_json::from_slice(&std::fs::read(&assets.sdk).map_err(|e| e.to_string())?)
+            serde_json::from_slice(&std::fs::read(&sdk_path).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
         binding::validate(&batch, &retained, &artifact, &sdk)?;
         Some(batch)

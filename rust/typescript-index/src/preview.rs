@@ -31,8 +31,21 @@ struct SdkIdentity {
 
 pub(crate) struct PreviewAssets {
     pub(crate) compiler: PathBuf,
-    pub(crate) sdk: tempfile::TempPath,
+    pub(crate) sdk: VerifiedSdk,
     pub(crate) dialect: String,
+}
+
+// Keep the verified bytes, never a path that could change before compilation.
+pub(crate) struct VerifiedSdk(Vec<u8>);
+
+impl VerifiedSdk {
+    pub(crate) fn into_temp_path(self) -> Result<tempfile::TempPath, String> {
+        let mut captured = tempfile::NamedTempFile::new().map_err(|error| error.to_string())?;
+        captured
+            .write_all(&self.0)
+            .map_err(|error| error.to_string())?;
+        Ok(captured.into_temp_path())
+    }
 }
 
 pub fn analyze_typescript_preview(
@@ -41,7 +54,8 @@ pub fn analyze_typescript_preview(
     bundle: &Path,
 ) -> Result<Value, String> {
     let assets = preview_assets(bundle)?;
-    analyze_typescript_root(root, case_sensitive, &assets.compiler, &assets.sdk)
+    let sdk = assets.sdk.into_temp_path()?;
+    analyze_typescript_root(root, case_sensitive, &assets.compiler, &sdk)
 }
 
 pub fn analyze_typescript_preview_snapshot(
@@ -59,7 +73,8 @@ pub fn observe_typescript_preview_snapshot(
 ) -> Result<(CapturedSources, Value), String> {
     let assets = preview_assets(bundle)?;
     let artifact = compiler_digest(&assets.compiler)?;
-    let (capture, batch) = observe_typescript(root, case_sensitive, &assets.compiler, &assets.sdk)?;
+    let sdk = assets.sdk.into_temp_path()?;
+    let (capture, batch) = observe_typescript(root, case_sensitive, &assets.compiler, &sdk)?;
     let rows = project_ordinary_value(&batch)?;
     let (sidecar, analysis_input_hash) =
         build_sidecar(&capture, &batch, &assets.dialect, &artifact)?;
@@ -148,13 +163,9 @@ pub(crate) fn preview_assets(bundle: &Path) -> Result<PreviewAssets, String> {
     {
         return Err("preview SDK digest mismatch".into());
     }
-    let mut captured = tempfile::NamedTempFile::new().map_err(|error| error.to_string())?;
-    captured
-        .write_all(&bytes)
-        .map_err(|error| error.to_string())?;
     Ok(PreviewAssets {
         compiler,
-        sdk: captured.into_temp_path(),
+        sdk: VerifiedSdk(bytes),
         dialect: pinned.composition.compiler_version,
     })
 }
