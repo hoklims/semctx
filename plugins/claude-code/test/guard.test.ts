@@ -183,6 +183,24 @@ function runGuardProcess(
 }
 
 describe("guard process input boundary", () => {
+  it("reports a missing directory without leaking Git diagnostics or suggesting its parent", () => {
+    const root = mkdtempSync(join(tmpdir(), "semctx-missing-path-"));
+    try {
+      execFileSync("git", ["init", "-q"], { cwd: root });
+      const cwd = join(root, "unavailable folder");
+      const input = JSON.stringify({ tool_name: "Bash", cwd, tool_input: { command: 'git commit -m "Update notes"' } });
+      const result = runGuardProcess(root, input, { SEMCTX_GUARD: "on" });
+      expect(result.code).toBe(2);
+      expect(result.stderr).toContain("no verification on record");
+      expect(result.stderr).toContain("target directory does not exist");
+      expect(result.stderr).not.toContain("fatal:");
+      expect(result.stderr).not.toContain("verify diff --record");
+      expect(existsSync(cwd)).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("refuses a missing commit record before probing content, but checks a recorded commit", () => {
     const root = mkdtempSync(join(tmpdir(), "semctx-guard-trace-"));
     try {
@@ -368,6 +386,27 @@ describe("isTerminalGitCommand — structural detection (no shell eval)", () => 
 });
 
 describe("isIsolatedTerminalGitCommand — no mutation before authorization", () => {
+  it("keeps literal punctuation inside a quoted commit message", () => {
+    for (const mark of [";", "&", "&&", "<", ">", "|", "||"]) {
+      for (const [option, quote] of [["-m", "'"], ["--message", '"']] as const) {
+        const command = `cd project && git commit ${option} ${quote}A ${mark} B${quote}`;
+        expect(isTerminalGitCommand(command), command).toBe("commit");
+        expect(isIsolatedTerminalGitCommand(command), command).toBe(true);
+        expect(commitUsesWholeIndex(command), command).toBe(true);
+        expect(commandRequestsHookBypass(command), command).toBe(false);
+      }
+    }
+  });
+
+  it("keeps command boundaries and staging rules after quoted text", () => {
+    expect(isIsolatedTerminalGitCommand('git commit -m "A && B" && echo done')).toBe(false);
+    expect(isIsolatedTerminalGitCommand('git commit -m "A ; B" > report.txt')).toBe(false);
+    expect(isIsolatedTerminalGitCommand('git commit -m "A ; B')).toBe(false);
+    expect(isIsolatedTerminalGitCommand('git commit -m "A ; $MESSAGE"')).toBe(false);
+    expect(commitUsesWholeIndex('git commit -m "A && B" -- file.ts')).toBe(false);
+    expect(commandRequestsHookBypass('git commit -m "A && B" --no-verify')).toBe(true);
+  });
+
   it("allows one terminal Git operation with safe cwd, env, command, and Git prefixes", () => {
     expect(isIsolatedTerminalGitCommand("git commit -m x")).toBe(true);
     expect(isIsolatedTerminalGitCommand("git commit -m '$MESSAGE'")).toBe(true);
@@ -1881,6 +1920,33 @@ describe("verification-state capture parity", () => {
 
 describe("resolveGitCwd — evaluate the repo the command targets, not the session cwd", () => {
   const SESSION = resolve("/session/root");
+
+  it("decodes Git Bash drive paths only on Windows", () => {
+    const expected = process.platform === "win32" ? resolve("D:/work space/project") : "/d/work space/project";
+    expect(resolveGitCwd('cd "/d/work space/project" && git commit -m note', SESSION)).toBe(expected);
+    expect(resolveGitCwd('git -C "/d/work space/project" commit -m note', SESSION)).toBe(expected);
+    expect(resolveGitCwd("cd /d && git commit -m note", SESSION))
+      .toBe(process.platform === "win32" ? resolve("D:/") : "/d");
+    expect(resolveGitCwd("cd /data/project && git commit -m note", SESSION)).toBe(resolve("/data/project"));
+  });
+
+  it.skipIf(process.platform !== "win32")("observes the declared guard in the actual MSYS target", () => {
+    const root = mkdtempSync(join(realpathSync.native(tmpdir()), "semctx-msys-"));
+    try {
+      execFileSync("git", ["init", "-q"], { cwd: root });
+      const target = join(root, "sample project");
+      mkdirSync(target);
+      execFileSync("git", ["init", "-q"], { cwd: target });
+      mkdirSync(join(target, ".semctx"));
+      writeFileSync(join(target, ".semctx", "guard.json"), JSON.stringify({ enabled: true }));
+      const msys = "/" + target[0]!.toLowerCase() + target.slice(2).replaceAll("\\", "/");
+      const command = `cd "${msys}" && git commit -m "A && B"`;
+      expect(guardEnabledForInvocation({ cwd: root, command, env: {} })).toBe(true);
+      expect(evaluateGuard({ cwd: root, command, env: {} }).block).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   it("falls back to inputCwd for a plain git commit", () => {
     expect(resolveGitCwd("git commit -m x", SESSION)).toBe(SESSION);
