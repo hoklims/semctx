@@ -150,18 +150,10 @@ fn native_tests(
     if !opts.is_empty() {
         return Err("unknown option".into());
     }
-    let mut report = match &select {
+    let report = match &select {
         Some(path) => rust_workspace::test_oracle(root, path)?,
         None => rust_workspace::test(root)?,
     };
-    if let Some(path) = select
-        && report.status == "passed"
-        && let Err(error) = oracle_receipts::check_report(&report, &path)
-    {
-        eprintln!("[semctx-gates] {path}: {error}");
-        report.status = "failed".into();
-        report.message = error;
-    }
     let code = if report.status == "failed" { 1 } else { 0 };
     let value = if let Some(plan) = plan {
         plan::validate(root, &plan)?;
@@ -384,7 +376,7 @@ fn execute_actions(root: &Path, actions: Vec<receipt::Action>, release: bool) ->
             let path = take(&mut args, "--manifest-path")?;
             let report: rust_workspace::Report =
                 serde_json::from_str(&outcome.stdout).map_err(|e| e.to_string())?;
-            oracle_receipts::check_report(&report, &path)?;
+            rust_workspace::check_oracle_report(&report, &path)?;
         }
         if release && action.label == "native product tests" {
             let report: serde_json::Value =

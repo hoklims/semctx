@@ -57,7 +57,7 @@ fn green(output: Output) -> Value {
     );
     serde_json::from_slice(&output.stdout).unwrap()
 }
-fn refused(output: Output) {
+fn refused(output: Output) -> Value {
     assert_eq!(
         output.status.code(),
         Some(2),
@@ -68,6 +68,7 @@ fn refused(output: Output) {
     let last = String::from_utf8_lossy(&output.stderr);
     let error: Value = serde_json::from_str(last.lines().last().unwrap()).unwrap();
     assert_eq!(error["status"], "refused");
+    error
 }
 fn fixture() -> Repo {
     let r = Repo::new();
@@ -77,7 +78,11 @@ fn fixture() -> Repo {
         r.crate_at(&format!("tools/{package}"), &package, true, true);
     }
     commit(&r);
-    let status = cli(&r, "ci-plan")
+    write_plan(&r);
+    r
+}
+fn write_plan(r: &Repo) {
+    let status = cli(r, "ci-plan")
         .args(["--base", "HEAD^", "--head", "HEAD", "--output", PLAN])
         .output()
         .unwrap();
@@ -86,7 +91,6 @@ fn fixture() -> Repo {
         "{}",
         String::from_utf8_lossy(&status.stderr)
     );
-    r
 }
 fn read(path: &Path) -> Value {
     serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
@@ -197,11 +201,7 @@ fn product_release_still_requires_a_real_product_suite() {
     assert!(!r.root.join("target/group.json").exists());
     r.crate_at("rust/product", "real_product", true, true);
     commit(&r);
-    let plan = cli(&r, "ci-plan")
-        .args(["--base", "HEAD^", "--head", "HEAD", "--output", PLAN])
-        .output()
-        .unwrap();
-    assert!(plan.status.success());
+    write_plan(&r);
     let product = green(r.run());
     assert_eq!(product["manifests"], json!(["rust/product/Cargo.toml"]));
     assert_eq!(product["runs"].as_array().unwrap().len(), 1);
@@ -256,6 +256,62 @@ fn producer_rejects_bad_context_and_ignored_tests() {
             .unwrap()
             .contains("1 ignored")
     );
+    if let Some(runner) = local_runner() {
+        commit(&r);
+        write_plan(&r);
+        let planned = producer(&r, name, runner).output().unwrap();
+        assert_eq!(planned.status.code(), Some(1), "{planned:?}");
+        let envelope: Value = serde_json::from_slice(&planned.stdout).unwrap();
+        assert_eq!(envelope["plan_id"], read(&r.root.join(PLAN))["plan_id"]);
+        assert_eq!(envelope["runner"], runner);
+        assert_eq!(envelope["result"]["status"], value["status"]);
+        assert_eq!(envelope["result"]["message"], value["message"]);
+    }
+}
+
+#[test]
+fn library_oracle_requires_a_complete_execution_even_when_cargo_succeeds() {
+    let r = Repo::new();
+    let package = "t00-ts7-oracle-q-extraction";
+    let directory = format!("tools/{package}");
+    let manifest = format!("{directory}/Cargo.toml");
+    let run = || {
+        green(
+            Command::new(env!("CARGO_BIN_EXE_semctx-gates-fixture"))
+                .current_dir(&r.root)
+                .env("CARGO_TARGET_DIR", r.trial_target())
+                .env("CARGO_NET_OFFLINE", "true")
+                .args(["oracle-api", &manifest])
+                .output()
+                .unwrap(),
+        )
+    };
+    r.crate_at(&directory, package, true, true);
+    r.track();
+    let complete = run();
+    assert_eq!(complete["status"], "passed");
+    assert!(
+        complete["runs"][0]["outcome"]["stdout"]
+            .as_str()
+            .unwrap()
+            .contains("1 passed; 0 failed; 0 ignored")
+    );
+    let source = format!("{directory}/src/lib.rs");
+    for (body, summary) in [
+        ("pub fn compiled_only() {}", "0 passed; 0 failed; 0 ignored"),
+        (
+            "#[test] fn first() {} #[test] #[ignore] fn second() {}",
+            "1 passed; 0 failed; 1 ignored",
+        ),
+    ] {
+        r.write(&source, body);
+        r.track();
+        let report = run();
+        let outcome = &report["runs"][0]["outcome"];
+        assert_eq!(outcome["exit_code"], 0);
+        assert!(outcome["stdout"].as_str().unwrap().contains(summary));
+        assert_eq!(report["status"], "failed", "{summary}");
+    }
 }
 
 #[test]
@@ -338,6 +394,31 @@ fn linked_files_and_host_directories_are_refused() {
         refused(check(&r).output().unwrap());
         fs::remove_file(target).unwrap();
         fs::rename(held, target).unwrap();
+    }
+    valid(&r);
+}
+
+#[cfg(windows)]
+#[test]
+fn junctions_cannot_substitute_for_host_or_report_directories() {
+    let r = matrix();
+    let file = path(&r, HOSTS[1].0, ORACLES[0]);
+    let bytes = fs::read(&file).unwrap();
+    for directory in [file.parent().unwrap(), r.root.join(REPORTS).as_path()] {
+        let held = r.root.join("target/held");
+        fs::rename(directory, &held).unwrap();
+        let made = Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(directory.to_str().unwrap().replace('/', "\\"))
+            .arg(held.to_str().unwrap().replace('/', "\\"))
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+        let observed = check(&r).output().unwrap();
+        fs::remove_dir(directory).unwrap();
+        fs::rename(&held, directory).unwrap();
+        assert_eq!(refused(observed)["error"], "unexpected reparse point");
     }
     valid(&r);
 }

@@ -9,6 +9,13 @@ fn main() {
         return;
     }
     match std::env::args().nth(1).as_deref() {
+        // The library supervises Git and Cargo by relaunching the current
+        // executable. Exercise that protocol without passing through the CLI.
+        Some("__exec") => {
+            let args = std::env::args().skip(2).collect::<Vec<_>>();
+            std::process::exit(semctx_gates::process::helper(&args).unwrap());
+        }
+        Some("oracle-api") => oracle_api(),
         Some("success") => {
             println!("fixture stdout");
             eprintln!("fixture stderr");
@@ -97,6 +104,13 @@ fn main() {
         }
         _ => panic!("unknown fixture mode"),
     }
+}
+
+fn oracle_api() {
+    let manifest = std::env::args().nth(2).unwrap();
+    let report =
+        semctx_gates::rust_workspace::test_oracle(std::path::Path::new("."), &manifest).unwrap();
+    println!("{}", serde_json::to_string(&report).unwrap());
 }
 
 fn bounded_supervisor() {

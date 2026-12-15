@@ -1,7 +1,7 @@
 //! Discover native product tests from tracked manifests, including crates added after this gate.
 //! Cargo owns workspace membership; no hand-maintained product-crate allowlist is authoritative.
 use crate::{
-    Result, plan, process,
+    Result, digest, plan, process,
     receipt::{Action, OUTPUT_CAP, STEP_BUDGET_MS, Step},
 };
 use serde::Serialize;
@@ -114,7 +114,15 @@ pub fn test_oracle(root: &Path, manifest: &str) -> Result<Report> {
     if !COUNTED_ORACLES.contains(&manifest) {
         return Err("unknown counted oracle manifest".into());
     }
-    test_selected(root, Some(manifest))
+    let mut report = test_selected(root, Some(manifest))?;
+    if report.status == "passed"
+        && let Err(error) = check_oracle_report(&report, manifest)
+    {
+        eprintln!("[semctx-gates] {manifest}: {error}");
+        report.status = "failed".into();
+        report.message = error;
+    }
+    Ok(report)
 }
 
 fn selected(path: &str, oracle: Option<&str>) -> bool {
@@ -309,4 +317,166 @@ fn discover_workspaces(
         }
     }
     Ok(workspaces)
+}
+
+fn validate_step(step: &Step, args: &[&str], budget: u64, label: String) -> Result<()> {
+    let a = &step.action;
+    let o = &step.outcome;
+    if a.argv != args
+        || a.timeout_ms != budget
+        || a.output_cap != OUTPUT_CAP
+        || a.label != label
+        || o.kind != "success"
+        || o.exit_code != Some(0)
+        || o.duration_ms > budget
+        || o.stdout.len() as u64 != o.stdout_bytes
+        || o.stderr.len() as u64 != o.stderr_bytes
+        || o.stdout.len() > OUTPUT_CAP
+        || o.stderr.len() > OUTPUT_CAP
+        || o.stdout_hash != digest(&o.stdout)
+        || o.stderr_hash != digest(&o.stderr)
+    {
+        return Err("unbound oracle operation or damaged trace".into());
+    }
+    Ok(())
+}
+
+fn oracle_package(path: &str) -> Result<&str> {
+    if !COUNTED_ORACLES.contains(&path) {
+        return Err("unknown oracle".into());
+    }
+    path.strip_prefix("tools/")
+        .and_then(|v| v.strip_suffix("/Cargo.toml"))
+        .ok_or_else(|| "invalid oracle path".into())
+}
+
+/// Check both locally produced reports and reports read back from another
+/// process against the same counted oracle contract.
+pub fn check_oracle_report(r: &Report, path: &str) -> Result<()> {
+    let pkg = oracle_package(path)?;
+    if r.schema != 1
+        || r.status != "passed"
+        || r.manifests != [path]
+        || r.discovery.len() != 1
+        || r.runs.len() != 1
+    {
+        return Err("incomplete oracle execution".into());
+    }
+    let discovery = &r.discovery[0];
+    validate_step(
+        discovery,
+        &[
+            "cargo",
+            "metadata",
+            "--no-deps",
+            "--locked",
+            "--format-version",
+            "1",
+            "--manifest-path",
+            path,
+        ],
+        60_000,
+        format!("Cargo workspace discovery: {path}"),
+    )?;
+    let m: serde_json::Value =
+        serde_json::from_str(&discovery.outcome.stdout).map_err(|e| e.to_string())?;
+    let id = m["workspace_members"][0]
+        .as_str()
+        .ok_or("no workspace member")?;
+    let record = &m["packages"][0];
+    let actual = record["manifest_path"]
+        .as_str()
+        .ok_or("missing package manifest")?
+        .replace('\\', "/");
+    let owner = m["workspace_root"]
+        .as_str()
+        .ok_or("missing oracle workspace")?
+        .replace('\\', "/");
+    if id.is_empty()
+        || actual != format!("{owner}/Cargo.toml")
+        || m["workspace_members"].as_array().map(Vec::len) != Some(1)
+        || m["packages"].as_array().map(Vec::len) != Some(1)
+        || record["id"] != id
+        || record["name"] != pkg
+        || !actual.ends_with(&format!("/{path}"))
+    {
+        return Err("different oracle package discovered".into());
+    }
+    let test = &r.runs[0];
+    validate_step(
+        test,
+        &[
+            "cargo",
+            "test",
+            "--package",
+            pkg,
+            "--locked",
+            "--manifest-path",
+            path,
+        ],
+        STEP_BUDGET_MS,
+        format!("experimental oracle tests: {path} ({pkg})"),
+    )?;
+    require_complete_tests(&test.outcome.stdout)
+}
+
+// Test and doc targets may individually be empty. Every printed target
+// must conclude with an intact, successful, unfiltered libtest summary.
+fn count(text: &str) -> Result<u64> {
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("invalid libtest count".into());
+    }
+    text.parse().map_err(|_| "invalid libtest count".into())
+}
+
+fn summary(line: &str) -> Result<u64> {
+    let (passed, elapsed) = line
+        .strip_prefix("test result: ok. ")
+        .and_then(|s| {
+            s.split_once(" passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in ")
+        })
+        .ok_or("failed, filtered, ignored or malformed oracle summary")?;
+    let (seconds, fraction) = elapsed
+        .strip_suffix('s')
+        .and_then(|n| n.split_once('.'))
+        .ok_or("incomplete libtest duration")?;
+    count(seconds)?;
+    count(fraction)?;
+    count(passed)
+}
+
+fn require_complete_tests(stdout: &str) -> Result<()> {
+    let mut running = None;
+    let mut passed = 0u64;
+    let mut positive = false;
+    for line in stdout.lines() {
+        if let Some(text) = line.strip_prefix("running ") {
+            let n = text
+                .strip_suffix(" tests")
+                .or_else(|| text.strip_suffix(" test"))
+                .ok_or("invalid libtest start")?;
+            if running.replace(count(n)?).is_some() {
+                return Err("unfinished oracle test target".into());
+            }
+            passed = 0;
+        } else if line.starts_with("test result:") {
+            if running.take() != Some(passed) || summary(line)? != passed {
+                return Err("oracle test count mismatch".into());
+            }
+            positive |= passed > 0;
+        } else if line.starts_with("test ") && line.ends_with(" ... ok") {
+            if running.is_none() {
+                return Err("unexpected oracle test result".into());
+            }
+            passed += 1;
+        } else if line.starts_with("test ")
+            && (line.contains(" ... ignored") || line.ends_with(" ... FAILED"))
+        {
+            return Err("ignored or failed oracle case".into());
+        }
+    }
+    if running.is_some() || !positive {
+        return Err("no complete passing oracle tests".into());
+    }
+    Ok(())
 }
