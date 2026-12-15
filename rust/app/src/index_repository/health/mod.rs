@@ -243,10 +243,11 @@ impl Observation {
 
 fn report(
     snapshot: &IndexHealthSnapshot,
-    status: &Value,
+    observed: &status::ObservedStatus,
     config: &Value,
     #[cfg(feature = "native-analysis-preview")] allow_working_tree: bool,
 ) -> Result<Observation, Failure> {
+    let status = &observed.report;
     let missing = |plane, binding| Ok(Observation::diagnostic(unavailable(status, plane, binding)));
     let Some(raw) = snapshot.plane_a_index_snapshot.as_deref() else {
         return missing(None, "absent");
@@ -313,7 +314,7 @@ fn report(
     let evidence = policy::Evidence::for_snapshot(
         valid,
         &plane,
-        status,
+        observed,
         config,
         #[cfg(feature = "native-analysis-preview")]
         allow_working_tree,
@@ -481,8 +482,8 @@ pub(crate) fn task_graph(
     {
         return None;
     }
-    let prior = (status, observed.semantic_input_hash.as_deref()?);
-    let health = observe_with_status_mode(root, false, Some(prior), false).ok()?;
+    observed.semantic_input_hash.as_deref()?;
+    let health = observe_with_status_mode(root, false, Some(&observed), false).ok()?;
     if !health.reproduced || health.report["binding"]["status"] != "valid" {
         return None;
     }
@@ -522,7 +523,7 @@ pub(crate) fn observe(root: &Path) -> Result<Value, Failure> {
 pub(super) fn observe_with_status_mode(
     root: &Path,
     ignore_stale_baseline: bool,
-    prior: Option<(&Value, &str)>,
+    prior: Option<&status::ObservedStatus>,
     #[cfg(feature = "native-analysis-preview")] allow_working_tree: bool,
 ) -> Result<Observation, Failure> {
     let root = semctx_index_publication::canonical_repository_path(root)?;
@@ -544,14 +545,11 @@ pub(super) fn observe_with_status_mode(
     let snapshot =
         read_checkpointed_index_health_snapshot(&root).map_err(|error| format!("{error:?}"))?;
     let observed;
-    let (before, semantic) = match prior {
-        Some(pair) => pair,
+    let before = match prior {
+        Some(prior) => prior,
         None => {
             observed = status::observe_detailed(&root, ignore_stale_baseline)?;
-            (
-                &observed.report,
-                observed.semantic_input_hash.as_deref().unwrap_or_default(),
-            )
+            &observed
         }
     };
     let health = report(
@@ -564,7 +562,12 @@ pub(super) fn observe_with_status_mode(
     if cfg!(feature = "native-analysis-preview") {
         // A commit, edit or semantic change during a compiler replay must
         // invalidate the observation, even if the database did not change.
-        status::require_unchanged(&root, ignore_stale_baseline, before, semantic)?;
+        status::require_unchanged(
+            &root,
+            ignore_stale_baseline,
+            &before.report,
+            before.semantic_input_hash.as_deref().unwrap_or_default(),
+        )?;
     }
     if read_checkpointed_index_health_snapshot(&root).map_err(|error| {
         coded(
@@ -731,6 +734,11 @@ mod tests {
             claims: vec![],
         };
         let status = json!({"verdict":"UNSEALED","canRunHighRiskControl":false,"reasons":["INDEX_SNAPSHOT_MISSING"]});
+        let status = status::ObservedStatus {
+            report: status,
+            semantic_input_hash: None,
+            capture: None,
+        };
         let inspect = |snapshot: &IndexHealthSnapshot| {
             let observation = report(snapshot, &status, &json!({"version":2}), true).unwrap();
             assert!(!observation.reproduced);

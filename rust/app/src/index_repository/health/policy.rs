@@ -95,11 +95,12 @@ impl NativeReplay {
     // snapshot from this build's pinned compiler, including the read ledger.
     fn reproduce(
         plane: &Value,
-        status: &Value,
+        observed: &super::status::ObservedStatus,
         config: &Value,
         allow_working_tree: bool,
     ) -> Option<Self> {
         use semctx_canonical::digest_canonical;
+        let status = &observed.report;
         let config_version = config["version"].as_u64()?;
         let seal = &status["freshnessSeal"];
         // DIRTY_KNOWN describes the *same* captured working tree, not
@@ -126,12 +127,12 @@ impl NativeReplay {
             return None;
         }
         let engine = super::super::backend::pinned().ok()?;
-        let captured = engine
-            .capture(
-                &json!({"schemaVersion":1,"operation":"capture","config":config,"workers":"auto"}),
-            )
-            .ok()?;
-        if seal["analysisInputHash"] != captured.input_hash
+        // A stored hash cannot substitute for a live capture. Use the one
+        // taken for this status, then replay all sources with the pinned engine.
+        let captured = observed.capture.as_ref()?;
+        if captured.request["config"] != *config
+            || captured.manifest["config"] != *config
+            || seal["analysisInputHash"] != captured.input_hash
             || seal["indexedAnalysisInputHash"] != captured.input_hash
             || captured.request["nativePreview"] != captured.manifest["nativePreview"]
             || captured.manifest["nativePreview"]["compiler"] != engine.identity()
@@ -172,7 +173,7 @@ impl Evidence {
     pub(super) fn for_snapshot(
         binding: bool,
         _plane: &Value,
-        _status: &Value,
+        _observed: &super::status::ObservedStatus,
         _config: &Value,
         #[cfg(feature = "native-analysis-preview")] allow_working_tree: bool,
     ) -> Self {
@@ -180,7 +181,7 @@ impl Evidence {
             binding,
             #[cfg(feature = "native-analysis-preview")]
             native: if binding {
-                NativeReplay::reproduce(_plane, _status, _config, allow_working_tree)
+                NativeReplay::reproduce(_plane, _observed, _config, allow_working_tree)
             } else {
                 None
             },
@@ -401,7 +402,12 @@ mod tests {
             let evidence = Evidence::for_snapshot(
                 binding,
                 &plane,
-                &json!({"verdict":status,"canRunHighRiskControl":true}),
+                &super::super::status::ObservedStatus {
+                    report: json!({"verdict":status,"canRunHighRiskControl":true}),
+                    semantic_input_hash: None,
+                    #[cfg(feature = "native-analysis-preview")]
+                    capture: None,
+                },
                 &json!({"version":2,"selectionMode":mode}),
                 #[cfg(feature = "native-analysis-preview")]
                 false,

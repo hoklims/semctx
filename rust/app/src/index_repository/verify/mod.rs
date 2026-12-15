@@ -323,14 +323,17 @@ fn execute_verify_inner(
     }
 
     let observed_status = status::observe_detailed(&root, recovery_mode)?;
-    let status_report = observed_status.report;
-    let analyzed_semantic_hash = observed_status.semantic_input_hash.unwrap_or_default();
+    let status_report = &observed_status.report;
+    let analyzed_semantic_hash = observed_status
+        .semantic_input_hash
+        .as_deref()
+        .unwrap_or_default();
     disclose_unresolved_unknowns(report, &unresolved_info);
     #[cfg(feature = "native-analysis-preview")]
-    let checkout = RangeCheckout::observe(&root, &config, &status_report, &resolved);
+    let checkout = RangeCheckout::observe(&root, &config, status_report, &resolved);
     let extra_breaks = apply_binding_gate(
         report,
-        &status_report,
+        status_report,
         &resolved,
         &unresolved_info,
         #[cfg(feature = "native-analysis-preview")]
@@ -400,7 +403,7 @@ fn execute_verify_inner(
                 let previous = health::observe_with_status_mode(
                     &root,
                     recovery_mode,
-                    Some((&status_report, &analyzed_semantic_hash)),
+                    Some(&observed_status),
                     false,
                 )?;
                 if previous.report["binding"]["status"] != "valid"
@@ -432,7 +435,7 @@ fn execute_verify_inner(
             let observation = health::observe_with_status_mode(
                 &root,
                 recovery_mode,
-                Some((&status_report, &analyzed_semantic_hash)),
+                Some(&observed_status),
                 resolved.range.is_none() || checkout.is_some(),
             )?;
             if status_report["freshnessSeal"]["repositoryGraphHash"] != analyzed_facts_hash
@@ -453,8 +456,7 @@ fn execute_verify_inner(
         }
     }
     if config["version"] == 2 {
-        let prior = cfg!(feature = "native-analysis-preview")
-            .then_some((&status_report, analyzed_semantic_hash.as_str()));
+        let prior = cfg!(feature = "native-analysis-preview").then_some(&observed_status);
         #[cfg(feature = "native-analysis-preview")]
         let allow_working_tree = resolved.range.is_none() || checkout.is_some();
         let health_report = health::observe_with_status_mode(
@@ -480,7 +482,7 @@ fn execute_verify_inner(
                 config: &config,
                 resolved: &resolved,
                 parsed: &parsed,
-                status_before: &status_report,
+                status_before: status_report,
                 health_report: &health_report.report,
                 extra_breaks: &extra_breaks,
                 ignore_stale_baseline: recovery_mode,
@@ -490,13 +492,8 @@ fn execute_verify_inner(
     }
     #[cfg(feature = "native-analysis-preview")]
     if let Some(before) = checkout {
-        status::require_unchanged(
-            &root,
-            recovery_mode,
-            &status_report,
-            &analyzed_semantic_hash,
-        )?;
-        if RangeCheckout::observe(&root, &config, &status_report, &resolved).as_ref()
+        status::require_unchanged(&root, recovery_mode, status_report, analyzed_semantic_hash)?;
+        if RangeCheckout::observe(&root, &config, status_report, &resolved).as_ref()
             != Some(&before)
         {
             return Err(coded(
@@ -519,7 +516,7 @@ fn execute_verify_inner(
         analyzed_snapshot_hash,
         analyzed_facts_hash,
         analyzed_config_hash,
-        analyzed_semantic_hash,
+        analyzed_semantic_hash: analyzed_semantic_hash.to_owned(),
     };
     let outcome = VerificationOutcome {
         report: computed.report,
