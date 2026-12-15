@@ -81,6 +81,64 @@ def stateful_graph_controller(path: Path, route: dict, marker: Path) -> None:
     )
 
 
+class FixtureEnvironmentTests(unittest.TestCase):
+    def test_empty_overrides_preserve_native_child_environment(self) -> None:
+        # Seed the empty entries at process creation. Assigning them here
+        # through os.environ would already lose them on Windows.
+        env = {"FIXTURE_EMPTY": "", "FIXTURE_UNRELATED": "", "FIXTURE_TEXT": "original"}
+        if os.name == "nt":
+            env["SystemRoot"] = os.environ["SystemRoot"]
+        script = """
+import json, os, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+from fixture_environment import fixture_environment
+
+keys = ["FIXTURE_EMPTY", "FIXTURE_UNRELATED", "FIXTURE_TEXT", "FIXTURE_NEW"]
+def snapshot():
+    read = "import json, os, sys; print(json.dumps([os.environ.get(k) for k in sys.argv[1:]]))"
+    child = subprocess.check_output([sys.executable, "-I", "-B", "-c", read, *keys], timeout=10)
+    return [[os.environ.get(k) for k in keys], json.loads(child)]
+
+writes = []
+sys.addaudithook(lambda event, args: writes.append(event) if event in ("os.putenv", "os.unsetenv") else None)
+
+def attempt(values):
+    writes.clear()
+    during = None
+    try:
+        with fixture_environment(values):
+            during = snapshot()
+            raise LookupError("fixture sentinel")
+    except (LookupError, ValueError) as error:
+        return [str(error), during, snapshot(), bool(writes)]
+
+print(json.dumps([
+    snapshot(),
+    attempt({"FIXTURE_NEW": "added", "FIXTURE_TEXT": "override"}),
+    attempt({"FIXTURE_NEW": "added", "FIXTURE_TEXT": ""}),
+    attempt({"FIXTURE_NEW": "added", "FIXTURE_EMPTY": "override"}),
+]))
+"""
+        output = subprocess.check_output(
+            [sys.executable, "-I", "-B", "-c", script, str(Path(__file__).resolve().parent)],
+            env=env,
+            timeout=30,
+        )
+        before, ordinary, set_empty, restore_empty = json.loads(output)
+        self.assertEqual(before, [["", "", "original", None]] * 2)
+        for actual, expected in [
+            (restore_empty, ["override", "", "original", "added"]),
+            (set_empty, ["", "", "", "added"]),
+        ]:
+            with self.subTest(expected=expected):
+                if os.name == "nt":
+                    error = "fixture_environment cannot set or restore an empty variable on Windows"
+                    self.assertEqual(actual, [error, None, before, False])
+                else:
+                    self.assertEqual(actual, ["fixture sentinel", [expected] * 2, before, True])
+        self.assertEqual(ordinary, ["fixture sentinel", [["", "", "override", "added"]] * 2, before, True])
+
+
 class GatewayProtocolTests(unittest.TestCase):
     def test_exact_search_limit_is_independent_from_rg_emission_order(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
