@@ -777,14 +777,20 @@ def run_cases(cli, sandbox, env, command, require, cases=None):
             require(refusal.returncode and b"FACT_ID_CONFLICT" in refusal.stderr and digest(db) == before,
                     "incompatible same-slug names were merged")
 
-    def native_declarations(language, statement):
+    def transfer_source(language, statement, *, invariant="paid-once"):
         comments = ("@tag critical", "@capability checkout", "@boundedContext billing",
                     "@contract Receipts_v2: keep the identifier", "@risk duplicate: bill only once",
-                    "@invariant paid-once: " + statement)
+                    f"@invariant {invariant}: {statement}")
+        if language == "rust":
+            return "".join("/// " + s + "\n" for s in comments) + "pub fn transfer() -> u32 { 1 }\n"
+        return "".join("# " + s + "\n" for s in comments) + "def transfer():\n    return 1\n"
+
+    def native_declarations(language, statement):
+        source = transfer_source(language, statement)
         if language == "rust":
             return {"Cargo.toml": '[package]\nname="sample"\nversion="1.0.0"\nedition="2021"\n',
-                    "src/lib.rs": "".join("/// " + s + "\n" for s in comments) + "pub fn transfer() -> u32 { 1 }\n"}
-        return {"billing.py": "".join("# " + s + "\n" for s in comments) + "def transfer():\n    return 1\n"}
+                    "src/lib.rs": source}
+        return {"billing.py": source}
 
     def check_native_markers(language, path):
         files = native_declarations(language, "apply at most once")
@@ -880,7 +886,7 @@ def run_cases(cli, sandbox, env, command, require, cases=None):
                                                  "sym:function:src/lib.rs:transfer", "sym:function:src/value.ts:fee"],
                 "incomplete shared constraint")
         saved = digest(db)
-        write(root / "billing.py", files["billing.py"].replace("paid-once", "Paid_Once"))
+        write(root / "billing.py", transfer_source("python", "do not repeat", invariant="Paid_Once"))
         rejected = command(cli, root, env, "index", "--json")
         require(rejected.returncode and b"FACT_ID_CONFLICT" in rejected.stderr and digest(db) == saved,
                 "same normalized ID silently merged different marker names")
