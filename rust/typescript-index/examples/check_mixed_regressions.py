@@ -108,6 +108,89 @@ def run_cases(cli, sandbox, env, command, require, cases=None):
         result = observe(root, "verify", "diff", "--format", "json", expected=3)
         require(result["verdict"] == "BLOCK" and digest(db) == saved, "stale history authorized a change")
 
+        # A Git deletion has no candidate at HEAD. The old source must actually
+        # have been analyzed, and its own blocking rules must still apply.
+        guarded = "/** @invariant limit: keep values positive */\n" + value
+        root = setup("removed-history", {"src/keep.ts": value, "src/value.ts": guarded})
+        index(root)
+        git(root, "rm", "-q", "src/value.ts")
+        git(root, "commit", "-qm", "remove guarded code")
+        db = index(root)
+        saved = digest(db)
+        result = observe(root, "verify", "diff", "--base", "HEAD^", "--head", "HEAD", "--format", "json", expected=3)
+        require(result["verdict"] == "BLOCK" and result["changedFiles"] == ["src/value.ts"]
+                and [f["rule"] for f in result["findings"] if f["severity"] == "block"]
+                == ["invariant_touched_without_test"] and digest(db) == saved,
+                "a base guard was lost or the deleted file was required at HEAD")
+
+        root = setup("staged-history", {"src/keep.ts": value, "src/value.ts": guarded})
+        write(root / ".semctx/config.json", json.loads((ROOT / "packages/core/src/config-defaults-v1.json").read_bytes()))
+        index(root)
+        git(root, "rm", "-q", "src/value.ts")
+        db = index(root)
+        saved = digest(db)
+        staged = observe(root, "verify", "diff", "--staged", "--format", "json", expected=3)
+        require(staged["verdict"] == "BLOCK" and digest(db) == saved and any(
+            f["rule"] == "invariant_touched_without_test" and f["severity"] == "block"
+            and f["locations"] == [{"file": "src/value.ts"}] for f in staged["findings"]),
+            "staged v1 deletion bypassed base invariant")
+        # A fresh index may include a non-tracked replacement that Git will
+        # not commit. The usual unstaged-diff check does not see this case.
+        write(root / "src/value.ts", guarded)
+        index(root)
+        conflict = observe(root, "verify", "diff", "--staged", "--format", "json", expected=3)
+        require(conflict["verdict"] == "BLOCK"
+                and any(f["rule"] == "index_binding_stale" for f in conflict["findings"]),
+                "an untracked replacement was mistaken for a staged source")
+
+        test = "import { value } from './value';\nvalue();\n"
+        root = setup("renamed-history", {"src/value.ts": value, "src/value.test.ts": test})
+        index(root)
+        git(root, "mv", "src/value.ts", "src/moved.ts")
+        write(root / "src/value.test.ts", test.replace("./value", "./moved"))
+        git(root, "add", "src/value.test.ts")
+        for args in (["--staged"], ["--base", "HEAD^", "--head", "HEAD"]):
+            if "--base" in args:
+                git(root, "commit", "-qm", "move a tested export")
+            db = index(root)
+            saved = digest(db)
+            moved = observe(root, "verify", "diff", *args, "--format", "json")
+            require(moved["verdict"] == "WARN" and moved["changedFiles"] ==
+                    ["src/moved.ts", "src/value.test.ts", "src/value.ts"]
+                    and [t["file"] for t in moved["recommendedTests"]] == ["src/value.test.ts"]
+                    and not any(other["file"] in moved["changedFiles"]
+                                for row in moved.get("coChangedFiles", []) for other in row["coChanged"])
+                    and any(f["rule"] == "analysis_scope_incomplete" and f["severity"] == "warn"
+                            and {"file": "src/value.ts"} in f["locations"] for f in moved["findings"])
+                    and digest(db) == saved, "rename lost Git paths, historical coverage limits or surviving tests")
+
+        patch = sandbox / "unbound.diff"
+        write(patch, git(root, "diff", "--unified=0", "HEAD^", "HEAD") + "\n")
+        supplied = observe(root, "verify", "diff", "--from-file", str(patch), "--format", "json", expected=3)
+        require(supplied["verdict"] == "BLOCK" and any(
+            f["rule"] == "index_binding_stale" for f in supplied["findings"]),
+            "a supplied patch claimed Git preimages")
+
+        root = setup("excluded-history", {**mixed, "src/excluded.ts": value}, ["src/excluded.ts"])
+        git(root, "rm", "-q", "src/excluded.ts")
+        git(root, "commit", "-qm", "remove excluded source")
+        db = index(root)
+        saved = digest(db)
+        refused = command(cli, root, env, "verify", "diff", "--base", "HEAD^", "--head", "HEAD", "--format", "json")
+        require(refused.returncode == 1 and not refused.stdout and digest(db) == saved
+                and b"outside captured compiler scope: src/excluded.ts" in refused.stderr,
+                "a refused historical compiler capture became usable")
+
+        root = setup("excluded-move", {**mixed, "src/keep.ts": value}, ["src/excluded.py"])
+        git(root, "mv", "src/value.ts", "src/excluded.py")
+        git(root, "commit", "-qm", "move outside the selection")
+        index(root)
+        report = observe(root, "verify", "diff", "--base", "HEAD^", "--head", "HEAD", "--format", "json", expected=3)
+        require(report["verdict"] == "BLOCK" and any(
+            f["rule"] == "analysis_scope_incomplete" and f["severity"] == "block"
+            and {"file": "src/value.ts"} in f["locations"] for f in report["findings"]),
+            "an excluded rename destination discharged the old path")
+
     def dirty():
         root = setup("dirty", mixed)
         write(root / "src/value.ts", value.replace("1", "2"))

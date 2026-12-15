@@ -22,6 +22,7 @@ pub(super) fn apply_lost_guards(
     head_rows: &Value,
     changes: &ParsedDiffChanges,
     report: &mut Value,
+    #[cfg(feature = "native-analysis-preview")] removed: &mut super::history::RemovedPaths,
 ) -> Result<(), Failure> {
     // Even an insertion can detach an authored marker from its declaration.
     // Brand-new files alone cannot remove any existing guards.
@@ -73,6 +74,8 @@ pub(super) fn apply_lost_guards(
     let base_diff = compute_range_base(changes, &extracted.rows, head_rows, report, config)
         .map_err(|error| coded("INVALID_TASK_INPUT", error))?;
     merge_lost_findings(report, &base_diff, &extracted.rows, head_rows);
+    #[cfg(feature = "native-analysis-preview")]
+    removed.retain_analyzed(&captured, &extracted);
     Ok(())
 }
 
