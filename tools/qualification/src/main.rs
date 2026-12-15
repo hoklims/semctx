@@ -81,15 +81,36 @@ struct NativeArtifactManifest {
     mcp: PathBuf,
 }
 
+fn direct_kind(path: &Path) -> Result<fs::FileType, String> {
+    let metadata = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // FILE_ATTRIBUTE_REPARSE_POINT also covers junctions and non-symlink redirects.
+        if metadata.file_attributes() & 0x400 != 0 {
+            return Err("reparse point in qualification inventory".into());
+        }
+    }
+    let kind = metadata.file_type();
+    if kind.is_symlink() {
+        return Err("symlink in qualification inventory".into());
+    }
+    Ok(kind)
+}
+
+fn download_root(path: &Path) -> Result<PathBuf, String> {
+    // Drop trailing separators before inspecting the final component. Parent
+    // aliases are supported, but a link at the download root must not resolve.
+    let path: PathBuf = path.components().collect();
+    if !direct_kind(&path)?.is_dir() {
+        return Err("expected qualification directory".into());
+    }
+    path.canonicalize().map_err(|e| e.to_string())
+}
+
 fn unlinked(path: &Path) -> Result<(), String> {
     for ancestor in path.ancestors() {
-        if fs::symlink_metadata(ancestor)
-            .map_err(|e| e.to_string())?
-            .file_type()
-            .is_symlink()
-        {
-            return Err("symlink in native expected artifact path".into());
-        }
+        direct_kind(ancestor)?;
     }
     Ok(())
 }
@@ -153,12 +174,13 @@ fn verify_candidate_artifacts(
         while let Some(dir) = pending.pop() {
             for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
                 let entry = entry.map_err(|e| e.to_string())?;
-                if entry.file_type().map_err(|e| e.to_string())?.is_symlink() {
-                    return Err("symlink expected artifact dependency".into());
-                }
-                if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+                let kind = direct_kind(&entry.path())?;
+                if kind.is_dir() {
                     pending.push(entry.path());
                     continue;
+                }
+                if !kind.is_file() {
+                    return Err("expected a regular artifact dependency".into());
                 }
                 let expected_artifact = artifact(&entry.path())?;
                 if entry.path() == manifest_path {
@@ -199,13 +221,13 @@ fn verify_raw_artifacts(report: &Report, value: &Value, dir: &Path) -> Result<()
         return Err("empty raw inventory".into());
     }
     let directory = dir.join("raw");
-    if !fs::symlink_metadata(&directory).is_ok_and(|entry| entry.is_dir()) {
+    if !direct_kind(&directory).is_ok_and(|kind| kind.is_dir()) {
         return Err("expected raw evidence directory".into());
     }
     let mut files = BTreeSet::new();
     for item in fs::read_dir(&directory).map_err(|e| e.to_string())? {
         let item = item.map_err(|e| e.to_string())?;
-        if !item.file_type().map_err(|e| e.to_string())?.is_file() {
+        if !direct_kind(&item.path()).is_ok_and(|kind| kind.is_file()) {
             return Err("raw evidence must contain regular files only".into());
         }
         let name = item
@@ -266,7 +288,7 @@ fn verify_raw_artifacts(report: &Report, value: &Value, dir: &Path) -> Result<()
 }
 fn verify_reports(options: &BTreeMap<String, PathBuf>) -> Result<Value, String> {
     let expected = plan_id(&required(options, "--plan")?)?;
-    let root = required(options, "--reports")?;
+    let root = download_root(&required(options, "--reports")?)?;
     let mut seen = BTreeSet::new();
     if options
         .get("--runtime")
@@ -278,14 +300,13 @@ fn verify_reports(options: &BTreeMap<String, PathBuf>) -> Result<Value, String> 
     if !native_root.is_absolute() {
         return Err("--native-artifacts must be absolute".into());
     }
-    // Resolve aliases above the distribution root before refusing links inside each OS cell.
-    let native_root = native_root.canonicalize().map_err(|e| e.to_string())?;
+    let native_root = download_root(&native_root)?;
     // Merged artifact downloads must contain exactly the required OS directories.
     let required_hosts = BTreeSet::from(CI_HOSTS.map(str::to_owned));
     let mut distributions = BTreeSet::new();
     for entry in fs::read_dir(&native_root).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
-        if !entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+        if !direct_kind(&entry.path())?.is_dir() {
             return Err("foreign native artifact".into());
         }
         distributions.insert(
@@ -301,14 +322,14 @@ fn verify_reports(options: &BTreeMap<String, PathBuf>) -> Result<Value, String> 
     // Discover one report in each downloaded native-OS artifact, never recursively accept extras.
     for entry in fs::read_dir(&root).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
-        if !entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+        if !direct_kind(&entry.path())?.is_dir() {
             return Err("foreign report artifact".into());
         }
         let dir = entry.path();
         for item in fs::read_dir(&dir).map_err(|e| e.to_string())? {
             let item = item.map_err(|e| e.to_string())?;
             match item.file_name().to_str() {
-                Some("report.json") if item.file_type().map_err(|e| e.to_string())?.is_file() => {}
+                Some("report.json") if direct_kind(&item.path())?.is_file() => {}
                 Some("raw") => {}
                 _ => return Err("unexpected report entry".into()),
             }
@@ -383,10 +404,7 @@ fn artifact_identities(
             if !seen.insert(path.clone()) {
                 continue;
             }
-            let kind = item.file_type().map_err(|e| e.to_string())?;
-            if kind.is_symlink() {
-                return Err("symlink artifact refused".into());
-            }
+            let kind = direct_kind(&path)?;
             if kind.is_dir() {
                 pending.push(path);
             } else if kind.is_file() {
@@ -697,6 +715,61 @@ mod tests {
         let options = native_sample(root.path());
         let result = verify_reports(&options).unwrap();
         assert_eq!(result["os"], json!(["ubuntu-latest", "windows-latest"]));
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn aggregate_refuses_directory_aliases_even_with_the_original_contents() {
+        let root = tempfile::tempdir().unwrap();
+        let options = native_sample(root.path());
+        let reports = &options["--reports"];
+        let native = &options["--native-artifacts"];
+        let raw = reports.join("native-windows-latest/raw/cli.benign.json");
+        let bytes = fs::read(&raw).unwrap();
+        let held = root.path().join("held");
+        for dir in [
+            reports.clone(),
+            reports.join("native-windows-latest"),
+            reports.join("native-windows-latest").join("raw"),
+            native.clone(),
+            native.join("windows-latest"),
+            native.join("windows-latest").join("bin"),
+        ] {
+            fs::rename(&dir, &held).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&held, &dir).unwrap();
+            #[cfg(windows)]
+            {
+                let link = std::process::Command::new("cmd.exe")
+                    .args(["/d", "/c", "mklink", "/J"])
+                    .arg(&dir)
+                    .arg(&held)
+                    .output()
+                    .unwrap();
+                assert!(link.status.success(), "{link:?}");
+            }
+            assert_eq!(fs::read(&raw).unwrap(), bytes);
+            let result = verify_reports(&options);
+            #[cfg(unix)]
+            fs::remove_file(&dir).unwrap();
+            #[cfg(windows)]
+            fs::remove_dir(&dir).unwrap();
+            fs::rename(&held, &dir).unwrap();
+            assert!(result.is_err(), "accepted a directory alias at {dir:?}");
+            assert!(verify_reports(&options).is_ok());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn aggregate_refuses_an_aliased_report_file() {
+        let root = tempfile::tempdir().unwrap();
+        let options = native_sample(root.path());
+        let report = options["--reports"].join("native-ubuntu-latest/report.json");
+        let elsewhere = root.path().join("outside.json");
+        fs::rename(&report, &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &report).unwrap();
+        assert!(verify_reports(&options).is_err());
     }
     #[test]
     fn aggregate_rejects_missing_os() {
