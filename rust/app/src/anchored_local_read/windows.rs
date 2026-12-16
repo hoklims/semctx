@@ -1213,13 +1213,6 @@ impl FeedbackExport {
     }
 }
 
-#[cfg(any(
-    test,
-    all(
-        target_arch = "x86_64",
-        feature = "windows-control-handoff-capture-cli-preview"
-    )
-))]
 pub(crate) fn admitted_repository_root(root: &Path) -> Option<std::path::PathBuf> {
     let canonical = semctx_index_publication::canonical_repository_path(root).ok()?;
     if !ordinary_directory(root)? {
@@ -1231,13 +1224,6 @@ pub(crate) fn admitted_repository_root(root: &Path) -> Option<std::path::PathBuf
     Some(canonical)
 }
 
-#[cfg(any(
-    test,
-    all(
-        target_arch = "x86_64",
-        feature = "windows-control-handoff-capture-cli-preview"
-    )
-))]
 fn directory_identity(path: &Path) -> Option<(u32, u64)> {
     let file = open_directory_anchor(path).ok()?;
     let mut information = BY_HANDLE_FILE_INFORMATION::default();
@@ -1255,13 +1241,6 @@ fn directory_identity(path: &Path) -> Option<(u32, u64)> {
     Some((information.dwVolumeSerialNumber, index))
 }
 
-#[cfg(any(
-    test,
-    all(
-        target_arch = "x86_64",
-        feature = "windows-control-handoff-capture-cli-preview"
-    )
-))]
 fn ordinary_directory(root: &Path) -> Option<bool> {
     if root
         .components()
