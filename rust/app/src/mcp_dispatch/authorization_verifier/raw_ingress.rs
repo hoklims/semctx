@@ -268,6 +268,13 @@ pub(in crate::mcp_dispatch) fn recover(frame: &[u8]) -> Option<RecoveredToolCall
     let Some(raw_request) = raw_request else {
         return invalid();
     };
+    result(decode_request(raw_request)?)
+}
+
+/// Read the request itself, independently of any JSON-RPC envelope. Both
+/// transports must apply the same limits and the same JSON member semantics.
+pub(super) fn decode_request(raw_request: &RawValue) -> Option<Recovery> {
+    let invalid = || Some(Recovery::InvalidArguments);
     let [schema, pin, verified_at, capsule] = match selected(
         raw_request,
         [
@@ -306,11 +313,11 @@ pub(in crate::mcp_dispatch) fn recover(frame: &[u8]) -> Option<RecoveredToolCall
     }
     let mut remaining = ARGUMENT_NODES - 6;
     match materialize(capsule, 2, &mut remaining) {
-        Ok(capsule) => result(Recovery::Decoded(json!({"request":{
+        Ok(capsule) => Some(Recovery::Decoded(json!({"request":{
             "schemaVersion": schema, "expectedAuthorityDescriptorDigest":pin,
             "verifiedAt":verified_at, "capsule":capsule
         }}))),
         Err(Failure::Budget) => invalid(),
-        Err(_) => result(Recovery::InvalidCapsule { pin, verified_at }),
+        Err(_) => Some(Recovery::InvalidCapsule { pin, verified_at }),
     }
 }

@@ -14,6 +14,8 @@ pub(crate) mod altitude_authority;
 
 #[cfg(feature = "mcp-verify-authorization-proof")]
 mod authorization_verifier;
+#[cfg(all(any(unix, windows), feature = "mcp-verify-authorization-proof"))]
+pub(crate) use authorization_verifier::verify_offline;
 mod binding_input;
 #[path = "mcp_cli_compatibility.rs"]
 pub(crate) mod cli_compatibility;
