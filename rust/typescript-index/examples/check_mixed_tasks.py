@@ -387,6 +387,10 @@ def run_task_cases(cli, sandbox, env, command, require, cases=None):
         trace(root, run(root, "status", "--json", expected=3))
         refuse(root, task)
 
+        fresh_root = setup("navigation-fresh", source, partial=True, fresh=True)
+        trace(fresh_root, run(fresh_root, "status", "--json", expected=3))
+        refuse(fresh_root, task)
+
     def unsupported():
         files = {"src/charges.ts": ts, "loose.rs": "pub fn orphan_total() -> usize { 42 }\n"}
         root = setup("unsupported", files, ("typescript", "rust"))

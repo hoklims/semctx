@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { classifyChanges, isDocumentationPath, isValidPath } from "../ci-classify.mjs";
-import { hasPositiveLibtestSummary } from "../ci-rust-product-test.mjs";
+import { hasPositiveLibtestSummary, privateFeatureSuites } from "../ci-rust-product-test.mjs";
 import { readOsBoundaryTests } from "../ci-run-os-boundaries.mjs";
 
 const repoRoot = resolve(import.meta.dir, "../..");
@@ -142,6 +142,13 @@ describe("ci-classify", () => {
     expect(hasPositiveLibtestSummary("test result: FAILED. 1 passed; 1 failed;")).toBe(false);
     const boundaries = readOsBoundaryTests(repoRoot);
     expect(boundaries.length).toBeGreaterThan(50);
+    expect(privateFeatureSuites("crates").map((s) => s.label)).toEqual([
+      "rust/rust-extract/Cargo.toml (semctx-rust-extract --features pinned-wasm)",
+      "rust/typescript-index/Cargo.toml (semctx-typescript-index --features partial-rust)",
+    ]);
+    expect(privateFeatureSuites("app").map((s) => s.label)).toEqual([
+      "rust/app/Cargo.toml (semctx --features native-analysis-preview --bin semctx)",
+    ]);
   });
 
   test("CLI skips git diff resolution for push events even when base commit is absent locally", () => {

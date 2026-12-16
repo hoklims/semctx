@@ -41,6 +41,10 @@ fn native_cli_adapter_records_identity_and_rejects_a_non_product_rust_fixture() 
         Some(std::env::consts::OS)
     );
     assert_eq!(
+        semctx_qualification::lane_host_arch(report["os"].as_str().unwrap()),
+        Some(std::env::consts::ARCH)
+    );
+    assert_eq!(
         report["cases"].as_array().unwrap().len(),
         semctx_qualification::CASES.len()
     );
@@ -79,4 +83,39 @@ fn producer_rejects_an_os_lane_different_from_its_actual_host_before_qualificati
             .contains("does not match observed host OS")
     );
     assert!(report.get("cases").is_none());
+}
+
+#[test]
+fn arm64_lane_is_distinct_from_x86_64_ubuntu_lane() {
+    use semctx_qualification::{HostLane, lane_host_arch, lane_host_os};
+
+    assert_eq!(
+        HostLane::parse("ubuntu-24.04-arm").unwrap(),
+        HostLane::UbuntuArm
+    );
+    assert_eq!(HostLane::UbuntuArm.as_str(), "ubuntu-24.04-arm");
+    assert_eq!(lane_host_os("ubuntu-24.04-arm"), Some("linux"));
+    assert_eq!(lane_host_arch("ubuntu-24.04-arm"), Some("aarch64"));
+    assert_eq!(lane_host_arch("ubuntu-latest"), Some("x86_64"));
+    assert_eq!(lane_host_arch("windows-latest"), Some("x86_64"));
+
+    // Cross-arch lane on the current host must also be refused before qualification.
+    let cross_arch = if std::env::consts::OS == "linux" && std::env::consts::ARCH == "aarch64" {
+        "ubuntu-latest"
+    } else {
+        "ubuntu-24.04-arm"
+    };
+    let observed = Command::new(env!("CARGO_BIN_EXE_semctx-qualification"))
+        .args(["--os", cross_arch])
+        .output()
+        .unwrap();
+    assert_eq!(observed.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&observed.stdout).unwrap();
+    assert_eq!(report["status"], "failed");
+    assert!(
+        report["error"]
+            .as_str()
+            .unwrap()
+            .contains("does not match observed host OS")
+    );
 }

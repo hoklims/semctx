@@ -151,12 +151,14 @@ class BundleEvidence(unittest.TestCase):
             expected = inventory(root)
             outputs = {key: {"path": str(root / key), "sha256": sha} for key, sha in expected.items()}
             report = {"status": "qualified", "host_activation": "not_observed", "cases": [{}] * 13,
-                      "host_os": "linux", "host_arch": "aarch64", "artifacts": list(outputs.values()),
+                      "os": "ubuntu-24.04-arm", "host_os": "linux", "host_arch": "aarch64",
+                      "artifacts": list(outputs.values()),
                       "runtime": {"kind": "native", "cli": outputs["semctx" + SUFFIX],
                                   "mcp": outputs["semctx-mcp" + SUFFIX]}}
             check_report("linux-arm64", root, expected, report)
-            for altered in ({"host_arch": "x86_64"}, {"host_os": "windows"}, {"status": "failed"},
-                            {"cases": report["cases"][:-1]}, {"artifacts": report["artifacts"][1:]},
+            for altered in ({"os": "ubuntu-latest"}, {"host_arch": "x86_64"}, {"host_os": "windows"},
+                            {"status": "failed"}, {"cases": report["cases"][:-1]},
+                            {"artifacts": report["artifacts"][1:]},
                             {"runtime": dict(report["runtime"], mcp=report["runtime"]["cli"])},
                             {"runtime": dict(report["runtime"], kind="interpreter")}):
                 with self.assertRaises(ValueError):
