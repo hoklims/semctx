@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { planForPaths } from "../ci-plan";
 import { HOST_CLI_SPECIFICATION } from "../prove-stable-delivery";
 import { verificationSteps } from "../verify-pr";
 
@@ -183,6 +182,8 @@ const releaseVerificationProblems = (workflow: Workflow): string[] => {
 
 const CHECKOUT =
   "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1";
+const CACHE =
+  "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0";
 const SETUP_PYTHON =
   "actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0";
 const SETUP_BUN =
@@ -193,18 +194,23 @@ const UPLOAD_ARTIFACT =
   "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2";
 const DOWNLOAD_ARTIFACT =
   "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2";
-const REQUIRED_PRODUCERS = ["plan", "gates", "rust-gates", "rust-product-gates"];
-const REQUIRE_PRODUCERS = [
-  'test "$PLAN_RESULT" = "success"',
-  'test "$GATES_RESULT" = "success"',
-  'test "$RUST_RESULT" = "success"',
-  'test "$RUST_PRODUCT_RESULT" = "success"',
-  "",
-].join("\n");
+const REQUIRED_PRODUCERS = [
+  "classify",
+  "contract",
+  "rust-app",
+  "rust-crates",
+  "native-qualify",
+  "bun-tests",
+  "bun-runtime",
+  "tools-core",
+  "tools-r0",
+  "tools-ts7-producer",
+  "tools-ts7-oracles",
+];
 
 describe("CI governance", () => {
   test("uses safe triggers, least privilege, and PR-only cancellation", () => {
-    expect(Object.keys(ciWorkflow.on).sort()).toEqual(["pull_request", "push"]);
+    expect(Object.keys(ciWorkflow.on).sort()).toEqual(["pull_request", "push", "workflow_dispatch"]);
     expect(ciWorkflow.on.pull_request).toBeNull();
     expect(ciWorkflow.on.push).toEqual({ branches: ["main"] });
     expect(ciWorkflow.permissions).toEqual({ contents: "read" });
@@ -214,80 +220,71 @@ describe("CI governance", () => {
     expect(ci).not.toContain("pull_request_target");
   });
 
-  test("selects a bounded matrix from a full-depth immutable diff", () => {
-    const plan = job(ciWorkflow, "plan");
-    const gates = job(ciWorkflow, "gates");
-    const checkout = plan.steps.find((step) =>
+  test("classifies diff scope cleanly and runs contract checks unconditionally", () => {
+    const classify = job(ciWorkflow, "classify");
+    const contract = job(ciWorkflow, "contract");
+    const bunTests = job(ciWorkflow, "bun-tests");
+    const checkout = classify.steps.find((step) =>
       step.uses?.startsWith("actions/checkout@"),
     );
-    const python = gates.steps.find((step) =>
+    const python = contract.steps.find((step) =>
       step.uses?.startsWith("actions/setup-python@"),
     );
-    const bun = gates.steps.find((step) =>
+    const bun = contract.steps.find((step) =>
       step.uses?.startsWith("oven-sh/setup-bun@"),
     );
 
-    expect(plan["runs-on"]).toBe("ubuntu-latest");
-    expect(plan["timeout-minutes"]).toBe(10);
-    expect(plan.steps.find((step) => step.name === "Select required verification lanes")?.run)
-      .toContain("semctx-gates ci-plan --root");
-    expect(gates.needs).toBe("plan");
-    expect(gates.strategy).toEqual({
-      "fail-fast": false,
-      matrix: "${{ fromJSON(needs.plan.outputs.matrix) }}",
-    });
-    expect(gates["runs-on"]).toBe("${{ matrix.os }}");
+    expect(classify["runs-on"]).toBe("ubuntu-latest");
+    expect(classify["timeout-minutes"]).toBe(5);
+    expect(classify.steps.find((step) => step.name === "Classify changed verification scope")?.run)
+      .toContain("node scripts/ci-classify.mjs");
     expect(checkout?.with).toEqual({
       ref: "${{ github.event.pull_request.head.sha || github.sha }}",
       "fetch-depth": 1,
       "persist-credentials": false,
     });
-    const fetchIndex = plan.steps.findIndex((step) => step.name === "Fetch complete plan subjects");
-    const fetch = plan.steps[fetchIndex];
-    expect(fetchIndex).toBeGreaterThan(plan.steps.indexOf(checkout!));
+    const fetchIndex = classify.steps.findIndex((step) => step.name === "Fetch diff subjects");
+    const fetch = classify.steps[fetchIndex];
+    expect(fetchIndex).toBeGreaterThan(classify.steps.indexOf(checkout!));
     expect(fetchIndex).toBeLessThan(
-      plan.steps.findIndex((step) => step.name === "Select required verification lanes"),
+      classify.steps.findIndex((step) => step.name === "Classify changed verification scope"),
     );
     expect(fetch?.env).toEqual({ GH_TOKEN: "${{ github.token }}" });
     expect(fetch?.run).toContain("--unshallow");
     expect(fetch?.run).toContain('"+${SEMCTX_VERIFY_BASE}:refs/semctx/base"');
     expect(fetch?.run).toContain('"+${SEMCTX_VERIFY_HEAD}:refs/semctx/head"');
     expect(fetch?.run).not.toContain("git config");
+    expect(contract.needs).toBe("classify");
+    expect(contract.if).toBeUndefined();
     expect(python?.with?.["python-version"]).toBe("3.10");
     expect(bun?.with?.["bun-version"]).toBe("1.4.3");
     expect(ci).toContain("bun install --frozen-lockfile");
-    expect(gates.steps.find((step) => step.name === "Run selected verification lane")?.run)
-      .toContain("ci-run --root");
+    expect(bunTests.needs).toBe("classify");
+    expect(bunTests.strategy).toEqual({
+      "fail-fast": false,
+      matrix: "${{ fromJSON(needs.classify.outputs.bun_matrix) }}",
+    });
+    expect(bunTests["runs-on"]).toBe("${{ matrix.os }}");
     expect(ci).not.toContain("bench:index-workers 24 100");
-    expect(gates["timeout-minutes"]).toBe(60);
-    expect(plan.env?.SEMCTX_VERIFY_BASE).toBe(
+    expect(classify.env?.SEMCTX_VERIFY_BASE).toBe(
       "${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}",
     );
-    expect(gates.env?.SEMCTX_VERIFY_BASE).toBe(
-      "${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}",
-    );
-    expect(gates.env?.SEMCTX_CI_SHARD).toBe("${{ matrix.shard }}");
   });
 
-  test("pins third-party actions and exposes one stable required check", () => {
+  test("pins third-party actions and exposes one stable fail-closed required check", () => {
     expect(ci).toContain(CHECKOUT);
+    expect(ci).toContain(CACHE);
     expect(ci).toContain(SETUP_PYTHON);
     expect(ci).toContain(SETUP_BUN);
+    expect(ci).toContain(SETUP_NODE);
+    expect(unpinnedActions(ciWorkflow)).toEqual([]);
     expect(ciWorkflow.jobs["semctx-required"]).toMatchObject({
       name: "semctx-required",
       if: "always()",
       needs: REQUIRED_PRODUCERS,
       "runs-on": "ubuntu-latest",
-      "timeout-minutes": 10,
+      "timeout-minutes": 5,
     });
-    const required = job(ciWorkflow, "semctx-required").steps[0];
-    expect(required?.env).toEqual({
-      PLAN_RESULT: "${{ needs.plan.result }}",
-      GATES_RESULT: "${{ needs.gates.result }}",
-      RUST_RESULT: "${{ needs.rust-gates.result }}",
-      RUST_PRODUCT_RESULT: "${{ needs.rust-product-gates.result }}",
-    });
-    expect(required?.run).toBe(REQUIRE_PRODUCERS);
     expect(ci).not.toMatch(/uses:\s+\S+@v\d/);
   });
 
@@ -295,63 +292,43 @@ describe("CI governance", () => {
     expect(ci).not.toMatch(/T00_NATIVE_(?:CANDIDATE_SHA|REVIEW_SHA256)|t00-windows-milestone/);
   });
 
-  test("refuses wiring mutants that drop the planner or accept skipped gates", () => {
+  test("refuses wiring mutants that drop any producer or weaken fail-closed checks", () => {
     const assertRequired = (source: string) => {
       const workflow = Bun.YAML.parse(source) as Workflow;
       const required = job(workflow, "semctx-required");
       expect(required.if).toBe("always()");
       expect(required.needs).toEqual(REQUIRED_PRODUCERS);
-      expect(required.steps[0]?.run).toBe(REQUIRE_PRODUCERS);
+      const run = required.steps[0]?.run ?? "";
+      for (const label of REQUIRED_PRODUCERS) {
+        expect(run).toContain(`"${label}"`);
+      }
+      expect(run).toContain('if [ "$result" != "success" ]');
+      expect(run).toContain('if [ "$result" != "skipped" ]');
     };
     assertRequired(ci);
     for (const mutant of [
-      ...REQUIRED_PRODUCERS.map(producer => ci.replace(
-        `needs: [${REQUIRED_PRODUCERS.join(", ")}]`,
-        `needs: [${REQUIRED_PRODUCERS.filter(name => name !== producer).join(", ")}]`,
-      )),
-      ci.replace('test "$RUST_RESULT" = "success"', "true"),
-      ci.replace('test "$RUST_PRODUCT_RESULT" = "success"', "true"),
-      ci.replace('test "$GATES_RESULT" = "success"', "true"),
+      ...REQUIRED_PRODUCERS.map((producer) => ci.replace(`      - ${producer}\n`, "")),
+      ci.replace('require_pass "contract" "$CONTRACT_RESULT"', "true"),
+      ci.replace('require_if_enabled "rust-app" "$RUN_RUST_PRODUCT" "$RUST_APP_RESULT"', "true"),
+      ci.replace('require_if_enabled "native-qualify" "$RUN_NATIVE_QUALIFY" "$NATIVE_QUALIFY_RESULT"', "true"),
       ci.replace("name: semctx-required\n    if: always()", "name: semctx-required\n    if: success()"),
     ]) {
+      expect(mutant).not.toBe(ci);
       expect(() => assertRequired(mutant)).toThrow();
     }
   });
 
-  test("archives each selected smoke report with a unique valid artifact name", () => {
-    const gates = job(ciWorkflow, "gates");
-    const upload = gates.steps.find((step) => step.name === "Archive complete worker benchmark report");
-    expect(upload?.if).toBe("matrix.smoke == 'true' && (matrix.shard == '' || startsWith(matrix.shard, '1/'))");
-    expect(upload?.with?.path).toBe("${{ runner.temp }}/worker-report.json");
-    const materialize = gates.steps.find((step) => step.name === "Materialize the observed worker report");
-    expect(materialize?.if).toBe(upload?.if);
-    expect(materialize?.run).toContain('s.action.label === "worker equivalence smoke"');
-    expect(materialize?.run).toContain("JSON.parse(s.outcome.stdout)");
-    expect(gates.steps.indexOf(materialize!)).toBeLessThan(gates.steps.indexOf(upload!));
-    expect(upload?.with?.["if-no-files-found"]).toBe("error");
-    expect(gates.steps.indexOf(upload!)).toBeGreaterThan(
-      gates.steps.findIndex((step) => step.name === "Run selected verification lane"),
+  test("runs CodeQL with PR cancellation, pinned actions, and main/schedule-only Rust analysis", () => {
+    const codeqlSource = read(".github/workflows/codeql.yml");
+    const codeqlWorkflow = Bun.YAML.parse(codeqlSource) as Workflow;
+    expect(unpinnedActions(codeqlWorkflow)).toEqual([]);
+    expect(codeqlWorkflow.concurrency?.["cancel-in-progress"]).toBe(
+      "${{ github.event_name == 'pull_request' }}",
     );
-    for (const paths of [["scripts/test/benchmark-multicore-index.test.ts"], ["package.json"]]) {
-      const plan = planForPaths(paths, () => true);
-      for (const attempt of [1, 2]) {
-        const names = plan.matrix.include.flatMap((lane, index) => {
-          if (lane.smoke !== "true" || (lane.shard !== "" && !lane.shard.startsWith("1/"))) return [];
-          const values: Record<string, string> = {
-            "matrix.os": lane.os, "matrix.shard": lane.shard,
-            "github.run_attempt": String(attempt), "strategy.job-index": String(index),
-          };
-          return [String(upload?.with?.name).replace(/\$\{\{\s*([\w.-]+)\s*\}\}/g, (_match, key: string) => {
-            const value = values[key];
-            if (value === undefined) throw new Error(`unsupported artifact-name expression: ${key}`);
-            return value;
-          })];
-        });
-        expect(names.length).toBe(2);
-        expect(new Set(names).size).toBe(names.length);
-        expect(names.every((name) => /^[\w.-]+$/.test(name))).toBe(true);
-      }
-    }
+    expect(job(codeqlWorkflow, "analyze").strategy?.matrix).toEqual({
+      language: ["actions", "javascript-typescript", "python"],
+    });
+    expect(job(codeqlWorkflow, "analyze-rust").if).toBe("github.event_name != 'pull_request'");
   });
 
   test("removes superseded workflow entry points", () => {
@@ -430,7 +407,7 @@ describe("release governance", () => {
     expect(nav).toBeGreaterThan(0);
     expect(nav).toBeLessThan(steps.findIndex((step) => step.run === releaseVerifier));
     expect(unconditionalReleaseStep(steps[nav]!)).toBe(true);
-    const reference = job(ciWorkflow, "gates").steps.find((step) => step.name === "Provision pinned Rust navigation tests");
+    const reference = job(ciWorkflow, "bun-tests").steps.find((step) => step.name === "Provision pinned Rust navigation tests");
     expect(reference?.run).toBeDefined();
     expect(steps[nav]?.run).toBe(reference?.run);
   });
