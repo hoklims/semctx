@@ -1057,6 +1057,7 @@ mod resume_readiness;
     all(
         target_arch = "x86_64",
         any(
+            feature = "native-only",
             feature = "windows-change-close-verification-proof",
             feature = "windows-mcp-target-propose-proof"
         )

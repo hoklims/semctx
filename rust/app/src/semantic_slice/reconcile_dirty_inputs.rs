@@ -2,6 +2,10 @@ use std::path::Path;
 
 use semctx_canonical::digest_canonical;
 use semctx_git_observation::{git_object_output, read_local_git_blob};
+#[cfg(all(windows, target_arch = "x86_64"))]
+use semctx_index_snapshot::read_held_immutable_index as read_reconciliation_index;
+#[cfg(unix)]
+use semctx_index_snapshot::read_immutable_checkpointed_index as read_reconciliation_index;
 use semctx_verification_state_native::capture_dirty_git_observation;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -11,6 +15,8 @@ const LIMIT: usize = 1024 * 1024;
 #[derive(Clone, Copy)]
 enum ReconciliationSource {
     Unstaged,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    WindowsEdit,
     #[cfg(unix)]
     Staged,
 }
@@ -19,6 +25,8 @@ impl ReconciliationSource {
     fn git(self, root: &Path) -> Option<(Value, Vec<u8>)> {
         match self {
             Self::Unstaged => capture_dirty_git_observation(root).ok(),
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            Self::WindowsEdit => Self::Unstaged.git(root),
             #[cfg(unix)]
             Self::Staged => {
                 semctx_verification_state_native::capture_staged_git_observation(root).ok()
@@ -29,6 +37,10 @@ impl ReconciliationSource {
     fn sql(self, root: &Path, _path: &str) -> Option<Value> {
         match self {
             Self::Unstaged => semctx_sql_index::capture(root).ok(),
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            Self::WindowsEdit => {
+                semctx_sql_index::capture_unstaged_sql_reconciliation(root, _path).ok()
+            }
             #[cfg(unix)]
             Self::Staged => semctx_sql_index::capture_staged_sql_reconciliation(root, _path).ok(),
         }
@@ -45,6 +57,8 @@ impl ReconciliationSource {
             Self::Unstaged => {
                 semctx_index_publication::observe_publication_git(root, status, patch).ok()
             }
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            Self::WindowsEdit => Self::Unstaged.working(root, status, patch, _path),
             #[cfg(unix)]
             Self::Staged => semctx_index_publication::observe_staged_sql_reconciliation_git(
                 root, status, patch, _path,
@@ -93,6 +107,30 @@ fn dirty_current_diff(root: &Path, source: ReconciliationSource) -> Option<Value
     {
         return None;
     }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let patch = match source {
+        ReconciliationSource::WindowsEdit => {
+            match semctx_sql_index::sql_reconciliation_diff(root, path, head).ok()? {
+                semctx_sql_index::SqlReconciliationDiff::Modified(patch) => patch,
+                _ => return None,
+            }
+        }
+        _ => git_bytes(
+            root,
+            &[
+                "diff",
+                "--binary",
+                "--full-index",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                head,
+                "--",
+                ".",
+            ],
+        )?,
+    };
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
     let patch = git_bytes(
         root,
         &[
@@ -221,7 +259,7 @@ fn no_verification_state(root: &Path) -> bool {
 enum GenerationCheck {
     #[cfg(feature = "handoff-explain-preview")]
     Read,
-    #[cfg(unix)]
+    #[cfg(any(unix, all(windows, target_arch = "x86_64")))]
     Capture,
 }
 
@@ -234,8 +272,8 @@ impl GenerationCheck {
                     .ok()?
                     .control_index_snapshot
             }
-            #[cfg(unix)]
-            Self::Capture => semctx_index_snapshot::read_immutable_checkpointed_index(root, |db| {
+            #[cfg(any(unix, all(windows, target_arch = "x86_64")))]
+            Self::Capture => read_reconciliation_index(root, |db| {
                 let (metadata, _) = semctx_index_write::read_checkpointed_generation(db)?;
                 Ok(metadata.get("control_index_snapshot_v1").cloned())
             })
@@ -256,8 +294,8 @@ impl GenerationCheck {
                 let rows = crate::index_record::check_rebuilt_index(root, expected).ok()?;
                 validate().then_some((rows, None))
             }
-            #[cfg(unix)]
-            Self::Capture => semctx_index_snapshot::read_immutable_checkpointed_index(root, |db| {
+            #[cfg(any(unix, all(windows, target_arch = "x86_64")))]
+            Self::Capture => read_reconciliation_index(root, |db| {
                 let (metadata, raw) = semctx_index_write::read_checkpointed_generation(db)?;
                 let rows =
                     crate::index_record::validate_sql_v2_generation(&metadata, raw, expected)?;
@@ -299,6 +337,33 @@ pub(in crate::semantic_slice) fn reconstruct_capture_facts(root: &Path) -> Optio
     )
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) fn reconstruct_cli_facts(root: &Path, task_id: &str) -> Option<Value> {
+    use crate::anchored_local_read::windows::resume_database::HeldDatabase;
+
+    // Keep the checkpoint and its parents pinned across both generation and task reads.
+    let database = HeldDatabase::open(root).ok()?;
+    let canonical = semctx_index_publication::canonical_repository_path(root).ok()?;
+    database
+        .read(root, || {
+            let facts = reconstruct_facts(
+                &canonical,
+                GenerationCheck::Capture,
+                Some(task_id),
+                ReconciliationSource::WindowsEdit,
+            );
+            if semctx_index_publication::canonical_repository_path(root)
+                .ok()
+                .as_ref()
+                != Some(&canonical)
+            {
+                return Ok(None);
+            }
+            Ok(facts)
+        })
+        .ok()?
+}
+
 #[cfg(unix)]
 pub(super) fn reconstruct_cli_facts(root: &Path, task_id: &str) -> Option<Value> {
     reconstruct_facts(
@@ -330,29 +395,7 @@ pub(super) fn reconstruct_cli_facts(root: &Path, task_id: &str) -> Option<Value>
     })
 }
 
-fn reconstruct_facts(
-    root: &Path,
-    generation: GenerationCheck,
-    task_id: Option<&str>,
-    source: ReconciliationSource,
-) -> Option<Value> {
-    if !no_verification_state(root) {
-        return None;
-    }
-    #[cfg(unix)]
-    let staged_index = match source {
-        ReconciliationSource::Unstaged => None,
-        ReconciliationSource::Staged => {
-            Some(crate::anchored_local_read::read_git_index(root).ok()?)
-        }
-    };
-    let patch = dirty_current_diff(root, source)?;
-    let changed_path = patch["changedPath"].as_str()?;
-    let git = source.git(root)?;
-    let head = git.0["headCommit"].as_str()?;
-    if patch["headCommit"] != head {
-        return None;
-    }
+fn committed_draft(root: &Path, head: &str) -> Option<(source_tree::ModelInputs, Value)> {
     let inputs = source_tree::capture(root).ok()?;
     if inputs.active.is_some() {
         return None;
@@ -401,8 +444,10 @@ fn reconstruct_facts(
             .as_str();
         require_committed_source(root, head, path, source)?;
     }
+    Some((inputs, model))
+}
 
-    let current = source.sql(root, changed_path)?;
+fn require_default_config(current: &Value) -> Option<()> {
     let mut config = current["config"].clone();
     config.as_object_mut()?.shift_remove("repositoryRoot");
     let semctx_config_projection::ConfigProjection::Parsed(default) =
@@ -415,6 +460,141 @@ fn reconstruct_facts(
     if config != default.into_json() {
         return None;
     }
+    Some(())
+}
+
+fn rebuilt_sql(
+    root: &Path,
+    generation: &GenerationCheck,
+    head: &str,
+    pristine: &Value,
+    model: &Value,
+) -> Option<(Value, semctx_sql_index::PreparedIndex)> {
+    let indexed: Value = serde_json::from_str(&generation.indexed_snapshot(root)?).ok()?;
+    let captured_at = indexed["capturedAt"]
+        .as_str()
+        .filter(|text| crate::index_read::canonical_recorded_time(text))?;
+    let version = crate::index_read::tool_version()?;
+    let stored = semctx_sql_index::reconstruct_authored_clean_index(
+        root,
+        pristine,
+        captured_at,
+        &version,
+        model,
+    )
+    .ok()?;
+    if stored.seal["indexedHeadCommit"] != head || indexed["attestationSetHash"] != Value::Null {
+        return None;
+    }
+    Some((indexed, stored))
+}
+
+// A checkout warning on an empty patch is evidence only after every
+// warned path and selected byte is verified against HEAD and the complete index is rebuilt.
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn verify_warned_committed_paths(root: &Path, head: &str, warned: &[String]) -> Option<()> {
+    let canonical = semctx_index_publication::canonical_repository_path(root).ok()?;
+    for rel in warned {
+        let segments: Vec<&str> = rel.split('/').collect();
+        let (name, directories) = segments.split_last()?;
+        let bytes = crate::anchored_local_read::windows::read_bounded(
+            &canonical,
+            directories,
+            name,
+            LIMIT as u64,
+        )
+        .ok()??;
+        let text = std::str::from_utf8(&bytes).ok()?;
+        require_committed_source(root, head, rel, text)?;
+    }
+    Some(())
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) fn restored_capture(root: &Path, path: &str, warned: &[String]) -> Option<Value> {
+    use semctx_sql_index::SqlReconciliationDiff;
+    use semctx_verification_state_native::capture_recordable_git_observation;
+    if warned.is_empty() {
+        return None;
+    }
+    let canonical = semctx_index_publication::canonical_repository_path(root).ok()?;
+    let git = capture_recordable_git_observation(&canonical).ok()?;
+    if !git.1.is_empty() || !no_verification_state(&canonical) {
+        return None;
+    }
+    let head = git.0["headCommit"].as_str()?;
+    verify_warned_committed_paths(&canonical, head, warned)?;
+    let (inputs, model) = committed_draft(&canonical, head)?;
+    let sql = semctx_sql_index::capture_restored_sql_reconciliation(&canonical, path).ok()?;
+    require_default_config(&sql)?;
+    let [file] = sql["files"].as_array()?.as_slice() else {
+        return None;
+    };
+    if file["relPath"] != path || sql["trackedPatch"] != json!([]) {
+        return None;
+    }
+    require_committed_source(&canonical, head, path, file["content"].as_str()?)?;
+    let generation = GenerationCheck::Capture;
+    let (indexed, stored) = rebuilt_sql(&canonical, &generation, head, &sql, &model)?;
+    let (rows, _) = generation.read(&canonical, &stored, None, || {
+        semctx_index_publication::canonical_repository_path(root)
+            .ok()
+            .as_ref()
+            == Some(&canonical)
+            && no_verification_state(&canonical)
+            && source_tree::capture(&canonical).ok().as_ref() == Some(&inputs)
+            && capture_recordable_git_observation(&canonical).ok().as_ref() == Some(&git)
+            && semctx_sql_index::sql_reconciliation_diff(&canonical, path, head).ok()
+                == Some(SqlReconciliationDiff::CheckoutWarning(warned.to_vec()))
+            && verify_warned_committed_paths(&canonical, head, warned).is_some()
+            && semctx_sql_index::capture_restored_sql_reconciliation(&canonical, path)
+                .ok()
+                .as_ref()
+                == Some(&sql)
+    })?;
+    let config_hash =
+        digest_canonical(&json!({"domain":"SEMCTX_ANALYZER_CONFIG_V1","config":sql["config"]}))
+            .ok()?;
+    let index_seal = digest_canonical(
+        &json!({"domain":"SEMCTX_RECONCILIATION_INDEX_V1","indexedSnapshot":indexed}),
+    )
+    .ok()?;
+    super::assemble_capture(
+        &model,
+        rows,
+        &stored.seal,
+        stored.metadata,
+        config_hash,
+        index_seal,
+    )
+}
+
+fn reconstruct_facts(
+    root: &Path,
+    generation: GenerationCheck,
+    task_id: Option<&str>,
+    source: ReconciliationSource,
+) -> Option<Value> {
+    if !no_verification_state(root) {
+        return None;
+    }
+    #[cfg(unix)]
+    let staged_index = match source {
+        ReconciliationSource::Unstaged => None,
+        ReconciliationSource::Staged => {
+            Some(crate::anchored_local_read::read_git_index(root).ok()?)
+        }
+    };
+    let patch = dirty_current_diff(root, source)?;
+    let changed_path = patch["changedPath"].as_str()?;
+    let git = source.git(root)?;
+    let head = git.0["headCommit"].as_str()?;
+    if patch["headCommit"] != head {
+        return None;
+    }
+    let (inputs, model) = committed_draft(root, head)?;
+    let current = source.sql(root, changed_path)?;
+    require_default_config(&current)?;
     let mut pristine = current.clone();
     let mut files = pristine["files"].as_array_mut()?.iter_mut();
     let file = files.find(|file| file["relPath"] == patch["changedPath"])?;
@@ -443,22 +623,7 @@ fn reconstruct_facts(
     pristine["gitStatus"] = json!(clean_status.as_bytes());
     pristine["trackedPatch"] = json!([]);
 
-    let indexed: Value = serde_json::from_str(&generation.indexed_snapshot(root)?).ok()?;
-    let captured_at = indexed["capturedAt"]
-        .as_str()
-        .filter(|text| crate::index_read::canonical_recorded_time(text))?;
-    let version = crate::index_read::tool_version()?;
-    let stored = semctx_sql_index::reconstruct_authored_clean_index(
-        root,
-        &pristine,
-        captured_at,
-        &version,
-        &model,
-    )
-    .ok()?;
-    if stored.seal["indexedHeadCommit"] != head || indexed["attestationSetHash"] != Value::Null {
-        return None;
-    }
+    let (indexed, stored) = rebuilt_sql(root, &generation, head, &pristine, &model)?;
     let (rows, frame) = generation.read(root, &stored, task_id, || true)?;
     let mut graph = crate::mcp_dispatch::control_graph::project(&rows, Some(&model["nodes"][0]))?;
     graph["unsupported"] = json!([{
