@@ -78,10 +78,32 @@ pub(super) fn apply_lost_guards(
         "config": base_config,
         "workers": 1,
     });
-    let captured = backend::capture(&request).map_err(|error| coded("ANALYSIS_FAILED", error))?;
-    check_excluded_assets(&names_only, &captured.request, &captured.manifest)?;
-    let extracted =
-        backend::extract(&captured.request).map_err(|error| coded("ANALYSIS_FAILED", error))?;
+    #[cfg(feature = "native-analysis-preview")]
+    let (captured, extracted) = {
+        let engine = backend::pinned().map_err(|error| coded("ANALYSIS_FAILED", error))?;
+        let mut check_error = None;
+        let result = engine.capture_and_extract_immutable(&request, |captured| {
+            if let Err(error) =
+                check_excluded_assets(&names_only, &captured.request, &captured.manifest)
+            {
+                let message = error.to_string();
+                check_error = Some(error);
+                return Err(message);
+            }
+            Ok(())
+        });
+        if let Some(error) = check_error {
+            return Err(error);
+        }
+        result.map_err(|error| coded("ANALYSIS_FAILED", error))?
+    };
+    #[cfg(not(feature = "native-analysis-preview"))]
+    let extracted = {
+        let captured =
+            backend::capture(&request).map_err(|error| coded("ANALYSIS_FAILED", error))?;
+        check_excluded_assets(&names_only, &captured.request, &captured.manifest)?;
+        backend::extract(&captured.request).map_err(|error| coded("ANALYSIS_FAILED", error))?
+    };
     let base_diff = compute_range_base(changes, &extracted.rows, head_rows, report, config)
         .map_err(|error| coded("INVALID_TASK_INPUT", error))?;
     merge_lost_findings(report, &base_diff, &extracted.rows, head_rows);

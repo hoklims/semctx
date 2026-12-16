@@ -179,6 +179,11 @@ impl Evidence {
         self.binding && self.native.is_some()
     }
 
+    #[cfg(feature = "native-analysis-preview")]
+    pub(super) fn reproduced_by_compiler(&self) -> bool {
+        self.binding && matches!(self.native, Some(NativeReplay::Compiler { .. }))
+    }
+
     pub(super) fn for_snapshot(
         binding: bool,
         _plane: &Value,

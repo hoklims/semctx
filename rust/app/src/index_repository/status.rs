@@ -131,6 +131,17 @@ pub(super) fn observe_with_stale_gate(
     observe_detailed(root, ignore_stale_baseline).map(|observed| observed.report)
 }
 
+#[cfg(feature = "native-analysis-preview")]
+#[derive(Clone, Copy)]
+enum CaptureMode<'a> {
+    Bracketed,
+    SingleForReplay,
+    VerifiedReplay {
+        verified_config: &'a Value,
+        verified_input_hash: &'a str,
+    },
+}
+
 pub(super) fn observe_detailed(
     root: &Path,
     ignore_stale_baseline: bool,
@@ -138,6 +149,21 @@ pub(super) fn observe_detailed(
     observe_inputs(root, ignore_stale_baseline, |_| {})
 }
 
+#[cfg(feature = "native-analysis-preview")]
+pub(super) fn observe_for_replay(
+    root: &Path,
+    ignore_stale_baseline: bool,
+    capture: impl FnOnce(GraphInputs),
+) -> Result<ObservedStatus, Failure> {
+    observe_inputs_with_mode(
+        root,
+        ignore_stale_baseline,
+        capture,
+        CaptureMode::SingleForReplay,
+    )
+}
+
+#[cfg(feature = "native-analysis-preview")]
 pub(super) fn require_unchanged(
     root: &Path,
     ignore_stale_baseline: bool,
@@ -145,6 +171,35 @@ pub(super) fn require_unchanged(
     semantic: &str,
 ) -> Result<(), Failure> {
     let after = observe_detailed(root, ignore_stale_baseline)?;
+    if after.report != *before
+        || after.semantic_input_hash.as_deref().unwrap_or_default() != semantic
+    {
+        return Err(super::coded(
+            "GIT_ERROR",
+            "repository changed during native verification",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "native-analysis-preview")]
+pub(super) fn require_unchanged_after_compiler_replay(
+    root: &Path,
+    ignore_stale_baseline: bool,
+    before: &Value,
+    semantic: &str,
+    verified_config: &Value,
+    verified_input_hash: &str,
+) -> Result<(), Failure> {
+    let after = observe_inputs_with_mode(
+        root,
+        ignore_stale_baseline,
+        |_| {},
+        CaptureMode::VerifiedReplay {
+            verified_config,
+            verified_input_hash,
+        },
+    )?;
     if after.report != *before
         || after.semantic_input_hash.as_deref().unwrap_or_default() != semantic
     {
@@ -173,6 +228,21 @@ pub(super) fn observe_inputs(
     ignore_stale_baseline: bool,
     capture: impl FnOnce(GraphInputs),
 ) -> Result<ObservedStatus, Failure> {
+    observe_inputs_with_mode(
+        root,
+        ignore_stale_baseline,
+        capture,
+        #[cfg(feature = "native-analysis-preview")]
+        CaptureMode::Bracketed,
+    )
+}
+
+fn observe_inputs_with_mode(
+    root: &Path,
+    ignore_stale_baseline: bool,
+    capture: impl FnOnce(GraphInputs),
+    #[cfg(feature = "native-analysis-preview")] mode: CaptureMode<'_>,
+) -> Result<ObservedStatus, Failure> {
     let root = semctx_index_publication::canonical_repository_path(root)?;
     let config = match load_config(&root) {
         Ok(config) => config,
@@ -192,6 +262,17 @@ pub(super) fn observe_inputs(
         }
         Err(error) => return Err(error),
     };
+    #[cfg(feature = "native-analysis-preview")]
+    if let CaptureMode::VerifiedReplay {
+        verified_config, ..
+    } = mode
+        && config != *verified_config
+    {
+        return Err(super::coded(
+            "GIT_ERROR",
+            "repository changed during native verification",
+        ));
+    }
     let git = semctx_index_publication::capture_index_git_state(&root)
         .map_err(|error| super::coded("GIT_ERROR", error))?;
     let (semantics, model) = match IndexingSemantics::read_with_model(&root) {
@@ -288,6 +369,13 @@ pub(super) fn observe_inputs(
     } else {
         None
     };
+    #[cfg(feature = "native-analysis-preview")]
+    if matches!(mode, CaptureMode::VerifiedReplay { .. }) && (sql.is_some() || authored.is_some()) {
+        return Err(super::coded(
+            "GIT_ERROR",
+            "repository changed during native verification",
+        ));
+    }
     let read = |config: Value| {
         #[cfg(feature = "native-analysis-preview")]
         if let Some(paths) = &sql {
@@ -307,6 +395,17 @@ pub(super) fn observe_inputs(
         let request = json!({"schemaVersion": 1, "operation": "capture", "config": config, "workers": "auto"});
         backend::capture(&request).map(|capture| (capture.input_hash.clone(), Some(capture)))
     };
+    #[cfg(feature = "native-analysis-preview")]
+    let (input_hash, captured) = match mode {
+        CaptureMode::VerifiedReplay {
+            verified_input_hash,
+            ..
+        } => (verified_input_hash.to_owned(), None),
+        CaptureMode::Bracketed | CaptureMode::SingleForReplay => {
+            read(config.clone()).map_err(|error| super::coded("INVALID_TASK_INPUT", error))?
+        }
+    };
+    #[cfg(not(feature = "native-analysis-preview"))]
     let (input_hash, captured) =
         read(config.clone()).map_err(|error| super::coded("INVALID_TASK_INPUT", error))?;
     let current = ObservedInputs {
@@ -326,16 +425,38 @@ pub(super) fn observe_inputs(
     let attestation_set_hash = indexed.attestation_set_hash.clone();
     let seal = assemble_seal(&SealInput { current, indexed })
         .map_err(|error| format!("invalid control seal: {error:?}"))?;
-    let (after_hash, after) =
-        read(load_config(&root)?).map_err(|error| super::coded("GIT_ERROR", error))?;
-    semantics
-        .require_current(&root)
-        .map_err(|error| super::coded("GIT_ERROR", error))?;
     fn candidates(capture: &semctx_typescript_index::CapturedAnalysisInputs) -> &Value {
         &capture.request["discovery"]["candidates"]
     }
+    #[cfg(feature = "native-analysis-preview")]
+    let (after_hash, after, capture_mismatch) = match mode {
+        CaptureMode::VerifiedReplay { .. } => {
+            let current_config = load_config(&root)?;
+            (input_hash.clone(), None, current_config != config)
+        }
+        CaptureMode::SingleForReplay if captured.is_some() => {
+            let current_config = load_config(&root)?;
+            (input_hash.clone(), captured, current_config != config)
+        }
+        CaptureMode::Bracketed | CaptureMode::SingleForReplay => {
+            let (after_hash, after) =
+                read(load_config(&root)?).map_err(|error| super::coded("GIT_ERROR", error))?;
+            let mismatch = after.as_ref().map(candidates) != captured.as_ref().map(candidates);
+            (after_hash, after, mismatch)
+        }
+    };
+    #[cfg(not(feature = "native-analysis-preview"))]
+    let (after_hash, capture_mismatch) = {
+        let (after_hash, after) =
+            read(load_config(&root)?).map_err(|error| super::coded("GIT_ERROR", error))?;
+        let mismatch = after.as_ref().map(candidates) != captured.as_ref().map(candidates);
+        (after_hash, mismatch)
+    };
+    semantics
+        .require_current(&root)
+        .map_err(|error| super::coded("GIT_ERROR", error))?;
     if after_hash != input_hash
-        || after.as_ref().map(candidates) != captured.as_ref().map(candidates)
+        || capture_mismatch
         || semctx_index_publication::capture_index_git_state(&root)
             .map_err(|error| super::coded("GIT_ERROR", error))?
             != git

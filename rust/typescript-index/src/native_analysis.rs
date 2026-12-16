@@ -180,6 +180,35 @@ impl PinnedPreview {
         decoded_analysis(response, true)
     }
 
+    /// Capture and extract an already-isolated private snapshot (such as a
+    /// materialized Git merge-base checkout) in a single pinned transaction.
+    /// Must never be called on a live working tree because post-extraction
+    /// re-verification re-reads the discovered inputs rather than repeating
+    /// compiler discovery. `before_extract` runs before compilation starts.
+    pub fn capture_and_extract_immutable(
+        &self,
+        request: &Value,
+        before_extract: impl FnOnce(&CapturedAnalysisInputs) -> Result<(), String>,
+    ) -> Result<(CapturedAnalysisInputs, ExtractedAnalysis), String> {
+        let mut decoded = None;
+        let (_, analysis) = crate::protocol::process_immutable_extract(
+            request,
+            &self.bundle,
+            self.identity(),
+            |observed| {
+                let response =
+                    serde_json::from_value(observed.clone()).map_err(|e| e.to_string())?;
+                let captured = decoded_capture(response, request)?;
+                before_extract(&captured)?;
+                decoded = Some(captured);
+                Ok(())
+            },
+        )?;
+        let captured = decoded.ok_or("missing captured immutable inputs")?;
+        let response = serde_json::from_value(analysis).map_err(|e| e.to_string())?;
+        Ok((captured, decoded_analysis(response, true)?))
+    }
+
     pub fn reproject_workspace(
         &self,
         current: &CapturedAnalysisInputs,
