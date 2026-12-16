@@ -197,11 +197,18 @@ pub(crate) mod reconcile_clean;
 
 #[cfg(all(
     feature = "native-only",
-    any(unix, feature = "windows-handoff-explain-preview")
+    any(
+        unix,
+        all(windows, target_arch = "x86_64"),
+        feature = "windows-handoff-explain-preview"
+    )
 ))]
 #[path = "reconcile_dirty_inputs.rs"]
 pub(in crate::semantic_slice) mod reconcile_dirty_inputs;
 
-#[cfg(all(unix, feature = "native-only"))]
+#[cfg(all(
+    feature = "native-only",
+    any(unix, all(windows, target_arch = "x86_64"))
+))]
 #[path = "reconcile_dirty.rs"]
 pub(crate) mod reconcile_dirty;

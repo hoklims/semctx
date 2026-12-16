@@ -15,6 +15,12 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub use acquire::{
+    SqlReconciliationDiff, capture_restored_sql_reconciliation,
+    capture_unstaged_sql_reconciliation, sql_reconciliation_diff,
+};
+
 #[cfg(any(unix, windows))]
 pub use acquire::revalidate_sql_v2_local_inventory;
 pub use acquire::{

@@ -12,6 +12,9 @@ use std::time::Duration;
 
 #[path = "index_repository/control_graph.rs"]
 mod control_graph;
+#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[path = "index_repository/reconcile_sql.rs"]
+mod reconcile_sql;
 #[path = "index_repository/record.rs"]
 mod record;
 #[path = "index_repository/semantic_check.rs"]

@@ -134,7 +134,12 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         }
         read().filter(|current| current == &bytes)?;
         let bundle = &value["planningBundle"];
-        let report = reconcile_clean::clean_report(&root, bundle)?;
+        let report = reconcile_clean::clean_report(&root, bundle);
+        #[cfg(target_arch = "x86_64")]
+        let report = report.or_else(|| {
+            crate::semantic_slice::verify::reconciliation::reconcile_dirty::report(&root, bundle)
+        });
+        let report = report?;
         read().filter(|current| current == &bytes)?;
         println!("{}", canonical_json(&report).ok()?);
         return Some(if report["terminalStatus"] == "REALIZED" {

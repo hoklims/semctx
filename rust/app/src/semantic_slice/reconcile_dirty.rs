@@ -4,6 +4,7 @@ use semctx_canonical::{canonical_json, digest_canonical};
 use serde_json::{Map, Value, json};
 
 #[cfg(all(
+    unix,
     feature = "handoff-explain-preview",
     feature = "control-handoff-capture-cli-preview"
 ))]
@@ -176,6 +177,7 @@ fn domain_hash(domain: &str, value: &Value) -> Option<String> {
 }
 
 #[cfg(all(
+    unix,
     feature = "handoff-explain-preview",
     feature = "control-handoff-capture-cli-preview"
 ))]

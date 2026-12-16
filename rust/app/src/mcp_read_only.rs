@@ -100,7 +100,17 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
                 use crate::semantic_slice::verify::reconciliation;
 
                 let report = reconciliation::reconcile_clean::clean_report(root, &request);
-                #[cfg(all(unix, feature = "native-only", feature = "reconcile-diff-preview"))]
+                #[cfg(all(
+                    feature = "native-only",
+                    any(
+                        all(unix, feature = "reconcile-diff-preview"),
+                        all(
+                            windows,
+                            target_arch = "x86_64",
+                            feature = "windows-reconcile-diff-preview"
+                        )
+                    )
+                ))]
                 let report =
                     report.or_else(|| reconciliation::reconcile_dirty::report(root, &request));
                 report
