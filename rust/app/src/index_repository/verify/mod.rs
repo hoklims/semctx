@@ -2,6 +2,7 @@ mod guards;
 #[cfg(feature = "native-analysis-preview")]
 mod history;
 mod launchers;
+mod observations;
 mod qualified;
 mod record;
 mod source;
@@ -343,20 +344,32 @@ fn execute_verify_inner(
             .as_deref()
             .filter(|_| !removed.is_empty())
     });
-    if let Some(merge_base) = base {
-        guards::apply_lost_guards(
-            &root,
-            &config,
-            merge_base,
-            &rows,
-            &parsed,
-            report,
-            #[cfg(feature = "native-analysis-preview")]
-            &mut removed,
-        )?;
-    }
-
-    let observed_status = status::observe_detailed(&root, recovery_mode)?;
+    let independent_range = cfg!(feature = "native-analysis-preview")
+        && !recovery_mode
+        && resolved.range.is_some()
+        && resolved.provenance == source::Provenance::Proven
+        && base.is_some()
+        && config.get("analysisProfile").is_none()
+        && std::thread::available_parallelism().is_ok_and(|n| n.get() > 1);
+    let observed_status = observations::read(
+        independent_range,
+        || {
+            let Some(merge_base) = base else {
+                return Ok(());
+            };
+            guards::apply_lost_guards(
+                &root,
+                &config,
+                merge_base,
+                &rows,
+                &parsed,
+                report,
+                #[cfg(feature = "native-analysis-preview")]
+                &mut removed,
+            )
+        },
+        || status::observe_detailed(&root, recovery_mode),
+    )?;
     let status_report = &observed_status.report;
     let analyzed_semantic_hash = observed_status
         .semantic_input_hash
