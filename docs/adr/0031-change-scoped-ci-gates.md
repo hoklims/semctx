@@ -172,6 +172,47 @@ composite Action and uploads a report for a known function change. This
 checks dependency resolution on GitHub before tagging. The four platform
 tests on the tag still exercise downloads from the public prerelease.
 
+## Amendment — clean-slate change-scoped CI and build caching (2026-12-15)
+
+After the Rust engine cutover (`main` PR #455, 2026-12-12), PR CI runs took
+48–58 minutes wall-clock (274–380 runner-minutes) because `rust-gates` and
+`rust-product-gates` executed unconditionally on every PR, every `rust/**`
+change fell back to the full 8-shard Bun suite, Cargo/Bun dependencies were
+never cached, and `semctx-gates` was compiled from scratch on every job.
+`CodeQL` added another 23 minutes for Rust analysis on every PR commit.
+
+`.github/workflows/ci.yml` is replaced with a clean-slate, change-scoped
+GitHub Actions architecture while keeping `semctx-required` as the single
+fail-closed required check and preserving `tools/gates` for local `verify:pr`
+and `release.yml`:
+
+- `classify` (`scripts/ci-classify.mjs`, zero-compile Node) inspects the
+  immutable PR diff and enables only affected verification slices, failing
+  closed to the full matrix on empty/invalid diffs, unknown roots, CI/toolchain
+  edits, `push` to `main`, or `workflow_dispatch`.
+- `contract` runs unconditionally on every PR (diff hygiene, compatibility,
+  documentation integrity, `tsc`, ESLint, Ruff, Zizmor, and CI governance tests).
+- `rust/**` PRs run `rust-app`, `rust-crates` (tracking all non-tool manifests
+  with mandatory positive libtest summaries via `scripts/ci-rust-product-test.mjs`),
+  and real black-box CLI/MCP `native-qualify` (`semctx-qualification`) in
+  parallel without replaying the legacy Bun suite or untouched `tools/**` suites.
+- `packages/**`, `apps/**`, and `plugins/**` PRs run six parallel Ubuntu Bun
+  shards plus `bun-runtime` (Python routing, plugin parity, worker equivalence),
+  and trigger `native-qualify` when CLI or analyzer packages change.
+- `tools/gates`, `tools/qualification`, `tools/rust-ts-r0`, and TS7 experimental
+  / oracle crates run in separate parallel jobs (`tools-core`, `tools-r0`,
+  `tools-ts7-producer`, `tools-ts7-oracles`) only when their respective trees
+  change or in full mode.
+- PRs run on `ubuntu-latest` for fast feedback; `push` to `main`,
+  `workflow_dispatch`, and CI/toolchain PRs run both `ubuntu-latest` and
+  `windows-latest` (including three Windows OS-boundary Bun shards).
+- Compilation artifacts (`~/.cargo`, shared `CARGO_TARGET_DIR`, `~/.bun`,
+  `~/.cache/pip`) are cached via pinned `actions/cache`; test results are never
+  cached and every selected test executes fresh on the candidate SHA.
+- `codeql.yml` adds PR cancellation and runs fast languages (`actions`,
+  `javascript-typescript`, `python`) on PRs while running Rust CodeQL on
+  `push: main` and weekly schedule.
+
 ## Amendment — Windows and Linux only (accepted 2026-12-15)
 
 The maintainer limits required product verification to Windows and Linux.
