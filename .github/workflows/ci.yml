@@ -113,6 +113,7 @@ jobs:
             ./scripts/test/rust-gates-wiring.test.ts \
             ./scripts/test/index-routing-inventory.test.ts \
             ./scripts/test/rust-prerequisites.test.ts
+          python -B rust/typescript-index/examples/test_usage_report.py
 
   rust-app:
     needs: classify

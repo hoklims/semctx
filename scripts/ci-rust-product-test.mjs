@@ -41,6 +41,64 @@ export function hasPositiveLibtestSummary(stdout) {
   return false;
 }
 
+export function privateFeatureSuites(scope) {
+  const suites = [];
+  if (scope === "crates" || scope === "all") {
+    suites.push(
+      {
+        label: "rust/rust-extract/Cargo.toml (semctx-rust-extract --features pinned-wasm)",
+        args: [
+          "test",
+          "--locked",
+          "--manifest-path",
+          "rust/rust-extract/Cargo.toml",
+          "--package",
+          "semctx-rust-extract",
+          "--features",
+          "pinned-wasm",
+          "--lib",
+          "--test",
+          "frozen_input",
+          "--test",
+          "recorded_extraction",
+        ],
+      },
+      {
+        label: "rust/typescript-index/Cargo.toml (semctx-typescript-index --features partial-rust)",
+        args: [
+          "test",
+          "--locked",
+          "--manifest-path",
+          "rust/typescript-index/Cargo.toml",
+          "--features",
+          "partial-rust",
+          "--lib",
+          "--test",
+          "preview_protocol",
+        ],
+      },
+    );
+  }
+  if (scope === "app" || scope === "all") {
+    suites.push({
+      label: "rust/app/Cargo.toml (semctx --features native-analysis-preview --bin semctx)",
+      args: [
+        "test",
+        "--locked",
+        "--manifest-path",
+        "rust/app/Cargo.toml",
+        "--features",
+        "native-analysis-preview",
+        "--bin",
+        "semctx",
+        "--",
+        "--test-threads=1",
+      ],
+    });
+  }
+  return suites;
+}
+
 function parseArgs(argv) {
   let scope = "all";
   let root = process.cwd();
@@ -132,5 +190,38 @@ if (process.argv[1]?.endsWith("ci-rust-product-test.mjs")) {
     }
   }
 
-  process.stderr.write(`[rust-product] COMPLETE scope=${scope} members=${executed}\n`);
+  const featureEnv = {
+    ...process.env,
+    SEMCTX_PINNED_RUST_BUILD_INPUT: resolve(root, "packages/rust-analyzer/vendor"),
+  };
+  let featureExecuted = 0;
+  for (const suite of privateFeatureSuites(scope)) {
+    const started = Date.now();
+    process.stderr.write(`[rust-product] START ${suite.label}\n`);
+    const res = spawnSync("cargo", suite.args, {
+      cwd: root,
+      env: featureEnv,
+      encoding: "utf8",
+      maxBuffer: 32 * 1024 * 1024,
+    });
+    if (res.stdout) process.stdout.write(res.stdout);
+    if (res.stderr) process.stderr.write(res.stderr);
+    const elapsed = ((Date.now() - started) / 1000).toFixed(1);
+    if (res.status !== 0) {
+      process.stderr.write(`[rust-product] FAIL (${elapsed}s) ${suite.label}\n`);
+      process.exit(res.status ?? 1);
+    }
+    if (!hasPositiveLibtestSummary(res.stdout ?? "")) {
+      process.stderr.write(
+        `[rust-product] FAIL (${elapsed}s) ${suite.label}: no passing libtest cases observed\n`,
+      );
+      process.exit(1);
+    }
+    featureExecuted += 1;
+    process.stderr.write(`[rust-product] PASS (${elapsed}s) ${suite.label}\n`);
+  }
+
+  process.stderr.write(
+    `[rust-product] COMPLETE scope=${scope} members=${executed} featureSuites=${featureExecuted}\n`,
+  );
 }

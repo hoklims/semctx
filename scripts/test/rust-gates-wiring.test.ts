@@ -195,6 +195,10 @@ function wiringProblems(text: string): string[] {
       problems.push(`tools-r0: missing ${check}`);
     }
   }
+  const contractLines = commands(contract).split("\n").map((line) => line.trim());
+  if (!contractLines.includes("python -B rust/typescript-index/examples/test_usage_report.py")) {
+    problems.push("contract: missing python -B rust/typescript-index/examples/test_usage_report.py");
+  }
 
   const producerCmds = commands(toolsTs7Producer);
   for (const flag of [
