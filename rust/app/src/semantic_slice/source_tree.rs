@@ -323,7 +323,7 @@ pub(crate) fn workspace_artifact(root: &Path, name: &str) -> io::Result<Option<V
     Ok(Some(bytes))
 }
 
-pub(super) fn read_root_artifact(root: &Path, name: &str) -> Option<String> {
+pub(crate) fn read_root_artifact(root: &Path, name: &str) -> Option<String> {
     if !valid_entry_name(name) {
         return None;
     }

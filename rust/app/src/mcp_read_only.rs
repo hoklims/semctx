@@ -114,7 +114,7 @@ pub(crate) fn preview_worker(operation: &OsStr, root: &Path, request: &OsStr) ->
                 )
             }
             "preview_control_plan" => crate::mcp_dispatch::control_plan::report(root, &request),
-            "preview_control_graph" => crate::mcp_dispatch::control_graph::report(root),
+            "preview_control_graph" => crate::mcp_dispatch::control_graph::descriptive_report(root),
             "preview_control_coverage" => {
                 crate::mcp_dispatch::control_coverage::report(root, &request)
             }
