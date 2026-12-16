@@ -2,9 +2,9 @@
 //! This is an ordinary observation, not an admission for qualified-static-v1.
 use crate::{
     CapturedSources,
-    acquire::{normal_root, retain_discovery},
+    acquire::{normal_root, retain_discovery, verify_physical_inventory},
     analyze::run_compiler,
-    preview::{compiler_digest, preview_assets, workspace_projection},
+    preview::{PreviewAssets, compiler_digest, preview_assets, workspace_projection},
     project_batch,
     sidecar::{build_bound_sidecar, manifest_digest},
     text,
@@ -134,6 +134,76 @@ fn nested_workspace_capture_requires_a_selected_typescript_descendant() {
             "{manifest} {path}"
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn revalidate_captured_catches_gitignored_edits_additions_and_deletions_without_compiler() {
+    let bundle = tempfile::tempdir().unwrap();
+    std::fs::write(bundle.path().join("case-mode"), "case-sensitive").unwrap();
+
+    let repo = tempfile::tempdir().unwrap();
+    let root = normal_root(repo.path().canonicalize().unwrap()).unwrap();
+    std::fs::write(root.join(".gitignore"), "ignored.ts\nextra.py\n").unwrap();
+    std::fs::write(root.join("README.txt"), "notes\n").unwrap();
+    let source = "export const value = 1;\n";
+    std::fs::write(root.join("ignored.ts"), source).unwrap();
+
+    let mut config: Value = serde_json::from_str(include_str!(
+        "../../../packages/core/src/config-defaults-v1.json"
+    ))
+    .unwrap();
+    config["repositoryRoot"] = json!(root);
+    let pin = format!("sha256:{}", "a".repeat(64));
+    // In v1, `.gitignore` matches the default `".git"` exclude substring and is
+    // omitted from `candidates` by `repository_discovery`, while `README.txt`
+    // and `ignored.ts` are in `candidates`.
+    let discovery = json!({
+        "files": [{
+            "relPath": "ignored.ts",
+            "absPath": root.join("ignored.ts"),
+            "role": "source",
+            "content": source,
+        }],
+        "candidates": [
+            {
+                "relPath": "README.txt",
+                "language": "unknown",
+                "selectionDecision": "excluded",
+                "analysisOutcome": "not_applicable",
+                "reason": "LEGACY_UNSUPPORTED_EXTENSION",
+            },
+            {
+                "relPath": "ignored.ts",
+                "language": "typescript",
+                "selectionDecision": "selected",
+                "reason": "SELECTED",
+            },
+        ],
+    });
+    let seed = json!({"schemaVersion": 1, "config": config, "workers": 1, "discovery": discovery});
+    let (_, observed) = capture(&seed, Path::new(""), &pin, true, Some(&discovery), true).unwrap();
+    let captured_request = &observed["request"];
+    let manifest = &observed["analysisInputs"]["manifest"];
+
+    // Unchanged physical tree succeeds with zero compiler binary present in bundle.
+    revalidate_captured(captured_request, manifest, bundle.path(), &pin).unwrap();
+
+    // Editing a Git-ignored selected source must fail closed.
+    std::fs::write(root.join("ignored.ts"), "export const value = 2;\n").unwrap();
+    assert!(revalidate_captured(captured_request, manifest, bundle.path(), &pin).is_err());
+    std::fs::write(root.join("ignored.ts"), source).unwrap();
+    revalidate_captured(captured_request, manifest, bundle.path(), &pin).unwrap();
+
+    // Adding a brand-new Git-ignored file must fail closed.
+    std::fs::write(root.join("extra.py"), "x = 1\n").unwrap();
+    assert!(revalidate_captured(captured_request, manifest, bundle.path(), &pin).is_err());
+    std::fs::remove_file(root.join("extra.py")).unwrap();
+    revalidate_captured(captured_request, manifest, bundle.path(), &pin).unwrap();
+
+    // Deleting a captured candidate must fail closed.
+    std::fs::remove_file(root.join("README.txt")).unwrap();
+    assert!(revalidate_captured(captured_request, manifest, bundle.path(), &pin).is_err());
 }
 
 fn validate_request(input: &Value) -> Result<bool> {
@@ -369,50 +439,30 @@ pub fn preview_protocol(input: &Value, bundle: &Path) -> Result<Value> {
     process(input, bundle, None)
 }
 
-pub(crate) fn process(input: &Value, bundle: &Path, pin: Option<&str>) -> Result<Value> {
-    let capturing = validate_request(input)?;
-    if (pin.is_none() || !cfg!(feature = "partial-index"))
-        && (input["operation"] == "capture-partial" || input["nativePreview"]["partial"] == true)
-    {
-        return Err("partial index requires a pinned native compiler".into());
-    }
-    let assets = preview_assets(bundle)?;
-    // Discovery validates the SDK too, but never passes it to the compiler.
-    let sdk_for_extraction = (!capturing).then_some(assets.sdk);
+fn read_case_mode(bundle: &Path) -> Result<bool> {
     let mode = bundle.join("case-mode");
     if !std::fs::symlink_metadata(&mode).is_ok_and(|m| m.is_file() && m.len() <= 24) {
         return Err("explicit case-mode file required".into());
     }
-    let sensitive = match std::fs::read_to_string(mode).as_deref().map(str::trim) {
-        Ok("case-sensitive") => true,
-        Ok("case-insensitive") => false,
-        _ => return Err("explicit case-mode file required".into()),
-    };
-    let artifact = compiler_digest(&assets.compiler)?;
-    if pin.is_some_and(|expected| expected != artifact) {
-        return Err("native compiler does not match the CLI build".into());
+    match std::fs::read_to_string(mode).as_deref().map(str::trim) {
+        Ok("case-sensitive") => Ok(true),
+        Ok("case-insensitive") => Ok(false),
+        _ => Err("explicit case-mode file required".into()),
     }
-    let (retained, observed) = capture(
-        input,
-        &assets.compiler,
-        &artifact,
-        sensitive,
-        input.get("discovery"),
-        pin.is_some(),
-    )?;
-    let Some(sdk) = sdk_for_extraction else {
-        if pin.is_some() && compiler_digest(&assets.compiler)? != artifact {
-            return Err("compiler changed during native capture".into());
-        }
-        return Ok(observed);
-    };
-    if observed["request"] != *input {
-        return Err("CAPTURE_CHANGED_DURING_ANALYSIS".into());
-    }
+}
+
+fn extract_observed(
+    input: &Value,
+    retained: &CapturedSources,
+    observed: &Value,
+    assets: &PreviewAssets,
+    artifact: &str,
+    pinned: bool,
+) -> Result<Value> {
     let batch = if retained.multi_language() && retained.roots.is_empty() {
         None
     } else {
-        let sdk_path = sdk.into_temp_path()?;
+        let sdk_path = assets.sdk.write_temp_path()?;
         let batch = run_compiler(
             &assets.compiler,
             retained.root(),
@@ -420,28 +470,27 @@ pub(crate) fn process(input: &Value, bundle: &Path, pin: Option<&str>) -> Result
                 "--partial-index"
             } else if retained.mixed() {
                 "--ordinary-mixed-index"
-            } else if pin.is_some() {
+            } else if pinned {
                 "--ordinary-index"
             } else {
                 "--batch"
             },
-            &retained,
+            retained,
             Some(&sdk_path),
         )?;
         let sdk: Value =
-            serde_json::from_slice(&std::fs::read(&sdk_path).map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string())?;
-        binding::validate(&batch, &retained, &artifact, &sdk)?;
+            serde_json::from_slice(assets.sdk.as_bytes()).map_err(|e| e.to_string())?;
+        binding::validate(&batch, retained, artifact, &sdk)?;
         Some(batch)
     };
     let layout = retained
         .multi_language()
         .then_some(&observed["request"]["nativePreview"]["layout"]);
     let (mut sidecar, _) = build_bound_sidecar(
-        &retained,
+        retained,
         batch.as_ref(),
         &assets.dialect,
-        &artifact,
+        artifact,
         Some(&input["discovery"]),
         layout,
     )?;
@@ -459,7 +508,7 @@ pub(crate) fn process(input: &Value, bundle: &Path, pin: Option<&str>) -> Result
             project_batch(decoded, true)?
         }
     } else {
-        let root = crate::sidecar::structural_repository(&retained)?;
+        let root = crate::sidecar::structural_repository(retained)?;
         json!({"graph":{"nodes":[root],"edges":[]},"evidence":[],"claims":[]})
     };
     if retained.partial() {
@@ -483,23 +532,153 @@ pub(crate) fn process(input: &Value, bundle: &Path, pin: Option<&str>) -> Result
     } else {
         workspace_projection(repository, retained.package.as_deref(), &rows)?
     };
-    if compiler_digest(&assets.compiler)? != artifact
-        || capture(
-            input,
-            &assets.compiler,
-            &artifact,
-            sensitive,
-            None,
-            pin.is_some(),
-        )?
-        .1 != observed
-        || compiler_digest(&assets.compiler)? != artifact
-    {
-        return Err("CAPTURE_CHANGED_DURING_ANALYSIS".into());
-    }
     Ok(
         json!({"schemaVersion":1,"analysis":{"graph":rows["graph"],"evidence":rows["evidence"],"unresolvedReferences":unresolved},
         "discoveryLedger":sidecar["discoveryLedger"], "sidecar":sidecar,"workspaceProjection":workspace,
         "parallelism":{"requested":input["workers"],"used":1,"mode":"single"}}),
     )
+}
+
+pub(crate) fn process(input: &Value, bundle: &Path, pin: Option<&str>) -> Result<Value> {
+    let capturing = validate_request(input)?;
+    if (pin.is_none() || !cfg!(feature = "partial-index"))
+        && (input["operation"] == "capture-partial" || input["nativePreview"]["partial"] == true)
+    {
+        return Err("partial index requires a pinned native compiler".into());
+    }
+    let assets = preview_assets(bundle)?;
+    let sensitive = read_case_mode(bundle)?;
+    let artifact = compiler_digest(&assets.compiler)?;
+    if pin.is_some_and(|expected| expected != artifact) {
+        return Err("native compiler does not match the CLI build".into());
+    }
+    let (retained, observed) = capture(
+        input,
+        &assets.compiler,
+        &artifact,
+        sensitive,
+        input.get("discovery"),
+        pin.is_some(),
+    )?;
+    if capturing {
+        if pin.is_some() && compiler_digest(&assets.compiler)? != artifact {
+            return Err("compiler changed during native capture".into());
+        }
+        return Ok(observed);
+    }
+    if observed["request"] != *input {
+        return Err("CAPTURE_CHANGED_DURING_ANALYSIS".into());
+    }
+    let result = extract_observed(
+        input,
+        &retained,
+        &observed,
+        &assets,
+        &artifact,
+        pin.is_some(),
+    )?;
+    if capture(
+        input,
+        &assets.compiler,
+        &artifact,
+        sensitive,
+        None,
+        pin.is_some(),
+    )?
+    .1 != observed
+        || compiler_digest(&assets.compiler)? != artifact
+    {
+        return Err("CAPTURE_CHANGED_DURING_ANALYSIS".into());
+    }
+    Ok(result)
+}
+
+/// Capture and extract an already-isolated private snapshot (such as a
+/// materialized Git merge-base checkout) in a single pinned transaction.
+/// Validates the SDK and compiler before discovery, runs `before_extract`
+/// before invoking the compiler for extraction, and re-verifies retained
+/// sources and the compiler digest afterward.
+pub(crate) fn process_immutable_extract(
+    input: &Value,
+    bundle: &Path,
+    pin: &str,
+    before_extract: impl FnOnce(&Value) -> Result<()>,
+) -> Result<(Value, Value)> {
+    let capturing = validate_request(input)?;
+    if !capturing || input["operation"] != "capture" {
+        return Err("immutable extraction requires an ordinary capture request".into());
+    }
+    let assets = preview_assets(bundle)?;
+    let sensitive = read_case_mode(bundle)?;
+    let artifact = compiler_digest(&assets.compiler)?;
+    if pin != artifact {
+        return Err("native compiler does not match the CLI build".into());
+    }
+    let (retained, observed) = capture(input, &assets.compiler, &artifact, sensitive, None, true)?;
+    before_extract(&observed)?;
+    let extract_request = &observed["request"];
+    let result = extract_observed(
+        extract_request,
+        &retained,
+        &observed,
+        &assets,
+        &artifact,
+        true,
+    )?;
+    if capture(
+        extract_request,
+        &assets.compiler,
+        &artifact,
+        sensitive,
+        extract_request.get("discovery"),
+        true,
+    )?
+    .1 != observed
+        || compiler_digest(&assets.compiler)? != artifact
+    {
+        return Err("CAPTURE_CHANGED_DURING_ANALYSIS".into());
+    }
+    Ok((observed, result))
+}
+
+/// Re-read every captured source/configuration file and verify the complete
+/// physical inventory outside `EXCLUDED` (independent of `.gitignore`) against
+/// an already-bound ordinary pinned capture, without spawning the compiler.
+pub(crate) fn revalidate_captured(
+    captured_request: &Value,
+    expected_manifest: &Value,
+    bundle: &Path,
+    pin: &str,
+) -> Result<()> {
+    let capturing = validate_request(captured_request)?;
+    if capturing || captured_request["nativePreview"]["partial"] == true {
+        return Err("revalidation requires an ordinary pinned capture".into());
+    }
+    if captured_request["nativePreview"]["compiler"] != pin
+        || expected_manifest["nativePreview"] != captured_request["nativePreview"]
+    {
+        return Err("native capture binding changed".into());
+    }
+    let sensitive = read_case_mode(bundle)?;
+    let discovery = captured_request
+        .get("discovery")
+        .ok_or("missing discovery in captured request")?;
+    let (_, observed) = capture(
+        captured_request,
+        Path::new(""),
+        pin,
+        sensitive,
+        Some(discovery),
+        true,
+    )?;
+    if observed["request"] != *captured_request
+        || observed["analysisInputs"]["manifest"] != *expected_manifest
+    {
+        return Err("CAPTURE_CHANGED_DURING_ANALYSIS".into());
+    }
+    let root = Path::new(text(&captured_request["config"], "repositoryRoot")?);
+    let candidates = discovery["candidates"]
+        .as_array()
+        .ok_or("missing discovery candidates")?;
+    verify_physical_inventory(root, &captured_request["config"], candidates)
 }

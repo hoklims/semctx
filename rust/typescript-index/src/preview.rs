@@ -39,12 +39,20 @@ pub(crate) struct PreviewAssets {
 pub(crate) struct VerifiedSdk(Vec<u8>);
 
 impl VerifiedSdk {
-    pub(crate) fn into_temp_path(self) -> Result<tempfile::TempPath, String> {
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    pub(crate) fn write_temp_path(&self) -> Result<tempfile::TempPath, String> {
         let mut captured = tempfile::NamedTempFile::new().map_err(|error| error.to_string())?;
         captured
             .write_all(&self.0)
             .map_err(|error| error.to_string())?;
         Ok(captured.into_temp_path())
+    }
+
+    pub(crate) fn into_temp_path(self) -> Result<tempfile::TempPath, String> {
+        self.write_temp_path()
     }
 }
 

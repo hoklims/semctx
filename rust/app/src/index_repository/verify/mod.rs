@@ -368,7 +368,16 @@ fn execute_verify_inner(
                 &mut removed,
             )
         },
-        || status::observe_detailed(&root, recovery_mode),
+        || {
+            #[cfg(feature = "native-analysis-preview")]
+            {
+                status::observe_for_replay(&root, recovery_mode, |_| {})
+            }
+            #[cfg(not(feature = "native-analysis-preview"))]
+            {
+                status::observe_detailed(&root, recovery_mode)
+            }
+        },
     )?;
     let status_report = &observed_status.report;
     let analyzed_semantic_hash = observed_status

@@ -190,6 +190,78 @@ pub(super) fn check_layout(root: &Path, candidates: &[Value], mixed: bool) -> Re
     Ok(())
 }
 
+/// Confirm that the physical file inventory outside `EXCLUDED` still matches
+/// `candidates` exactly (independent of `.gitignore`). Used to revalidate a
+/// prior pinned capture without spawning the compiler again.
+pub(crate) fn verify_physical_inventory(
+    root: &Path,
+    config: &Value,
+    candidates: &[Value],
+) -> Result<(), String> {
+    let expected = candidates
+        .iter()
+        .filter_map(|row| row["relPath"].as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    if expected.len() != candidates.len() {
+        return Err("duplicate or invalid discovery path".into());
+    }
+    let v1_excludes: Vec<String> = if config["version"] == 1 {
+        config["exclude"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(|p| p.replace('*', ""))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    let mut pending = vec![root.to_owned()];
+    let mut entries_checked = 0usize;
+    while let Some(dir) = pending.pop() {
+        for entry in dir.read_dir().map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            entries_checked += 1;
+            if entries_checked > MAX_ENTRIES {
+                return Err("native layout exceeds entry limit".into());
+            }
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| "invalid workspace filename")?;
+            if EXCLUDED.contains(&name.as_str()) {
+                continue;
+            }
+            let path = entry.path();
+            let rel = path.strip_prefix(root).map_err(|e| e.to_string())?;
+            let meta = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+            if meta.file_type().is_symlink() || rel.components().count() > MAX_DEPTH + 1 {
+                return Err("unsupported link or directory depth".into());
+            }
+            if meta.is_dir() {
+                if std::fs::symlink_metadata(path.join(".git")).is_ok() {
+                    return Err("nested Git repository".into());
+                }
+                pending.push(path);
+            } else if meta.is_file() {
+                let rel_text = path_text(rel)?.replace('\\', "/");
+                if !v1_excludes.is_empty() && v1_excludes.iter().any(|p| rel_text.contains(p)) {
+                    continue;
+                }
+                if !expected.contains(rel_text.as_str()) {
+                    return Err(format!("repository inventory changed: {rel_text}"));
+                }
+                seen.insert(rel_text);
+            }
+        }
+    }
+    if seen.len() != expected.len() {
+        return Err("repository inventory changed: candidate missing".into());
+    }
+    Ok(())
+}
+
 fn supported_tsconfig(value: &Value) -> bool {
     let Some(top) = value.as_object() else {
         return false;

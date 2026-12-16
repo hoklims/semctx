@@ -137,3 +137,54 @@ fn qualified_capture_and_noncanonical_requests_are_refused_before_any_compiler()
     );
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }
+
+#[test]
+fn immutable_extract_refuses_non_capture_bad_pin_and_tampered_sdk() {
+    let bundle = tempfile::tempdir().unwrap();
+    let root = bundle.path();
+    let compiler = root.join(format!("semctx-r0-probe{}", std::env::consts::EXE_SUFFIX));
+    fs::write(&compiler, "inert fixture").unwrap();
+    fs::write(root.join("case-mode"), "case-sensitive").unwrap();
+    fs::create_dir(root.join("typescript-sdk")).unwrap();
+    let sdk = root.join("typescript-sdk/sdk-input.json");
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tools/rust-ts-r0/sdk/sdk-input.json");
+    fs::copy(fixture, &sdk).unwrap();
+
+    let engine = PinnedPreview::new(root.to_path_buf(), &"0".repeat(64)).unwrap();
+
+    // Non-ordinary capture operations must be rejected before checking assets.
+    let mut partial = request(root);
+    partial["operation"] = json!("capture-partial");
+    assert_eq!(
+        engine
+            .capture_and_extract_immutable(&partial, |_| Ok(()))
+            .err()
+            .as_deref(),
+        Some("immutable extraction requires an ordinary capture request")
+    );
+
+    // A mismatched compiler pin must fail closed before discovery or callback.
+    let mut callback_called = false;
+    assert_eq!(
+        engine
+            .capture_and_extract_immutable(&request(root), |_| {
+                callback_called = true;
+                Ok(())
+            })
+            .err()
+            .as_deref(),
+        Some("native compiler does not match the CLI build")
+    );
+    assert!(!callback_called);
+
+    // Tampered SDK bytes must still fail closed on SHA-256 mismatch.
+    fs::write(&sdk, "modified SDK").unwrap();
+    assert_eq!(
+        engine
+            .capture_and_extract_immutable(&request(root), |_| Ok(()))
+            .err()
+            .as_deref(),
+        Some("preview SDK digest mismatch")
+    );
+}

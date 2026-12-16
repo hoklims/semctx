@@ -230,6 +230,8 @@ pub(super) struct Observation {
     pub(super) report: Value,
     #[cfg(feature = "native-analysis-preview")]
     pub(super) reproduced: bool,
+    #[cfg(feature = "native-analysis-preview")]
+    compiler_reproduced: bool,
 }
 
 impl Observation {
@@ -238,6 +240,8 @@ impl Observation {
             report,
             #[cfg(feature = "native-analysis-preview")]
             reproduced: false,
+            #[cfg(feature = "native-analysis-preview")]
+            compiler_reproduced: false,
         }
     }
 }
@@ -447,6 +451,8 @@ fn report(
         report,
         #[cfg(feature = "native-analysis-preview")]
         reproduced: evidence.reproduced(),
+        #[cfg(feature = "native-analysis-preview")]
+        compiler_reproduced: evidence.reproduced_by_compiler(),
     })
 }
 
@@ -465,7 +471,8 @@ pub(crate) fn task_graph(
     generation: &semctx_index_write::IndexGeneration,
 ) -> Option<TaskGraph> {
     let mut facts = None;
-    let observed = status::observe_inputs(root, false, |input| facts = Some(input.facts)).ok()?;
+    let observed =
+        status::observe_for_replay(root, false, |input| facts = Some(input.facts)).ok()?;
     let status = &observed.report;
     let seal = &status["freshnessSeal"];
     let meta = generation.metadata();
@@ -544,7 +551,14 @@ pub(super) fn observe_with_status_mode(
     let before = match prior {
         Some(prior) => prior,
         None => {
-            observed = status::observe_detailed(&root, ignore_stale_baseline)?;
+            #[cfg(feature = "native-analysis-preview")]
+            {
+                observed = status::observe_for_replay(&root, ignore_stale_baseline, |_| {})?;
+            }
+            #[cfg(not(feature = "native-analysis-preview"))]
+            {
+                observed = status::observe_detailed(&root, ignore_stale_baseline)?;
+            }
             &observed
         }
     };
@@ -555,7 +569,24 @@ pub(super) fn observe_with_status_mode(
         #[cfg(feature = "native-analysis-preview")]
         allow_working_tree,
     )?;
-    if cfg!(feature = "native-analysis-preview") {
+    #[cfg(feature = "native-analysis-preview")]
+    if let (true, Some(status::LiveCapture::Compiler { inputs, .. })) =
+        (health.compiler_reproduced, before.capture.as_ref())
+    {
+        // The compiler replay just completed a full live post-extraction
+        // discovery and compiler digest check matching `inputs`. Revalidate
+        // the physical inputs (including Git-ignored sources), config, Git
+        // state, semantic inputs, snapshot, and seal equality without
+        // repeating two more compiler discovery spawns.
+        status::require_unchanged_after_compiler_replay(
+            &root,
+            ignore_stale_baseline,
+            &before.report,
+            before.semantic_input_hash.as_deref().unwrap_or_default(),
+            &config,
+            inputs,
+        )?;
+    } else {
         // A commit, edit or semantic change during a compiler replay must
         // invalidate the observation, even if the database did not change.
         status::require_unchanged(
