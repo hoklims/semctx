@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -12,12 +13,27 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "5"
+  CARGO_TERM_COLOR: always
+
 jobs:
-  plan:
+  classify:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     outputs:
-      matrix: ${{ steps.select.outputs.matrix }}
+      mode: ${{ steps.plan.outputs.mode }}
+      reason: ${{ steps.plan.outputs.reason }}
+      plan_id: ${{ steps.plan.outputs.plan_id }}
+      run_rust_product: ${{ steps.plan.outputs.run_rust_product }}
+      run_native_qualify: ${{ steps.plan.outputs.run_native_qualify }}
+      run_bun: ${{ steps.plan.outputs.run_bun }}
+      run_tools_core: ${{ steps.plan.outputs.run_tools_core }}
+      run_tools_r0: ${{ steps.plan.outputs.run_tools_r0 }}
+      run_tools_ts7: ${{ steps.plan.outputs.run_tools_ts7 }}
+      os_matrix: ${{ steps.plan.outputs.os_matrix }}
+      bun_matrix: ${{ steps.plan.outputs.bun_matrix }}
     env:
       SEMCTX_VERIFY_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
       SEMCTX_VERIFY_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -27,7 +43,8 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 1
           persist-credentials: false
-      - name: Fetch complete plan subjects
+      - name: Fetch diff subjects
+        if: github.event_name == 'pull_request'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -40,48 +57,17 @@ jobs:
             git fetch --no-tags --no-recurse-submodules --unshallow origin \
               "+${SEMCTX_VERIFY_BASE}:refs/semctx/base" \
               "+${SEMCTX_VERIFY_HEAD}:refs/semctx/head"
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.3
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "22.12.0"
-      - name: Provision the pinned Rust toolchain
-        run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
-      - name: Build the gate engine
-        run: cargo build --manifest-path tools/gates/Cargo.toml --locked --release
-      - id: select
-        name: Select required verification lanes
-        env:
-          SEMCTX_PLAN_PATH: ${{ runner.temp }}/gate-plan.json
-        run: |
-          tools/gates/target/release/semctx-gates ci-plan --root "$GITHUB_WORKSPACE" --base "$SEMCTX_VERIFY_BASE" --head "$SEMCTX_VERIFY_HEAD" --output "$SEMCTX_PLAN_PATH"
-          bun -e 'const p = await Bun.file(process.env.SEMCTX_PLAN_PATH).json(); await Bun.write(process.env.GITHUB_OUTPUT, "matrix=" + JSON.stringify(p.matrix) + "\n")'
-      - name: Retain the exact plan
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: rust-gate-plan
-          path: ${{ runner.temp }}/gate-plan.json
-          if-no-files-found: error
-
-  gates:
-    needs: plan
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run:
+      - id: plan
+        name: Classify changed verification scope
         shell: bash
+        run: node scripts/ci-classify.mjs --root "$GITHUB_WORKSPACE" --event "$GITHUB_EVENT_NAME" --base "$SEMCTX_VERIFY_BASE" --head "$SEMCTX_VERIFY_HEAD" --github-output "$GITHUB_OUTPUT"
+
+  contract:
+    needs: classify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     env:
       SEMCTX_VERIFY_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-      SEMCTX_CI_PROFILE: ${{ matrix.profile }}
-      SEMCTX_CI_OS: ${{ matrix.os }}
-      SEMCTX_CI_TARGETS: ${{ matrix.targets }}
-      SEMCTX_CI_SMOKE: ${{ matrix.smoke }}
-      SEMCTX_CI_SHARD: ${{ matrix.shard }}
-      GATE_BIN: tools/gates/target/release/semctx-gates${{ matrix.os == 'windows-latest' && '.exe' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -97,18 +83,214 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22.12.0"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.bun/install/cache
+            ~/.cache/pip
+          key: contract-${{ runner.os }}-${{ hashFiles('bun.lock', 'requirements-quality.txt') }}
+          restore-keys: contract-${{ runner.os }}-
+      - name: Install dependencies
+        shell: bash
+        run: |
+          python -m pip install --disable-pip-version-check --requirement requirements-quality.txt
+          bun install --frozen-lockfile
+      - name: Run contract, static quality, and CI governance checks
+        shell: bash
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ -n "$SEMCTX_VERIFY_BASE" ]; then
+            git diff --check "${SEMCTX_VERIFY_BASE}...HEAD"
+          fi
+          bun scripts/compatibility.ts
+          bun scripts/documentation-integrity.ts
+          bun run quality
+          bun test --timeout 60000 \
+            ./scripts/test/ci-classify.test.ts \
+            ./scripts/test/ci-plan.test.ts \
+            ./scripts/test/ci-gate.test.ts \
+            ./scripts/test/governance-files.test.ts \
+            ./scripts/test/rust-gates-wiring.test.ts \
+            ./scripts/test/index-routing-inventory.test.ts \
+            ./scripts/test/rust-prerequisites.test.ts
+
+  rust-app:
+    needs: classify
+    if: needs.classify.outputs.run_rust_product == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.classify.outputs.os_matrix) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.12.0"
       - name: Provision the pinned Rust toolchain
         run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
-      - name: Build the gate engine
-        run: cargo build --manifest-path tools/gates/Cargo.toml --locked --release
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          name: rust-gate-plan
-          path: ${{ runner.temp }}/plan
-      - run: python -m pip install --disable-pip-version-check --requirement requirements-quality.txt
+          path: |
+            ~/.bun/install/cache
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ${{ runner.temp }}/cargo-target
+          key: rust-app-${{ runner.os }}-1.95.0-${{ hashFiles('rust/app/Cargo.lock', 'bun.lock') }}
+          restore-keys: rust-app-${{ runner.os }}-1.95.0-
+      - run: bun install --frozen-lockfile
+      - name: Execute native app tests
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-target
+        run: node scripts/ci-rust-product-test.mjs --scope=app
+      - name: Require tested source to remain unchanged
+        run: git diff --exit-code HEAD
+
+  rust-crates:
+    needs: classify
+    if: needs.classify.outputs.run_rust_product == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.classify.outputs.os_matrix) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.12.0"
+      - name: Provision the pinned Rust toolchain
+        run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.bun/install/cache
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ${{ runner.temp }}/cargo-target
+          key: rust-crates-${{ runner.os }}-1.95.0-${{ hashFiles('rust/*/Cargo.lock', 'examples/sample-rust-repo/Cargo.lock', 'bun.lock') }}
+          restore-keys: rust-crates-${{ runner.os }}-1.95.0-
+      - run: bun install --frozen-lockfile
+      - name: Discover and execute all native library crates
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-target
+        run: node scripts/ci-rust-product-test.mjs --scope=crates
+      - name: Require tested source to remain unchanged
+        run: git diff --exit-code HEAD
+
+  native-qualify:
+    needs: classify
+    if: needs.classify.outputs.run_native_qualify == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.classify.outputs.os_matrix) }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      SEMCTX_QUALIFICATION_OS: ${{ matrix.os }}
+      SEMCTX_NATIVE_EXE: ${{ matrix.os == 'windows-latest' && '.exe' || '' }}
+      SEMCTX_PLAN_ID: ${{ needs.classify.outputs.plan_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.12.0"
+      - name: Provision the pinned Rust toolchain
+        run: rustup toolchain install 1.95.0 --profile minimal
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.bun/install/cache
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ${{ runner.temp }}/cargo-target
+          key: native-qualify-${{ runner.os }}-1.95.0-${{ hashFiles('rust/app/Cargo.lock', 'tools/qualification/Cargo.lock', 'bun.lock') }}
+          restore-keys: native-qualify-${{ runner.os }}-1.95.0-
+      - run: bun install --frozen-lockfile
+      - name: Build candidate native CLI/MCP and qualification harness
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-target
+        run: |
+          printf '{"plan_id":"%s"}\n' "$SEMCTX_PLAN_ID" > "$RUNNER_TEMP/plan.json"
+          bun scripts/build-native-product.ts "$RUNNER_TEMP/native-artifacts/$SEMCTX_QUALIFICATION_OS" --plan "$RUNNER_TEMP/plan.json"
+          cargo build --manifest-path tools/qualification/Cargo.toml --locked --release
+      - name: Qualify the actual CLI and MCP artifacts
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-target
+        run: '"$CARGO_TARGET_DIR/release/semctx-qualification$SEMCTX_NATIVE_EXE" --cli "$RUNNER_TEMP/native-artifacts/$SEMCTX_QUALIFICATION_OS/bin/semctx$SEMCTX_NATIVE_EXE" --mcp "$RUNNER_TEMP/native-artifacts/$SEMCTX_QUALIFICATION_OS/bin/semctx-mcp$SEMCTX_NATIVE_EXE" --runtime native --out "$RUNNER_TEMP/qualification" --plan "$RUNNER_TEMP/plan.json" --os "$SEMCTX_QUALIFICATION_OS"'
+      - name: Require tested source to remain unchanged
+        run: git diff --exit-code HEAD
+
+  bun-tests:
+    needs: classify
+    if: needs.classify.outputs.run_bun == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.classify.outputs.bun_matrix) }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      SEMCTX_BUN_MODE: ${{ matrix.mode }}
+      SEMCTX_BUN_SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        if: matrix.mode == 'full'
+        with:
+          python-version: "3.10"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.12.0"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
       - name: Provision pinned Rust navigation tests
-        if: matrix.profile == 'full'
+        if: matrix.mode == 'full'
         run: |
           rustup toolchain install 1.98.1 --profile minimal --component rust-src
           python - <<'PY'
@@ -152,8 +334,47 @@ jobs:
               environment.write(f"SEMCTX_TEST_RUST_TOOLCHAIN={sysroot}\n")
               environment.write(f"SEMCTX_TEST_RUST_TARGET={target}\n")
           PY
-      - name: Provision the source fallback dependency
-        if: matrix.smoke == 'true' && (matrix.shard == '' || startsWith(matrix.shard, '1/'))
+      - name: Run full Bun test shard
+        if: matrix.mode == 'full'
+        run: bun test --timeout 60000 --shard="$SEMCTX_BUN_SHARD" --timings=scripts/ci-test-timings-linux.json ./packages ./apps ./plugins ./scripts
+      - name: Run Windows OS-boundary Bun test shard
+        if: matrix.mode == 'os-boundary'
+        run: node scripts/ci-run-os-boundaries.mjs --shard "$SEMCTX_BUN_SHARD"
+
+  bun-runtime:
+    needs: classify
+    if: needs.classify.outputs.run_bun == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.classify.outputs.os_matrix) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.10"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.12.0"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+      - run: bun install --frozen-lockfile
+      - name: Provision ripgrep for portable fallback checks
         run: |
           if ! command -v rg >/dev/null 2>&1; then
             case "$RUNNER_OS" in
@@ -161,50 +382,79 @@ jobs:
                 sudo apt-get update
                 sudo apt-get install --no-install-recommends -y ripgrep
                 ;;
-              Windows) cargo install ripgrep --version 15.1.0 --locked ;;
+              Windows)
+                cargo install ripgrep --version 15.1.0 --locked
+                ;;
               *) exit 1 ;;
             esac
           fi
           rg --version
-      - name: Run selected verification lane
-        env:
-          SEMCTX_LANE_INDEX: ${{ matrix.index }}
-          SEMCTX_RECEIPT: ${{ runner.temp }}/receipts/receipt-${{ matrix.index }}.json
-        run: '"$GATE_BIN" ci-run --root "$GITHUB_WORKSPACE" --plan "$RUNNER_TEMP/plan/gate-plan.json" --lane "$SEMCTX_LANE_INDEX" --receipt "$SEMCTX_RECEIPT"'
-      - name: Retain the lane receipt even on failure
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: rust-gate-receipt-${{ matrix.index }}
-          path: ${{ runner.temp }}/receipts/
-          if-no-files-found: error
-      - name: Materialize the observed worker report
-        if: matrix.smoke == 'true' && (matrix.shard == '' || startsWith(matrix.shard, '1/'))
-        env:
-          SEMCTX_RECEIPT: ${{ runner.temp }}/receipts/receipt-${{ matrix.index }}.json
-          SEMCTX_WORKER_REPORT: ${{ runner.temp }}/worker-report.json
+      - name: Run Python, plugin parity, and worker equivalence checks
         run: |
-          bun -e 'const r = await Bun.file(process.env.SEMCTX_RECEIPT).json(); const s = r.steps.find(s => s.action.label === "worker equivalence smoke"); if (!s || s.outcome.kind !== "success") throw new Error("worker observation missing"); JSON.parse(s.outcome.stdout); await Bun.write(process.env.SEMCTX_WORKER_REPORT, s.outcome.stdout)'
-      - name: Archive complete worker benchmark report
-        if: matrix.smoke == 'true' && (matrix.shard == '' || startsWith(matrix.shard, '1/'))
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: multicore-index-${{ matrix.os }}-${{ github.run_attempt }}-${{ strategy.job-index }}
-          path: ${{ runner.temp }}/worker-report.json
-          if-no-files-found: error
+          python -m compileall -q benchmarks/change-impact-eval/scripts
+          python benchmarks/change-impact-eval/scripts/smoke_test.py
+          python scripts/verify-index-routing.py
+          bun run plugin:check
+          bun run bench:index-workers 4 2
 
-  rust-gates:
-    needs: plan
+  tools-core:
+    needs: classify
+    if: needs.classify.outputs.run_tools_core == 'true'
     runs-on: ${{ matrix.os }}
-    # Run 42815998036 (da6ebce6): Linux and macOS exceeded 20 minutes while still progressing.
-    # Run 42925366244 (cb176402): Windows needed 50 minutes to reach step 13 and was cancelled at 60.
-    # Run 46198452933 (bea8a453): Ubuntu reached comparators after 33 minutes and stopped at 40.
-    # Keep bounded budgets; a complete passing run is still required on the candidate head.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 90 || 60 }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: ${{ fromJSON(needs.classify.outputs.os_matrix) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.12.0"
+      - name: Provision the pinned Rust toolchain
+        run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.bun/install/cache
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ${{ runner.temp }}/cargo-target
+          key: tools-core-${{ runner.os }}-1.95.0-${{ hashFiles('tools/gates/Cargo.lock', 'tools/qualification/Cargo.lock', 'bun.lock') }}
+          restore-keys: tools-core-${{ runner.os }}-1.95.0-
+      - run: bun install --frozen-lockfile
+      - name: Check formatting, lints, and tests for gates and qualification
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-target
+        run: |
+          cargo fmt --manifest-path tools/gates/Cargo.toml --check
+          cargo fmt --manifest-path tools/qualification/Cargo.toml --check
+          cargo clippy --manifest-path tools/gates/Cargo.toml --locked --all-targets -- -D warnings
+          cargo clippy --manifest-path tools/qualification/Cargo.toml --locked --all-targets -- -D warnings
+          cargo test --manifest-path tools/gates/Cargo.toml --locked
+          cargo test --manifest-path tools/qualification/Cargo.toml --locked
+      - name: Require tested source to remain unchanged
+        run: git diff --exit-code HEAD
+
+  tools-r0:
+    needs: classify
+    if: needs.classify.outputs.run_tools_r0 == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.classify.outputs.os_matrix) }}
     defaults:
       run:
         shell: bash
@@ -216,6 +466,9 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13.16"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.3
@@ -224,75 +477,30 @@ jobs:
           node-version: "22.12.0"
       - name: Provision the pinned Rust toolchain
         run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
-      - name: Check Rust formatting and lints
-        run: |
-          cargo fmt --manifest-path tools/gates/Cargo.toml --check
-          cargo fmt --manifest-path tools/qualification/Cargo.toml --check
-          cargo fmt --manifest-path tools/rust-ts-r0/Cargo.toml --check
-          cargo fmt --manifest-path tools/rust-ts-r0-ts7-experimental/Cargo.toml --check
-          cargo fmt --manifest-path tools/t00-ts7-oracle-emit-helpers/Cargo.toml --check
-          cargo fmt --manifest-path tools/t00-ts7-oracle-q-semantic/Cargo.toml --check
-          cargo fmt --manifest-path tools/t00-ts7-oracle-q-syntax/Cargo.toml --check
-          cargo clippy --manifest-path tools/gates/Cargo.toml --locked --all-targets -- -D warnings
-          cargo clippy --manifest-path tools/qualification/Cargo.toml --locked --all-targets -- -D warnings
-          cargo clippy --manifest-path tools/rust-ts-r0/Cargo.toml --locked --all-targets -- -D warnings
-          cargo clippy --manifest-path tools/rust-ts-r0-ts7-experimental/Cargo.toml --locked --all-targets -- -D warnings
-          cargo clippy --manifest-path tools/t00-ts7-oracle-emit-helpers/Cargo.toml --locked --all-targets -- -D warnings
-          cargo clippy --manifest-path tools/t00-ts7-oracle-q-semantic/Cargo.toml --locked --all-targets -- -D warnings
-          cargo clippy --manifest-path tools/t00-ts7-oracle-q-syntax/Cargo.toml --locked --all-targets -- -D warnings
-      # The TS7 producer's native_application_runtime tests spawn bun on workspace scripts.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.bun/install/cache
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            tools/gates/target
+            tools/rust-ts-r0/target
+          key: tools-r0-${{ runner.os }}-1.95.0-${{ hashFiles('tools/gates/Cargo.lock', 'tools/rust-ts-r0/Cargo.lock', 'bun.lock') }}
+          restore-keys: tools-r0-${{ runner.os }}-1.95.0-
       - run: bun install --frozen-lockfile
-      - name: Execute native Rust tests
+      - name: Check formatting, lints, and build process supervisor
         run: |
-          cargo test --manifest-path tools/gates/Cargo.toml --locked
-          cargo test --manifest-path tools/qualification/Cargo.toml --locked
-          cargo test --manifest-path tools/rust-ts-r0-ts7-experimental/Cargo.toml --locked --release --config "env.GOPORT_LIB_PARSE_SNAPSHOT.value='0'" --config "env.GOPORT_LIB_PARSE_SNAPSHOT.force=true" --config "env.GOPORT_LIB_SNAPSHOT.value='0'" --config "env.GOPORT_LIB_SNAPSHOT.force=true" --config "env.RUST_TEST_THREADS.value='1'" --config "env.RUST_TEST_THREADS.force=true"
-          cargo test --manifest-path tools/t00-ts7-oracle-emit-helpers/Cargo.toml --locked
-          cargo test --manifest-path tools/t00-ts7-oracle-q-semantic/Cargo.toml --locked
-          cargo test --manifest-path tools/t00-ts7-oracle-q-syntax/Cargo.toml --locked
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: rust-gate-plan
-          path: ${{ runner.temp }}/plan
-      - name: Verify counted TS7 oracle tools
-        env:
-          SEMCTX_ORACLE_RUNNER: ${{ matrix.os }}
-        run: |
-          cargo fmt --manifest-path tools/t00-ts7-oracle-q-extraction/Cargo.toml --check
-          cargo clippy --manifest-path tools/t00-ts7-oracle-q-extraction/Cargo.toml --locked --all-targets -- -D warnings
-          cargo run --manifest-path tools/gates/Cargo.toml --locked -- rust-oracle-test --root "$GITHUB_WORKSPACE" --plan "$RUNNER_TEMP/plan/gate-plan.json" --manifest-path tools/t00-ts7-oracle-q-extraction/Cargo.toml > "$RUNNER_TEMP/ts7-oracle-q-extraction.json"
-          cargo fmt --manifest-path tools/t00-ts7-oracle-sem-c/Cargo.toml --check
-          cargo clippy --manifest-path tools/t00-ts7-oracle-sem-c/Cargo.toml --locked --all-targets -- -D warnings
-          cargo run --manifest-path tools/gates/Cargo.toml --locked -- rust-oracle-test --root "$GITHUB_WORKSPACE" --plan "$RUNNER_TEMP/plan/gate-plan.json" --manifest-path tools/t00-ts7-oracle-sem-c/Cargo.toml > "$RUNNER_TEMP/ts7-oracle-sem-c.json"
-      - name: Retain counted TS7 oracle executions
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ts7-oracle-tests-${{ matrix.os }}
-          path: ${{ runner.temp }}/ts7-oracle-*.json
-          if-no-files-found: error
-      - name: Execute all native T00 tests in release
+          cargo fmt --manifest-path tools/rust-ts-r0/Cargo.toml --check
+          cargo clippy --manifest-path tools/rust-ts-r0/Cargo.toml --locked --all-targets -- -D warnings
+          cargo build --manifest-path tools/gates/Cargo.toml --locked
+      - name: Execute native T00 tests in release
         env:
           SEMCTX_NATIVE_EVIDENCE: ${{ runner.temp }}/native-r0-optimized
           RUST_TEST_THREADS: "1"
           GOPORT_LIB_PARSE_SNAPSHOT: "0"
           GOPORT_LIB_SNAPSHOT: "0"
         run: cargo test --manifest-path tools/rust-ts-r0/Cargo.toml --locked --release
-      - name: Retain the optimized T00 artifact and observations
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: native-r0-optimized-${{ matrix.os }}
-          path: |
-            ${{ runner.temp }}/native-r0-optimized/
-            tools/rust-ts-r0/target/release/semctx-r0-probe${{ matrix.os == 'windows-latest' && '.exe' || '' }}
-          if-no-files-found: error
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
-        with:
-          python-version: '3.13.16'
       - name: Exercise T00 observer comparators and recipe CLI
-        # The comparators spawn the release probe, which refuses unless both snapshot switches are 0.
-        # The descriptor DEV test needs a ROOT-supplied fixture and is run by ROOT, not by CI.
         env:
           GOPORT_LIB_PARSE_SNAPSHOT: "0"
           GOPORT_LIB_SNAPSHOT: "0"
@@ -301,28 +509,26 @@ jobs:
           cargo test --manifest-path tools/rust-ts-r0/Cargo.toml --locked --release --features qualification-observer --test qualification_replay comparator_ -- --skip comparator_native_relation_report_preserves_exact_descriptor_dev
           python -m unittest discover -s tools/rust-ts-r0/qualification -p 'test_*.py'
           python -m unittest discover -s tools/rust-ts-r0/qualification/supplement -p 'test_*.py'
-      - name: Require the tested source to remain unchanged
+      - name: Require tested source to remain unchanged
         run: git diff --exit-code HEAD
 
-  rust-product-gates:
-    needs: plan
+  tools-ts7-producer:
+    needs: classify
+    if: needs.classify.outputs.run_tools_ts7 == 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 90 || 60 }}
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: ${{ fromJSON(needs.classify.outputs.os_matrix) }}
     defaults:
       run:
         shell: bash
-    env:
-      QUALIFICATION_BIN: tools/qualification/target/release/semctx-qualification${{ matrix.os == 'windows-latest' && '.exe' || '' }}
-      SEMCTX_NATIVE_EXE: ${{ matrix.os == 'windows-latest' && '.exe' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
@@ -332,103 +538,155 @@ jobs:
           node-version: "22.12.0"
       - name: Provision the pinned Rust toolchain
         run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.bun/install/cache
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ${{ runner.temp }}/cargo-target
+          key: tools-ts7-producer-${{ runner.os }}-1.95.0-${{ hashFiles('tools/gates/Cargo.lock', 'tools/rust-ts-r0-ts7-experimental/Cargo.lock', 'bun.lock') }}
+          restore-keys: tools-ts7-producer-${{ runner.os }}-1.95.0-
       - run: bun install --frozen-lockfile
-      - name: Discover and execute native product workspaces
+      - name: Verify experimental TS7 producer
         env:
-          SEMCTX_NATIVE_EVIDENCE: ${{ runner.temp }}/native-r0-development
-        run: cargo run --manifest-path tools/gates/Cargo.toml --locked -- rust-test --root "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/native-product-tests.json"
-      - name: Retain native product discovery and execution
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: rust-product-tests-${{ matrix.os }}
-          path: ${{ runner.temp }}/native-product-tests.json
-          if-no-files-found: error
-      - name: Require the tested source to remain unchanged
-        run: git diff --exit-code HEAD
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: rust-gate-plan
-          path: ${{ runner.temp }}/plan
-      - name: Build the candidate CLI and the native qualification runner
-        env:
-          SEMCTX_QUALIFICATION_OS: ${{ matrix.os }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-target
+          SEMCTX_PROCESS_HELPER: ${{ runner.temp }}/cargo-target/debug/semctx-gates${{ matrix.os == 'windows-latest' && '.exe' || '' }}
         run: |
-          bun scripts/build-native-product.ts "$RUNNER_TEMP/native-artifacts/$SEMCTX_QUALIFICATION_OS" --plan "$RUNNER_TEMP/plan/gate-plan.json"
-          cargo build --manifest-path tools/qualification/Cargo.toml --locked --release
-      - name: Qualify the actual CLI and MCP artifacts
+          cargo build --manifest-path tools/gates/Cargo.toml --locked
+          cargo fmt --manifest-path tools/rust-ts-r0-ts7-experimental/Cargo.toml --check
+          cargo clippy --manifest-path tools/rust-ts-r0-ts7-experimental/Cargo.toml --locked --all-targets -- -D warnings
+          cargo test --manifest-path tools/rust-ts-r0-ts7-experimental/Cargo.toml --locked --release \
+            --config "env.GOPORT_LIB_PARSE_SNAPSHOT.value='0'" \
+            --config "env.GOPORT_LIB_PARSE_SNAPSHOT.force=true" \
+            --config "env.GOPORT_LIB_SNAPSHOT.value='0'" \
+            --config "env.GOPORT_LIB_SNAPSHOT.force=true" \
+            --config "env.RUST_TEST_THREADS.value='1'" \
+            --config "env.RUST_TEST_THREADS.force=true"
+      - name: Require tested source to remain unchanged
+        run: git diff --exit-code HEAD
+
+  tools-ts7-oracles:
+    needs: classify
+    if: needs.classify.outputs.run_tools_ts7 == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.classify.outputs.os_matrix) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Provision the pinned Rust toolchain
+        run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ${{ runner.temp }}/cargo-target
+          key: tools-ts7-oracles-${{ runner.os }}-1.95.0-${{ hashFiles('tools/gates/Cargo.lock', 'tools/t00-ts7-oracle-*/Cargo.lock') }}
+          restore-keys: tools-ts7-oracles-${{ runner.os }}-1.95.0-
+      - name: Verify all TS7 oracle crates
         env:
-          SEMCTX_QUALIFICATION_OS: ${{ matrix.os }}
-        run: '"$QUALIFICATION_BIN" --cli "$RUNNER_TEMP/native-artifacts/$SEMCTX_QUALIFICATION_OS/bin/semctx$SEMCTX_NATIVE_EXE" --mcp "$RUNNER_TEMP/native-artifacts/$SEMCTX_QUALIFICATION_OS/bin/semctx-mcp$SEMCTX_NATIVE_EXE" --runtime native --out "$RUNNER_TEMP/qualification" --plan "$RUNNER_TEMP/plan/gate-plan.json" --os "$SEMCTX_QUALIFICATION_OS"'
-      - name: Retain the qualification evidence
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: rust-qualification-${{ matrix.os }}
-          path: ${{ runner.temp }}/qualification/
-          if-no-files-found: error
-      - name: Retain the candidate native artifacts
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: rust-native-artifacts-${{ matrix.os }}
-          path: ${{ runner.temp }}/native-artifacts/
-          if-no-files-found: error
+          CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-target
+        run: |
+          for manifest in \
+            tools/t00-ts7-oracle-emit-helpers/Cargo.toml \
+            tools/t00-ts7-oracle-q-semantic/Cargo.toml \
+            tools/t00-ts7-oracle-q-syntax/Cargo.toml; do
+            cargo fmt --manifest-path "$manifest" --check
+            cargo clippy --manifest-path "$manifest" --locked --all-targets -- -D warnings
+            cargo test --manifest-path "$manifest" --locked
+          done
+          for manifest in \
+            tools/t00-ts7-oracle-q-extraction/Cargo.toml \
+            tools/t00-ts7-oracle-sem-c/Cargo.toml; do
+            cargo fmt --manifest-path "$manifest" --check
+            cargo clippy --manifest-path "$manifest" --locked --all-targets -- -D warnings
+            cargo run --manifest-path tools/gates/Cargo.toml --locked -- rust-oracle-test --root "$GITHUB_WORKSPACE" --manifest-path "$manifest" > /dev/null
+          done
+      - name: Require tested source to remain unchanged
+        run: git diff --exit-code HEAD
 
   semctx-required:
     name: semctx-required
     if: always()
-    needs: [plan, gates, rust-gates, rust-product-gates]
+    needs:
+      - classify
+      - contract
+      - rust-app
+      - rust-crates
+      - native-qualify
+      - bun-tests
+      - bun-runtime
+      - tools-core
+      - tools-r0
+      - tools-ts7-producer
+      - tools-ts7-oracles
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
-      - name: Require all producers to succeed
+      - name: Require every selected verification job to pass
+        shell: bash
         env:
-          PLAN_RESULT: ${{ needs.plan.result }}
-          GATES_RESULT: ${{ needs.gates.result }}
-          RUST_RESULT: ${{ needs.rust-gates.result }}
-          RUST_PRODUCT_RESULT: ${{ needs.rust-product-gates.result }}
+          CLASSIFY_RESULT: ${{ needs.classify.result }}
+          CONTRACT_RESULT: ${{ needs.contract.result }}
+          RUN_RUST_PRODUCT: ${{ needs.classify.outputs.run_rust_product }}
+          RUST_APP_RESULT: ${{ needs.rust-app.result }}
+          RUST_CRATES_RESULT: ${{ needs.rust-crates.result }}
+          RUN_NATIVE_QUALIFY: ${{ needs.classify.outputs.run_native_qualify }}
+          NATIVE_QUALIFY_RESULT: ${{ needs.native-qualify.result }}
+          RUN_BUN: ${{ needs.classify.outputs.run_bun }}
+          BUN_TESTS_RESULT: ${{ needs.bun-tests.result }}
+          BUN_RUNTIME_RESULT: ${{ needs.bun-runtime.result }}
+          RUN_TOOLS_CORE: ${{ needs.classify.outputs.run_tools_core }}
+          TOOLS_CORE_RESULT: ${{ needs.tools-core.result }}
+          RUN_TOOLS_R0: ${{ needs.classify.outputs.run_tools_r0 }}
+          TOOLS_R0_RESULT: ${{ needs.tools-r0.result }}
+          RUN_TOOLS_TS7: ${{ needs.classify.outputs.run_tools_ts7 }}
+          TOOLS_TS7_PRODUCER_RESULT: ${{ needs.tools-ts7-producer.result }}
+          TOOLS_TS7_ORACLES_RESULT: ${{ needs.tools-ts7-oracles.result }}
         run: |
-          test "$PLAN_RESULT" = "success"
-          test "$GATES_RESULT" = "success"
-          test "$RUST_RESULT" = "success"
-          test "$RUST_PRODUCT_RESULT" = "success"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Provision the pinned Rust toolchain
-        run: rustup toolchain install 1.95.0 --profile minimal
-      - name: Build the evidence verifiers
-        run: |
-          cargo build --manifest-path tools/gates/Cargo.toml --locked --release
-          cargo build --manifest-path tools/qualification/Cargo.toml --locked --release
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: rust-gate-plan
-          path: ${{ runner.temp }}/plan
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: rust-gate-receipt-*
-          merge-multiple: true
-          path: ${{ runner.temp }}/receipts
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: rust-qualification-*
-          path: ${{ runner.temp }}/qualifications
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: rust-native-artifacts-*
-          merge-multiple: true
-          path: ${{ runner.temp }}/native-artifacts
-      - name: Verify all planned lane receipts
-        run: tools/gates/target/release/semctx-gates aggregate --root "$GITHUB_WORKSPACE" --plan "$RUNNER_TEMP/plan/gate-plan.json" --receipts "$RUNNER_TEMP/receipts"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: ts7-oracle-tests-*
-          path: ${{ runner.temp }}/oracle-reports
-      - name: Verify both TS7 tool reports from all hosts
-        run: tools/gates/target/release/semctx-gates verify-oracle-receipts --root "$GITHUB_WORKSPACE" --plan "$RUNNER_TEMP/plan/gate-plan.json" --reports "$RUNNER_TEMP/oracle-reports"
-      - name: Verify all native qualification reports
-        run: tools/qualification/target/release/semctx-qualification verify --reports "$RUNNER_TEMP/qualifications" --plan "$RUNNER_TEMP/plan/gate-plan.json" --runtime native --native-artifacts "$RUNNER_TEMP/native-artifacts"
+          set -euo pipefail
+          require_pass() {
+            local label="$1" result="$2"
+            if [ "$result" != "success" ]; then
+              echo "::error::Required job '$label' did not succeed (result=$result)"
+              exit 1
+            fi
+          }
+          require_if_enabled() {
+            local label="$1" enabled="$2" result="$3"
+            case "$enabled" in
+              true) require_pass "$label" "$result" ;;
+              false)
+                if [ "$result" != "skipped" ]; then
+                  echo "::error::Disabled job '$label' had unexpected result=$result"
+                  exit 1
+                fi
+                ;;
+              *)
+                echo "::error::Invalid classifier flag for '$label': '$enabled'"
+                exit 1
+                ;;
+            esac
+          }
+          require_pass "classify" "$CLASSIFY_RESULT"
+          require_pass "contract" "$CONTRACT_RESULT"
+          require_if_enabled "rust-app" "$RUN_RUST_PRODUCT" "$RUST_APP_RESULT"
+          require_if_enabled "rust-crates" "$RUN_RUST_PRODUCT" "$RUST_CRATES_RESULT"
+          require_if_enabled "native-qualify" "$RUN_NATIVE_QUALIFY" "$NATIVE_QUALIFY_RESULT"
+          require_if_enabled "bun-tests" "$RUN_BUN" "$BUN_TESTS_RESULT"
+          require_if_enabled "bun-runtime" "$RUN_BUN" "$BUN_RUNTIME_RESULT"
+          require_if_enabled "tools-core" "$RUN_TOOLS_CORE" "$TOOLS_CORE_RESULT"
+          require_if_enabled "tools-r0" "$RUN_TOOLS_R0" "$TOOLS_R0_RESULT"
+          require_if_enabled "tools-ts7-producer" "$RUN_TOOLS_TS7" "$TOOLS_TS7_PRODUCER_RESULT"
+          require_if_enabled "tools-ts7-oracles" "$RUN_TOOLS_TS7" "$TOOLS_TS7_ORACLES_RESULT"

@@ -15,6 +15,34 @@ The command exits 0 whenever it produces a report. A broken binding or an incomp
 in the report, not a failure. Only diffs semctx computes itself are accepted (working tree, staged,
 or a range); `--from-file` is refused because a supplied diff cannot be bound to the index.
 
+## Native TypeScript preview
+
+The native CLI supports a subset of this contract for clean, tracked TypeScript projects
+using configuration v1, a fresh index, and no workspace packages, authored model, or
+verification baseline. It can describe an empty diff or a Git range ending at the indexed
+commit. For example, after committing a field change and indexing that commit, run
+`semctx impact diff --base HEAD^ --head HEAD --format json`. For a clean tree the
+preview also handles an empty staged diff. It accepts `--output` only for the default
+working-tree request, without `--base`, `--head` or `--staged`.
+
+The range can modify one existing `.ts` module containing a single exported interface or
+type alias. Both versions must have the same declaration name and kind. The supported forms
+are plain record fields and primitive types, including arrays and unions. Each version must
+fit in 1 MiB. Every hunk needs changed tokens and new lines within the indexed declaration.
+Changes limited to whitespace, commas and semicolons are outside the preview.
+
+The preview checks the tracked modules for static, named imports with matching evidence.
+Keep each import on a single line, as in `import type { Payment } from "./pay";`.
+Multiline imports, embedded or trailing comments, and unsupported keywords can cause a
+refusal even in a module that does not import the changed file. It reports importers as
+`possiblyAffected` and makes the incomplete reverse reach explicit. A type import in a test
+file alone establishes no behavioral coverage.
+
+Re-exports, triple-slash references, `declare module` augmentations, dynamic loads,
+changes to executable code, and ambiguous or moving Git ranges can also produce a native
+scope refusal (exit 2, no report). Consumers must treat that outcome as unknown. The schema
+and the interpretation of a successfully produced report below are unchanged.
+
 ## Reading rules for consumers
 
 1. **Absence is never evidence.** A node missing from every tier is *not shown* to be affected; it

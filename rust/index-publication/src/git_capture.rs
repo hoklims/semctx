@@ -105,9 +105,13 @@ fn capture(root: &Path, stage: Option<String>) -> io::Result<IndexGitState> {
         {
             return Err(refuse("repository HEAD changed during Git capture"));
         }
+        // A restored file can have different stat data. Git diff may otherwise
+        // refresh the index even with optional locks disabled.
         let patch = git(
             &root,
             &[
+                "-c",
+                "diff.autoRefreshIndex=false",
                 "diff",
                 "--binary",
                 "--full-index",
