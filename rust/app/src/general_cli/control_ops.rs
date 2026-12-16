@@ -12,7 +12,7 @@ pub(super) fn run_control(args: &ParsedArgs<'_>) -> Option<i32> {
     };
     match sub {
         Some("graph") => {
-            let Some(report) = control_graph::report(&root) else {
+            let Some(report) = control_graph::descriptive_report(&root) else {
                 return Some(emit_error("STORE_ERROR", "unable to build control graph"));
             };
             Some(print_json(&report))

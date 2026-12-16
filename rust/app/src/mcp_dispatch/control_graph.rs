@@ -8,8 +8,18 @@ use super::control_explain::{query_seal, stable_sql_facts};
 
 #[cfg(all(feature = "native-only", any(unix, windows)))]
 mod general;
+#[cfg(all(feature = "native-only", any(unix, windows)))]
+mod refinement;
 
 pub(crate) fn report(root: &Path) -> Option<Value> {
+    report_with_general(root, false)
+}
+
+pub(crate) fn descriptive_report(root: &Path) -> Option<Value> {
+    report_with_general(root, true)
+}
+
+fn report_with_general(root: &Path, allow_general_refinements: bool) -> Option<Value> {
     let status = crate::mcp_read_only::unavailable_control_status(root)
         .or_else(|| crate::index_read::mcp_status(root));
     #[cfg(all(unix, feature = "sql-v2-ordinary-record-preview"))]
@@ -43,7 +53,13 @@ pub(crate) fn report(root: &Path) -> Option<Value> {
         }
         None => match authored(root) {
             Some(authored) => authored,
-            None => return general_control_graph(root),
+            None => {
+                return if allow_general_refinements {
+                    general_control_graph_descriptive(root)
+                } else {
+                    general_control_graph(root)
+                };
+            }
         },
     };
     Some(envelope(freshness, payload, "INDEX_STALE"))
@@ -72,6 +88,14 @@ fn project_specialized_repository(root: &Path, status: &Value) -> Option<Value> 
 }
 
 fn general_control_graph(root: &Path) -> Option<Value> {
+    general_control_graph_inner(root, false)
+}
+
+fn general_control_graph_descriptive(root: &Path) -> Option<Value> {
+    general_control_graph_inner(root, true)
+}
+
+fn general_control_graph_inner(root: &Path, allow_refinements: bool) -> Option<Value> {
     #[cfg(all(feature = "native-only", any(unix, windows)))]
     {
         let (status, inputs) = crate::index_repository::status::observe_graph(root).ok()?;
@@ -88,16 +112,22 @@ fn general_control_graph(root: &Path) -> Option<Value> {
         }
         let inputs = inputs?;
         // The general index seals declarations, not the evidence for refinement.
-        // Only authored() above has verified that evidence.
+        // Only authored() or the descriptive graph entry point verifies that evidence.
         if !inputs.model["refinementRelations"].as_array()?.is_empty() {
-            return Some(envelope(freshness, Value::Null, "ATTESTATION_UNBOUND"));
+            if !allow_refinements {
+                return Some(envelope(freshness, Value::Null, "ATTESTATION_UNBOUND"));
+            }
+            let Some(graph) = refinement::verify_and_project(root, &status, &inputs) else {
+                return Some(envelope(freshness, Value::Null, "ATTESTATION_UNBOUND"));
+            };
+            return Some(envelope(freshness, graph, "INDEX_STALE"));
         }
         let graph = general::project(&inputs.facts, &inputs.model)?;
         Some(envelope(freshness, graph, "INDEX_STALE"))
     }
     #[cfg(not(all(feature = "native-only", any(unix, windows))))]
     {
-        let _ = root;
+        let _ = (root, allow_refinements);
         None
     }
 }

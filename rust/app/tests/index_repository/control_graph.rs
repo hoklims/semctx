@@ -181,6 +181,55 @@ fn ordinary_control_graph_binds_attestations_without_turning_facts_into_coordina
 }
 
 #[test]
+fn ordinary_control_graph_binds_a_tracked_document_to_the_indexed_head() {
+    use sha2::{Digest, Sha256};
+
+    let (_temp, root, binary) = repository();
+    let proof = "Payment policy: collect payments.\n";
+    let digest = format!("{:x}", Sha256::digest(proof.as_bytes()));
+    let declaration = format!(
+        "goal goal.parent\n  statement: Payment policy\n  appliesAtLevel: 6\n\
+         goal goal.child\n  statement: Collect payments\n  appliesAtLevel: 5\n\
+         relation relation.payment decomposes_to source semantic goal.parent\ntarget semantic goal.child\n\
+         epistemicStatus human_declared\nprovenance author\n\
+         evidenceRef document_span proof.txt sha256:{digest}\nend\n"
+    );
+    fs::write(root.join(".gitignore"), ".semctx/\n").unwrap();
+    fs::write(root.join(".semctx/semantic/goals.sem"), &declaration).unwrap();
+    fs::write(root.join("proof.txt"), proof).unwrap();
+    initialize_git(&root);
+    git(&root, &["add", "."]);
+    git(&root, &["add", "-f", ".semctx/semantic/goals.sem"]);
+    git(
+        &root,
+        &["commit", "-qm", "Payment contract and its evidence"],
+    );
+    success(index(&binary, &root));
+
+    let report = graph(&binary, &root);
+    let mcp = mcp_call(&binary, &root, "semctx_control_graph", json!({}));
+    assert_eq!(mcp["structuredContent"], report);
+    assert_eq!(report["freshness"]["verdict"], "FRESH", "{report}");
+    assert_eq!(report["terminalStatus"], "success", "{report}");
+    let payload = &report["payload"];
+    assert_eq!(
+        payload["verifiedEvidenceDigests"],
+        json!([format!("sha256:{digest}")])
+    );
+    assert_eq!(
+        payload["refinementRelations"],
+        json!([{
+            "schemaVersion":1,"id":"relation.payment","kind":"decomposes_to",
+            "source":{"plane":"B","kind":"semantic_node","nodeId":"goal.parent"},
+            "target":{"plane":"B","kind":"semantic_node","nodeId":"goal.child"},
+            "epistemicStatus":"human_declared","provenance":"author",
+            "evidenceRefs":[{"schemaVersion":1,"kind":"document_span","locator":"proof.txt",
+                "digest":{"algorithm":"sha256","value":digest}}],
+        }])
+    );
+}
+
+#[test]
 fn ordinary_control_graph_refuses_unverified_refinements() {
     let (_temp, root, binary) = fixture(concat!(
         "goal goal.parent\n  statement: Payment policy\n  appliesAtLevel: 6\n",
@@ -194,4 +243,233 @@ fn ordinary_control_graph_refuses_unverified_refinements() {
     assert_eq!(report["terminalStatus"], "refused", "{report}");
     assert_eq!(report["reasonCodes"], json!(["ATTESTATION_UNBOUND"]));
     assert!(report["payload"].is_null());
+}
+
+#[test]
+fn ordinary_control_graph_refuses_unbound_refinement_evidence_and_preserves_impact_refusal() {
+    use sha2::{Digest, Sha256};
+
+    let graph_with_parity = |binary: &Path, root: &Path| -> Value {
+        let db = root.join(".semctx/semctx.db");
+        let before = fs::read(&db).unwrap();
+        let cli = graph(binary, root);
+        let mcp = mcp_call(binary, root, "semctx_control_graph", json!({}));
+        assert_eq!(mcp["structuredContent"], cli, "{mcp}");
+        assert_eq!(fs::read(&db).unwrap(), before, "control graph mutated db");
+        cli
+    };
+    let impact_with_parity = |binary: &Path, root: &Path| -> Value {
+        let db = root.join(".semctx/semctx.db");
+        let before = fs::read(&db).unwrap();
+        let cli = success(
+            Command::new(binary)
+                .current_dir(root)
+                .args(["control", "impact", "semantic:goal.parent", "--json"])
+                .output()
+                .unwrap(),
+        );
+        let mcp = mcp_call(
+            binary,
+            root,
+            "semctx_control_impact",
+            json!({"sourceIds": ["semantic:goal.parent"]}),
+        );
+        assert_eq!(mcp["structuredContent"], cli, "{mcp}");
+        assert_eq!(fs::read(&db).unwrap(), before, "control impact mutated db");
+        cli
+    };
+    let declaration_for = |kind: &str, digest: &str| {
+        format!(
+            "goal goal.parent\n  statement: Payment policy\n  appliesAtLevel: 6\n\
+             goal goal.child\n  statement: Collect payments\n  appliesAtLevel: 5\n\
+             relation relation.payment {kind} source semantic goal.parent\ntarget semantic goal.child\n\
+             epistemicStatus human_declared\nprovenance author\n\
+             evidenceRef document_span proof.txt sha256:{digest}\nend\n"
+        )
+    };
+
+    let proof = "Payment policy: collect payments.\n";
+    let altered = "Payment policy: collect payment!.\n";
+    assert_eq!(proof.len(), altered.len());
+    let digest = format!("{:x}", Sha256::digest(proof.as_bytes()));
+
+    // 1. Valid committed proof succeeds on control graph (CLI + MCP) while impact still refuses.
+    let (_temp, root, binary) = repository();
+    fs::write(root.join(".gitignore"), ".semctx/\n").unwrap();
+    fs::write(
+        root.join(".semctx/semantic/goals.sem"),
+        declaration_for("decomposes_to", &digest),
+    )
+    .unwrap();
+    fs::write(root.join("proof.txt"), proof).unwrap();
+    initialize_git(&root);
+    git(&root, &["add", "."]);
+    git(&root, &["add", "-f", ".semctx/semantic/goals.sem"]);
+    git(&root, &["commit", "-qm", "Bound refinement"]);
+    success(index(&binary, &root));
+
+    let ok = graph_with_parity(&binary, &root);
+    assert_eq!(ok["terminalStatus"], "success", "{ok}");
+    let impact = impact_with_parity(&binary, &root);
+    assert_eq!(impact["freshness"]["verdict"], "FRESH", "{impact}");
+    assert_eq!(impact["terminalStatus"], "refused", "{impact}");
+    assert_eq!(impact["reasonCodes"], json!(["ATTESTATION_UNBOUND"]));
+    assert!(impact["payload"].is_null());
+
+    // 2. Stale working-tree edit of proof (same size) -> INDEX_STALE on CLI and MCP.
+    fs::write(root.join("proof.txt"), altered).unwrap();
+    let stale = graph_with_parity(&binary, &root);
+    assert_eq!(stale["freshness"]["verdict"], "STALE", "{stale}");
+    assert_eq!(stale["terminalStatus"], "refused", "{stale}");
+    assert_eq!(stale["reasonCodes"], json!(["INDEX_STALE"]));
+    assert!(stale["payload"].is_null());
+
+    // 3. Altered proof with identical byte length, committed and re-indexed -> ATTESTATION_UNBOUND.
+    git(&root, &["add", "proof.txt"]);
+    git(&root, &["commit", "-qm", "Alter proof same length"]);
+    success(index(&binary, &root));
+    let mismatch = graph_with_parity(&binary, &root);
+    assert_eq!(mismatch["freshness"]["verdict"], "FRESH", "{mismatch}");
+    assert_eq!(mismatch["terminalStatus"], "refused", "{mismatch}");
+    assert_eq!(mismatch["reasonCodes"], json!(["ATTESTATION_UNBOUND"]));
+    assert!(mismatch["payload"].is_null());
+
+    // 4. Absent proof (removed, committed, re-indexed) -> ATTESTATION_UNBOUND.
+    fs::remove_file(root.join("proof.txt")).unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "Remove proof"]);
+    success(index(&binary, &root));
+    let missing = graph_with_parity(&binary, &root);
+    assert_eq!(missing["freshness"]["verdict"], "FRESH", "{missing}");
+    assert_eq!(missing["terminalStatus"], "refused", "{missing}");
+    assert_eq!(missing["reasonCodes"], json!(["ATTESTATION_UNBOUND"]));
+    assert!(missing["payload"].is_null());
+
+    // 5. Untracked proof (exact bytes on disk, ignored by .gitignore so FRESH) -> ATTESTATION_UNBOUND.
+    fs::write(root.join(".gitignore"), ".semctx/\nproof.txt\n").unwrap();
+    git(&root, &["add", ".gitignore"]);
+    git(&root, &["commit", "-qm", "Ignore proof"]);
+    fs::write(root.join("proof.txt"), proof).unwrap();
+    success(index(&binary, &root));
+    let untracked_proof = graph_with_parity(&binary, &root);
+    assert_eq!(
+        untracked_proof["freshness"]["verdict"], "FRESH",
+        "{untracked_proof}"
+    );
+    assert_eq!(
+        untracked_proof["terminalStatus"], "refused",
+        "{untracked_proof}"
+    );
+    assert_eq!(
+        untracked_proof["reasonCodes"],
+        json!(["ATTESTATION_UNBOUND"])
+    );
+    assert!(untracked_proof["payload"].is_null());
+
+    // 6. Untracked declaration (goals.sem untracked while proof.txt is tracked, FRESH) -> ATTESTATION_UNBOUND.
+    let (_temp2, root2, binary2) = repository();
+    fs::write(root2.join(".gitignore"), ".semctx/\n").unwrap();
+    fs::write(
+        root2.join(".semctx/semantic/goals.sem"),
+        declaration_for("decomposes_to", &digest),
+    )
+    .unwrap();
+    fs::write(root2.join("proof.txt"), proof).unwrap();
+    initialize_git(&root2);
+    git(&root2, &["add", "."]);
+    git(&root2, &["commit", "-qm", "Track proof without goals.sem"]);
+    success(index(&binary2, &root2));
+    let untracked_decl = graph_with_parity(&binary2, &root2);
+    assert_eq!(
+        untracked_decl["freshness"]["verdict"], "FRESH",
+        "{untracked_decl}"
+    );
+    assert_eq!(
+        untracked_decl["terminalStatus"], "refused",
+        "{untracked_decl}"
+    );
+    assert_eq!(
+        untracked_decl["reasonCodes"],
+        json!(["ATTESTATION_UNBOUND"])
+    );
+    assert!(untracked_decl["payload"].is_null());
+
+    // 7. Unsupported relation kind (realizes) even with tracked declaration and exact proof -> ATTESTATION_UNBOUND.
+    let (_temp3, root3, binary3) = repository();
+    fs::write(root3.join(".gitignore"), ".semctx/\n").unwrap();
+    fs::write(
+        root3.join(".semctx/semantic/goals.sem"),
+        declaration_for("realizes", &digest),
+    )
+    .unwrap();
+    fs::write(root3.join("proof.txt"), proof).unwrap();
+    initialize_git(&root3);
+    git(&root3, &["add", "."]);
+    git(&root3, &["add", "-f", ".semctx/semantic/goals.sem"]);
+    git(&root3, &["commit", "-qm", "Unsupported relation kind"]);
+    success(index(&binary3, &root3));
+    let unsupported_kind = graph_with_parity(&binary3, &root3);
+    assert_eq!(
+        unsupported_kind["freshness"]["verdict"], "FRESH",
+        "{unsupported_kind}"
+    );
+    assert_eq!(
+        unsupported_kind["terminalStatus"], "refused",
+        "{unsupported_kind}"
+    );
+    assert_eq!(
+        unsupported_kind["reasonCodes"],
+        json!(["ATTESTATION_UNBOUND"])
+    );
+    assert!(unsupported_kind["payload"].is_null());
+
+    // 8. Subdirectory of a Git repository cannot borrow committed files from the parent root.
+    let (_temp4, parent, binary4) = repository();
+    let sub = parent.join("sub");
+    fs::create_dir_all(sub.join("src")).unwrap();
+    fs::create_dir_all(sub.join(".semctx/semantic")).unwrap();
+    fs::write(
+        parent.join(".gitignore"),
+        ".semctx/\nsub/.semctx/\nsub/proof.txt\n",
+    )
+    .unwrap();
+    fs::write(
+        parent.join(".semctx/semantic/goals.sem"),
+        declaration_for("decomposes_to", &digest),
+    )
+    .unwrap();
+    fs::write(parent.join("proof.txt"), proof).unwrap();
+    fs::write(
+        sub.join("src/payment.ts"),
+        fs::read(parent.join("src/payment.ts")).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        sub.join(".semctx/config.json"),
+        fs::read(parent.join(".semctx/config.json")).unwrap(),
+    )
+    .unwrap();
+    initialize_git(&parent);
+    git(&parent, &["add", "."]);
+    git(&parent, &["add", "-f", ".semctx/semantic/goals.sem"]);
+    git(
+        &parent,
+        &["commit", "-qm", "Parent commits proof and declaration"],
+    );
+    // Untracked/ignored copies inside sub/ with identical bytes to parent/
+    fs::write(
+        sub.join(".semctx/semantic/goals.sem"),
+        declaration_for("decomposes_to", &digest),
+    )
+    .unwrap();
+    fs::write(sub.join("proof.txt"), proof).unwrap();
+    success(index(&binary4, &sub));
+    let sub_refused = graph_with_parity(&binary4, &sub);
+    assert_eq!(
+        sub_refused["freshness"]["verdict"], "FRESH",
+        "{sub_refused}"
+    );
+    assert_eq!(sub_refused["terminalStatus"], "refused", "{sub_refused}");
+    assert_eq!(sub_refused["reasonCodes"], json!(["ATTESTATION_UNBOUND"]));
+    assert!(sub_refused["payload"].is_null());
 }

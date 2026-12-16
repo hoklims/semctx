@@ -27,7 +27,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<String> {
     if !readiness::ordinary_path(root) {
         return None;
     }
-    let report = control_graph::report(root)?;
+    let report = control_graph::descriptive_report(root)?;
     if args.flag_bool("json") {
         canonical_json(&report).ok()
     } else {
