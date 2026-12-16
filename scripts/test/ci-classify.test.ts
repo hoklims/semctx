@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { classifyChanges, isDocumentationPath, isValidPath } from "../ci-classify.mjs";
 import { hasPositiveLibtestSummary } from "../ci-rust-product-test.mjs";
@@ -141,5 +142,27 @@ describe("ci-classify", () => {
     expect(hasPositiveLibtestSummary("test result: FAILED. 1 passed; 1 failed;")).toBe(false);
     const boundaries = readOsBoundaryTests(repoRoot);
     expect(boundaries.length).toBeGreaterThan(50);
+  });
+
+  test("CLI skips git diff resolution for push events even when base commit is absent locally", () => {
+    const out = execFileSync(
+      "node",
+      [
+        resolve(repoRoot, "scripts/ci-classify.mjs"),
+        "--root",
+        repoRoot,
+        "--event",
+        "push",
+        "--base",
+        "1111111111111111111111111111111111111111",
+        "--head",
+        "HEAD",
+      ],
+      { cwd: repoRoot, encoding: "utf8" },
+    );
+    const parsed = JSON.parse(out) as { mode: string; os_matrix: string; run_rust_product: string };
+    expect(parsed.mode).toBe("full");
+    expect(parsed.run_rust_product).toBe("true");
+    expect(JSON.parse(parsed.os_matrix)).toEqual(["ubuntu-latest", "windows-latest"]);
   });
 });

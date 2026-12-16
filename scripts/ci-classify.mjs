@@ -234,7 +234,7 @@ function git(root, args) {
 }
 
 function resolveChangedPaths(root, event, base, head) {
-  if (event === "workflow_dispatch") return [];
+  if (event === "push" || event === "workflow_dispatch") return [];
   if (!base || /^0+$/.test(base)) return [];
   const raw = git(root, ["diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", `${base}...${head}`]);
   if (raw.length === 0) return [];
