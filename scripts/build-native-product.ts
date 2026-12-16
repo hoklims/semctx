@@ -79,14 +79,17 @@ export async function buildNativeProduct(
   rmSync(binDir, { recursive: true, force: true });
   mkdirSync(binDir, { recursive: true });
 
-  const compiledCli = resolve(root, "rust/app/target/release", `semctx${EXE}`);
+  const targetRoot = process.env.CARGO_TARGET_DIR
+    ? resolve(root, process.env.CARGO_TARGET_DIR)
+    : resolve(root, "rust/app/target");
+  const cargoDir = resolve(targetRoot, "release");
+  const compiledCli = resolve(cargoDir, `semctx${EXE}`);
   const cliPath = resolve(binDir, `semctx${EXE}`);
   const mcpPath = resolve(binDir, `semctx-mcp${EXE}`);
   copyExecutable(compiledCli, cliPath);
   copyExecutable(compiledCli, mcpPath);
 
   const indexer = await buildTypeScriptIndexer(root, binDir);
-  const cargoDir = resolve(root, "rust/app/target/release");
   const cargoIndexer = resolve(cargoDir, `semctx-typescript-indexer${EXE}`);
   copyFileSync(indexer.executablePath, cargoIndexer);
   if (process.platform !== "win32") chmodSync(cargoIndexer, 0o755);

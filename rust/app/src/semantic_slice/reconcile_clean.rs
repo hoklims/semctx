@@ -4,6 +4,10 @@ use semctx_canonical::digest_canonical;
 use serde_json::{Value, json};
 
 pub(crate) fn clean_report(root: &Path, bundle: &Value) -> Option<Value> {
+    #[cfg(all(windows, target_arch = "x86_64", feature = "native-only"))]
+    if let Some(path) = planned_sql_path(bundle) {
+        return clean_sql_report(root, bundle, path);
+    }
     let observed = super::capture(root)?;
     let envelope = &bundle["taskEnvelope"];
     let change_set = &bundle["semanticChangeSet"];
@@ -31,6 +35,105 @@ pub(crate) fn clean_report(root: &Path, bundle: &Value) -> Option<Value> {
     (super::capture(root).as_ref() == Some(&observed)
         && super::plan_change::report(root, &command).as_ref() == Some(bundle))
     .then_some(report)
+}
+
+#[cfg(all(windows, target_arch = "x86_64", feature = "native-only"))]
+fn planned_sql_path(bundle: &Value) -> Option<&str> {
+    let change = &bundle["semanticChangeSet"];
+    let [edit] = change["repositoryEditExpectations"].as_array()?.as_slice() else {
+        return None;
+    };
+    let scope = &bundle["taskEnvelope"]["declaredReconciliationScope"];
+    let path = edit["path"].as_str()?;
+    (change["profile"] == "local_patch"
+        && edit["kind"] == "modify"
+        && edit["required"] == true
+        && scope["kind"] == "file"
+        && scope["path"] == path
+        && path.ends_with(".sql"))
+    .then_some(path)
+}
+
+#[cfg(all(windows, target_arch = "x86_64", feature = "native-only"))]
+fn clean_sql_report(root: &Path, bundle: &Value, path: &str) -> Option<Value> {
+    use super::{bind_scope, plan_change};
+    use crate::anchored_local_read::windows::resume_database::HeldDatabase;
+    use semctx_sql_index::SqlReconciliationDiff;
+    let command = planning_command(bundle)?;
+    let task = command["taskFrameId"].as_str()?;
+    let database = HeldDatabase::open(root).ok()?;
+    let diff = semctx_sql_index::sql_reconciliation_diff(root, path, "HEAD").ok()?;
+    if matches!(diff, SqlReconciliationDiff::Modified(_)) {
+        return None;
+    }
+    let capture = |root: &Path| match &diff {
+        SqlReconciliationDiff::Clean => super::capture(root),
+        SqlReconciliationDiff::CheckoutWarning(warned) => {
+            super::reconcile_dirty_inputs::restored_capture(root, path, warned)
+        }
+        SqlReconciliationDiff::Modified(_) => None,
+    };
+    // Each binding obtains and rechecks the full generation and task. Reuse
+    // that exact observation to reconstruct the plan on each side of the report.
+    let observe = || {
+        let pair = bind_scope::clean_inputs(root, task, capture)?;
+        let plan_change::PlanningOutcome::Bundle(expected) =
+            plan_change::outcome_with_binding(&command, |binding| {
+                bind_scope::report_with_inputs(binding, |id| {
+                    (id == task && pair.1["id"] == id).then(|| pair.clone())
+                })
+            })?
+        else {
+            return None;
+        };
+        (expected == *bundle).then_some(pair)
+    };
+    database
+        .read(root, || {
+            Ok(stable_sql_report(observe, |observed| {
+                let (_, report, _) =
+                    crate::semantic_slice::control_profile::clean_observation_bundle(
+                        observed, bundle,
+                    )?;
+                Some(report)
+            }))
+        })
+        .ok()?
+}
+
+#[cfg(any(test, all(windows, target_arch = "x86_64", feature = "native-only")))]
+fn stable_sql_report(
+    observe: impl Fn() -> Option<(Value, Value)>,
+    build: impl FnOnce(&Value) -> Option<Value>,
+) -> Option<Value> {
+    let before = observe()?;
+    let report = build(&before.0)?;
+    (observe()? == before).then_some(report)
+}
+
+#[test]
+fn sql_report_rejects_drift_while_the_report_is_built() {
+    use std::cell::RefCell;
+    let inputs = RefCell::new((
+        json!({"indexSeal":"first","repositoryFacts":[1]}),
+        json!({"id":"task:one"}),
+    ));
+    let observe = || Some(inputs.borrow().clone());
+    assert_eq!(
+        stable_sql_report(observe, |_| Some(json!(1))),
+        Some(json!(1))
+    );
+    for (part, key) in [(0, "indexSeal"), (0, "repositoryFacts"), (1, "id")] {
+        let original = inputs.borrow().clone();
+        let result = stable_sql_report(observe, |_| {
+            let mut pair = inputs.borrow_mut();
+            let field = if part == 0 { &mut pair.0 } else { &mut pair.1 };
+            field[key] = json!("changed");
+            Some(json!(1))
+        });
+        assert!(result.is_none(), "accepted a changed {key}");
+        inputs.replace(original);
+    }
 }
 
 pub(in crate::semantic_slice) fn planning_command(bundle: &Value) -> Option<Value> {

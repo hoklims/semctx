@@ -139,18 +139,14 @@ pub(crate) fn verify(plan: &plan::Plan, dir: &Path) -> Result<usize> {
 mod tests {
     use super::*;
     #[test]
-    fn supported_runners_match_the_unconditional_ci_matrix() {
-        let ci = include_str!("../../../.github/workflows/ci.yml").replace("\r\n", "\n");
+    fn supported_runners_match_the_ci_classifier_hosts() {
+        let classifier = include_str!("../../../scripts/ci-classify.mjs").replace("\r\n", "\n");
         let runners: Vec<_> = HOSTS.iter().map(|(name, _, _)| *name).collect();
-        let matrix = format!("        os: [{}]\n", runners.join(", "));
-        let native = ci
-            .split_once("\n  rust-gates:\n")
-            .unwrap()
-            .1
-            .split_once("\n  rust-product-gates:\n")
-            .unwrap()
-            .0;
-        assert_eq!(native.matches(&matrix).count(), 1);
-        assert!(native.contains(&format!("      matrix:\n{matrix}    defaults:")));
+        for runner in runners {
+            assert!(
+                classifier.contains(&format!("\"{runner}\"")),
+                "CI classifier missing runner {runner}"
+            );
+        }
     }
 }

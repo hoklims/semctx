@@ -515,14 +515,30 @@ fn baseline_missing(root: &Path) -> bool {
         .is_err_and(|error| error.kind() == ErrorKind::NotFound)
 }
 
-pub(super) fn require_committed_source(
+pub(crate) fn require_committed_source(
     root: &Path,
     head: &str,
     path: &str,
     source: &str,
 ) -> Option<()> {
+    let canonical = root.canonicalize().ok()?;
+    let top = semctx_git_observation::git_object_output(
+        &canonical,
+        &["rev-parse", "--show-toplevel"],
+        4096,
+    )
+    .ok()?;
+    if !top.status.success() || !top.stderr.is_empty() {
+        return None;
+    }
+    let top_path = std::str::from_utf8(&top.stdout)
+        .ok()?
+        .trim_end_matches(['\r', '\n']);
+    if Path::new(top_path).canonicalize().ok()? != canonical {
+        return None;
+    }
     let output = semctx_git_observation::git_object_output(
-        root,
+        &canonical,
         &[
             "--literal-pathspecs",
             "ls-tree",

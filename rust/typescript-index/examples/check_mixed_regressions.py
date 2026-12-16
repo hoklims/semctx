@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import os
 import sqlite3
 from contextlib import closing
 
@@ -1010,7 +1009,8 @@ def run_cases(cli, sandbox, env, command, require, cases=None):
 
     def sql_proposals():
         # A generic preview of the current file cannot attest a requested
-        # proposal. Linux has an anchored SQL planner. Windows must refuse.
+        # proposal. Both Unix and Windows use the anchored SQL planner for JSON
+        # plans while still refusing unsupported formats.
         root = sandbox / "sql-proposals"
         original = {"version": 1, "include": [], "exclude": [], "docsDirs": [], "migrationsDirs": [],
                     "testGlobs": [], "semanticProvider": "none", "blockingRules": []}
@@ -1025,26 +1025,21 @@ def run_cases(cli, sandbox, env, command, require, cases=None):
             before = {p: digest(p) for p in root.rglob("*") if p.is_file()}
             args = ["migrate", "config", "--proposal", "inputs/proposal.json", "--format", "json"]
             result = command(cli, root, env, *args)
-            if os.name == "nt":
-                require(result.returncode == 2 and not result.stdout
-                        and b"outside native preview scope" in result.stderr, "ignored SQL proposal reported success")
-            else:
-                require(result.returncode == 0, "valid SQL proposal was refused")
-                report = json.loads(result.stdout)
-                plan = report["plan"]
-                require(report["kind"] == "config_migration_report" and report["status"] == "PLANNED"
-                        and report["operation"] == "plan" and not report["reasons"]
-                        and plan["currentConfigDigest"] == "sha256:" + digest(config)
-                        and plan["selectionDiff"]["unchanged"] == ["service.sql"], "missing SQL migration plan")
-                observed.add((report["planDigest"], plan["proposedConfigDigest"]))
+            require(result.returncode == 0, "valid SQL proposal was refused")
+            report = json.loads(result.stdout)
+            plan = report["plan"]
+            require(report["kind"] == "config_migration_report" and report["status"] == "PLANNED"
+                    and report["operation"] == "plan" and not report["reasons"]
+                    and plan["currentConfigDigest"] == "sha256:" + digest(config)
+                    and plan["selectionDiff"]["unchanged"] == ["service.sql"], "missing SQL migration plan")
+            observed.add((report["planDigest"], plan["proposedConfigDigest"]))
             unsupported = command(cli, root, env, *args[:-2], "--format", "text")
             require(unsupported.returncode == 2 and not unsupported.stdout and
                     b"outside native preview scope" in unsupported.stderr, "unsupported proposal was ignored")
             require({p: digest(p) for p in root.rglob("*") if p.is_file()} == before,
                     "SQL proposal preview changed the repository")
-        if os.name != "nt":
-            require(len({p for p, _ in observed}) == len({d for _, d in observed}) == 2,
-                    "different proposals produced identical plans")
+        require(len({p for p, _ in observed}) == len({d for _, d in observed}) == 2,
+                "different proposals produced identical plans")
 
     def authored_sql():
         # A migration plus a versioned semantic model has no compiler roots.

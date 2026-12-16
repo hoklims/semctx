@@ -277,7 +277,7 @@ fn require_kind(handle: &File, kind: &Kind) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn ordinary_component(name: &str) -> bool {
+pub(crate) fn ordinary_component(name: &str) -> bool {
     if name.is_empty()
         || name.len() > 255
         || name.ends_with(['.', ' '])
@@ -740,10 +740,14 @@ impl HeldTarget {
 
 #[cfg(feature = "windows-control-architecture-preview")]
 fn target_snapshot(capture: &Capture) -> Result<Option<(u64, i64, i64)>, Refusal> {
-    use windows_sys::Win32::Storage::FileSystem::{FILE_BASIC_INFO, FileBasicInfo};
     let Some(file) = &capture.file else {
         return Ok(None);
     };
+    snapshot(file).map(Some)
+}
+
+fn snapshot(file: &File) -> Result<(u64, i64, i64), Refusal> {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_BASIC_INFO, FileBasicInfo};
     let mut basic = FILE_BASIC_INFO::default();
     if unsafe {
         GetFileInformationByHandleEx(
@@ -760,11 +764,53 @@ fn target_snapshot(capture: &Capture) -> Result<Option<(u64, i64, i64)>, Refusal
     if basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(Refusal::Reparse);
     }
-    Ok(Some((
-        metadata.len(),
-        basic.LastWriteTime,
-        basic.ChangeTime,
-    )))
+    Ok((metadata.len(), basic.LastWriteTime, basic.ChangeTime))
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct InventoryEntry {
+    pub(crate) id: (u64, [u8; 16]),
+    pub(crate) directory: bool,
+    snapshot: (u64, i64, i64),
+}
+
+pub(crate) fn fixed_drive_identity(drive: u8) -> Result<(u64, [u8; 16]), Refusal> {
+    let root = Directory::from_drive(drive, DriveQuery::Win32)?;
+    identity(&root.0, false)
+}
+
+// Hold the ordinary parent chain while enumerating names. Denying delete
+// sharing keeps each admitted parent in place for the caller's path lookup.
+pub(crate) fn hold_inventory_entry(path: &Path) -> std::io::Result<(File, InventoryEntry)> {
+    use std::{fs::OpenOptions, io, os::windows::fs::OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    let file = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let directory = file.metadata()?.is_dir();
+    let invalid = |e| match e {
+        Refusal::Reparse | Refusal::NotOrdinary => io::ErrorKind::InvalidInput.into(),
+        _ => io::Error::other("inventory observation unavailable"),
+    };
+    require_kind(
+        &file,
+        if directory {
+            &Kind::Directory
+        } else {
+            &Kind::Regular
+        },
+    )
+    .map_err(invalid)?;
+    let entry = InventoryEntry {
+        id: identity(&file, !directory).map_err(invalid)?,
+        directory,
+        snapshot: snapshot(&file).map_err(invalid)?,
+    };
+    Ok((file, entry))
 }
 
 #[cfg(feature = "windows-support-preview")]
@@ -1011,6 +1057,7 @@ mod resume_readiness;
     all(
         target_arch = "x86_64",
         any(
+            feature = "native-only",
             feature = "windows-change-close-verification-proof",
             feature = "windows-mcp-target-propose-proof"
         )

@@ -109,6 +109,10 @@ fn language(path: &str) -> &str {
 
 enum CaptureMode<'a> {
     Ordinary,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    UnstagedSqlReconciliation(&'a str),
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    RestoredSqlReconciliation(&'a str),
     LegacyExcludedPythonEdit,
     SqlV2First,
     SqlV2TrackedEdit(&'a str),
@@ -127,6 +131,185 @@ pub fn capture_staged_sql_reconciliation(
     path: &str,
 ) -> Result<Value, Box<dyn std::error::Error>> {
     capture_with(root, CaptureMode::StagedSqlReconciliation(path))
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub fn capture_unstaged_sql_reconciliation(
+    root: &Path,
+    path: &str,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    capture_with(root, CaptureMode::UnstagedSqlReconciliation(path))
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub fn capture_restored_sql_reconciliation(
+    root: &Path,
+    path: &str,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    capture_with(root, CaptureMode::RestoredSqlReconciliation(path))
+}
+
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+#[derive(Debug, PartialEq, Eq)]
+pub enum SqlReconciliationDiff {
+    Clean,
+    CheckoutWarning(Vec<String>),
+    Modified(Vec<u8>),
+}
+
+// Keep Git's configured filters. The caller checks the raw worktree blob,
+// the committed preimage and a second observation before accepting the edit.
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub fn sql_reconciliation_diff(
+    root: &Path,
+    path: &str,
+    head: &str,
+) -> io::Result<SqlReconciliationDiff> {
+    if head != "HEAD"
+        && (!matches!(head.len(), 40 | 64)
+            || !head.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+    {
+        return Err(io::Error::other("invalid SQL reconciliation head"));
+    }
+    let args = DIFF
+        .iter()
+        .map(|arg| if *arg == "HEAD" { head } else { *arg })
+        .collect::<Vec<_>>();
+    let out = semctx_git_observation::git_object_output(root, &args, LIMIT as usize)?;
+    classify_sql_diff(path, out.status.success(), out.stdout, &out.stderr)
+        .ok_or_else(|| io::Error::other("unsupported SQL reconciliation diff"))
+}
+
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+fn classify_sql_diff(
+    path: &str,
+    success: bool,
+    patch: Vec<u8>,
+    diagnostic: &[u8],
+) -> Option<SqlReconciliationDiff> {
+    if !success
+        || !path.ends_with(".sql")
+        || !path.split('/').all(|part| {
+            !matches!(part, "" | "." | "..")
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        })
+        || patch.contains(&b'\r')
+    {
+        return None;
+    }
+    if patch.is_empty() && diagnostic.is_empty() {
+        return Some(SqlReconciliationDiff::Clean);
+    }
+    if patch.is_empty() {
+        let warned = parse_lf_checkout_warnings(diagnostic)?;
+        return Some(SqlReconciliationDiff::CheckoutWarning(warned));
+    }
+    let warning = format!(
+        "warning: in the working copy of '{path}', LF will be replaced by CRLF the next time Git touches it"
+    );
+    if !diagnostic.is_empty()
+        && diagnostic
+            .strip_suffix(b"\r\n")
+            .or_else(|| diagnostic.strip_suffix(b"\n"))
+            != Some(warning.as_bytes())
+    {
+        return None;
+    }
+    if !patch.starts_with(format!("diff --git a/{path} b/{path}\n").as_bytes())
+        || patch
+            .split(|b| *b == b'\n')
+            .skip(1)
+            .any(|line| line.starts_with(b"diff --git "))
+    {
+        return None;
+    }
+    Some(SqlReconciliationDiff::Modified(patch))
+}
+
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+fn parse_lf_checkout_warnings(diagnostic: &[u8]) -> Option<Vec<String>> {
+    const PREFIX: &str = "warning: in the working copy of '";
+    const SUFFIX: &str = "', LF will be replaced by CRLF the next time Git touches it";
+    const MAX_WARNED_PATHS: usize = 64;
+
+    let text = std::str::from_utf8(diagnostic).ok()?;
+    let trimmed = text
+        .strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix('\n'))?;
+    let mut paths = Vec::new();
+    for raw_line in trimmed.split('\n') {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let warned = line.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?;
+        if warned.is_empty()
+            || !warned.split('/').all(|part| {
+                !matches!(part, "" | "." | "..")
+                    && part.bytes().all(|b| {
+                        b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b' ')
+                    })
+            })
+            || paths.iter().any(|existing| existing == warned)
+            || paths.len() >= MAX_WARNED_PATHS
+        {
+            return None;
+        }
+        paths.push(warned.to_owned());
+    }
+    (!paths.is_empty()).then_some(paths)
+}
+
+#[test]
+fn sql_edit_accepts_only_the_named_lf_warning_on_a_successful_patch() {
+    let path = "migrations/001.sql";
+    let diff = b"diff --git a/migrations/001.sql b/migrations/001.sql\n@@ -1 +1 @@\n-old\n+new\n";
+    let warning = "warning: in the working copy of 'migrations/001.sql', LF will be replaced by CRLF the next time Git touches it\n";
+    let other_warning = "warning: in the working copy of '.semctx/semantic/capacity.sem', LF will be replaced by CRLF the next time Git touches it\n";
+    use SqlReconciliationDiff::{CheckoutWarning, Clean, Modified};
+    let read = |bytes: &[u8], message: &str| {
+        classify_sql_diff(path, true, bytes.to_vec(), message.as_bytes())
+    };
+    assert_eq!(read(b"", ""), Some(Clean));
+    assert_eq!(
+        read(b"", warning),
+        Some(CheckoutWarning(vec![path.to_owned()]))
+    );
+    assert_eq!(
+        read(b"", &format!("{other_warning}{warning}")),
+        Some(CheckoutWarning(vec![
+            ".semctx/semantic/capacity.sem".to_owned(),
+            path.to_owned(),
+        ]))
+    );
+    for message in ["", warning, &warning.replace('\n', "\r\n")] {
+        assert_eq!(read(diff, message), Some(Modified(diff.to_vec())));
+    }
+    for message in [
+        warning.replace("001.sql", "002.sql"),
+        format!("{other_warning}{warning}"),
+        format!("{warning}other diagnostic\n"),
+        warning.repeat(2),
+        warning.replace("LF will be replaced by CRLF", "CRLF will be replaced by LF"),
+    ] {
+        assert!(read(diff, &message).is_none());
+    }
+    for message in [
+        format!("{warning}other diagnostic\n"),
+        warning.repeat(2),
+        warning.replace("LF will be replaced by CRLF", "CRLF will be replaced by LF"),
+        warning.replace("migrations/001.sql", "../001.sql"),
+        warning.replace("migrations/001.sql", "C:/001.sql"),
+    ] {
+        assert!(read(b"", &message).is_none());
+    }
+    assert!(classify_sql_diff(path, false, diff.to_vec(), warning.as_bytes()).is_none());
+    assert!(classify_sql_diff(path, false, Vec::new(), warning.as_bytes()).is_none());
+    assert!(classify_sql_diff("other.sql", true, diff.to_vec(), b"").is_none());
+    let converted =
+        b"diff --git a/migrations/001.sql b/migrations/001.sql\n@@ -1 +1 @@\n-old\n+new\r\n";
+    assert!(read(converted, warning).is_none());
+    assert!(read(b"unexpected non-empty patch", warning).is_none());
+    assert!(read(&diff.repeat(2), warning).is_none());
 }
 
 pub fn capture_legacy_excluded_python_edit(
@@ -236,8 +419,31 @@ fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std
         project_workspace_config(root, &captured)?
     };
     let git_status = git(root, STATUS)?;
-    let tracked_patch = git(root, DIFF)?;
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let read_patch = || match mode {
+        CaptureMode::UnstagedSqlReconciliation(path) => {
+            match sql_reconciliation_diff(root, path, "HEAD")? {
+                SqlReconciliationDiff::Modified(patch) => Ok(patch),
+                _ => Err(io::Error::other("expected an unstaged SQL edit")),
+            }
+        }
+        CaptureMode::RestoredSqlReconciliation(path) => {
+            match sql_reconciliation_diff(root, path, "HEAD")? {
+                SqlReconciliationDiff::CheckoutWarning(_) => Ok(Vec::new()),
+                _ => Err(io::Error::other("restored SQL checkout changed")),
+            }
+        }
+        _ => git(root, DIFF),
+    };
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    let read_patch = || git(root, DIFF);
+    let tracked_patch = read_patch()?;
     match mode {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        CaptureMode::UnstagedSqlReconciliation(_) => {
+            semctx_index_publication::observe_publication_git(root, &git_status, &tracked_patch)
+                .map_err(|_| "unsupported SQL reconciliation observation")?;
+        }
         CaptureMode::LegacyExcludedPythonEdit => {
             semctx_index_publication::observe_legacy_excluded_python_edit(
                 root,
@@ -271,6 +477,11 @@ fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std
                 },
             )
             .map_err(|_| "unsupported Git observation")?;
+        }
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        CaptureMode::RestoredSqlReconciliation(_) => {
+            semctx_index_publication::observe_clean_status(&git_status)
+                .map_err(|_| "expected a clean SQL checkout")?;
         }
         CaptureMode::SqlV2First | CaptureMode::SetupBefore(_) => {
             if !tracked_patch.is_empty()
@@ -306,7 +517,7 @@ fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std
         (files, candidates, None, None)
     };
     require_no_replacement_refs(root)?;
-    if git(root, STATUS)? != git_status || git(root, DIFF)? != tracked_patch {
+    if git(root, STATUS)? != git_status || read_patch()? != tracked_patch {
         return Err("observation changed during capture".into());
     }
     let config_changed = match mode {

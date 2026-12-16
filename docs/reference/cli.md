@@ -257,6 +257,23 @@ semctx migrate config --proposal <repository-relative-json> --apply --plan <sha2
 semctx migrate config --restore <run-id> [--format text|json]
 ```
 
+**Native planning preview on Windows and Linux.** To compare a v1 file with an
+explicit SQL proposal, run `semctx migrate config --proposal inputs/proposal.json --format json`.
+The optional `--dry-run` flag has the same effect. The preview reads both configurations,
+the selection inventory, authored `.sem` files and the verification baseline twice.
+It checks for drift without opening the index or creating a lock. The plan digest
+includes the canonical repository root. Identical selections can have different
+digests when the proposed configurations differ after canonicalization.
+
+Use ordinary local paths, a complete v2 `globs-v1` proposal with only the SQL language
+setting, and literal paths or simple patterns such as `*.sql` and `src/*.sql`.
+The preview accepts a limited repository inventory (up to 4,096 discovery files,
+64 directory levels and 1 MiB per file read). On Windows it requires a fixed local
+drive and rejects junctions, hard-linked input files and reserved path aliases.
+Unsupported inputs or patterns can exit 2 without a report. A structured `REFUSED`
+report exits 1 and has no trusted plan. The native preview also exits 2 for text
+output, `--apply`, `--plan` and `--restore`. A successful preview never applies a change.
+
 `--proposal` and `--restore` are mutually exclusive. `--plan` is required with `--apply` and
 invalid without it; `--dry-run` (the default) cannot be combined with `--apply` or `--restore`.
 Ambiguous input exits 2 before any service call: a repeated option (the shared parser would keep
@@ -646,6 +663,36 @@ MCP tools or the hooks — reindexes or seals.
 | `HEAD_MISMATCH`, `ANALYSIS_INPUT_MISMATCH`, `WORKING_DIFF_MISMATCH`, other `*_MISMATCH` (`STALE`) | the repository moved since sealing | `semctx index --record` at the new checkpoint |
 | `REPOSITORY_NOT_INITIALIZED` | no `.semctx/config.json` | `semctx setup` |
 | `STATUS_BUDGET_EXCEEDED` (`TIMEOUT`) | the preflight did not finish in its budget | rerun `semctx status --json` without a budget |
+
+## `control verify-authorization`
+
+Replay a sealed change authorization request offline with the packaged Rust CLI.
+
+```text
+semctx control verify-authorization <request.json> [--root <directory>] [--json]
+```
+
+The file contains a `ChangeAuthorizationVerificationRequestV1` with `schemaVersion: 1`,
+`capsule`, `verifiedAt` (UTC, including seconds and ending in `Z`) and
+`expectedAuthorityDescriptorDigest`. Supply a SHA-256 digest pinned independently of the
+capsule or `null` when none is available. The verification time must not precede the recorded
+evaluation time. The public [sample request](../../packages/change-authorization-verifier/test/fixtures/frozen-request.json)
+and [expected canonical report](../../packages/change-authorization-verifier/test/fixtures/frozen-report.jcs.txt)
+can be used without a repository.
+
+Relative paths start at `--root` or the current directory. Use an ordinary local UTF-8 JSON
+file up to 1 MiB, without links or parent traversal. On Windows, use an ordinary fixed
+drive and ASCII path components. The command reads no Git or Semctx state
+and writes no files. Both output modes emit the same canonical JSON report and a newline.
+
+| Exit | Meaning |
+| --- | --- |
+| `0` | `PASSED` for the supplied evidence and verification time |
+| `3` | `FAILED` or `REQUIRE_EVIDENCE`, including an untrusted or invalid capsule |
+| `1` | No report, for example an unreadable file, invalid request or backward verification time |
+
+This is an advisory replay. It never grants execution authority, consults a live provider or
+verifies a signature. See [ADR 0017](../adr/0017-change-authorization-offline-verifier-v1.md).
 
 ## `control target-propose`
 

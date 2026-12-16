@@ -11,7 +11,9 @@ pub(crate) enum BindingOutcome {
 }
 
 pub(crate) fn report(root: &Path, command: &Value) -> Option<BindingOutcome> {
-    report_with_inputs(command, |task_id| clean_inputs(root, task_id))
+    report_with_inputs(command, |task_id| {
+        clean_inputs(root, task_id, super::capture)
+    })
 }
 
 pub(super) fn report_with_inputs(
@@ -143,13 +145,17 @@ pub(super) fn report_with_inputs(
     ))
 }
 
-fn clean_inputs(root: &Path, task_id: &str) -> Option<(Value, Value)> {
+pub(super) fn clean_inputs(
+    root: &Path,
+    task_id: &str,
+    capture: impl Fn(&Path) -> Option<Value>,
+) -> Option<(Value, Value)> {
     let database = root.join(".semctx/semctx.db");
     let generation = semctx_index_write::capture_index_generation(&database).ok()?;
     let inputs =
         semctx_index_write::capture_context_pack_inputs(&database, Some(task_id)).ok()??;
     let frame = inputs.task_frame();
-    let observed = super::capture(root)?;
+    let observed = capture(root)?;
     let raw = generation.raw_repository_rows().ok()?;
     let facts = semctx_index_snapshot::decode_index_fact_rows(
         raw.nodes,
@@ -178,7 +184,7 @@ fn clean_inputs(root: &Path, task_id: &str) -> Option<(Value, Value)> {
         return None;
     }
     let still_matches = || {
-        let latest = super::capture(root)?;
+        let latest = capture(root)?;
         let check =
             semctx_index_write::capture_context_pack_inputs(&database, Some(task_id)).ok()??;
         (check.task_frame() == frame && check.matches_generation(&generation) && latest == observed)

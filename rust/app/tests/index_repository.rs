@@ -12,6 +12,9 @@ use std::time::Duration;
 
 #[path = "index_repository/control_graph.rs"]
 mod control_graph;
+#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[path = "index_repository/reconcile_sql.rs"]
+mod reconcile_sql;
 #[path = "index_repository/record.rs"]
 mod record;
 #[path = "index_repository/semantic_check.rs"]
@@ -954,6 +957,63 @@ fn status_reports_an_unavailable_indexer_without_modifying_the_index() {
         ),
         mcp
     );
+    assert_eq!(fs::read(database).unwrap(), installed);
+}
+
+#[test]
+fn impact_range_refuses_a_moved_base_even_when_the_patch_is_unchanged() {
+    let (_temp, root, binary) = repository();
+    fs::remove_file(root.join(".semctx/semantic/goals.sem")).unwrap();
+    fs::remove_dir(root.join(".semctx/semantic")).unwrap();
+    fs::write(root.join(".gitignore"), ".semctx/\n").unwrap();
+    initialize_git(&root);
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "first base"]);
+    let revision = |name| {
+        let output = Command::new("git")
+            .current_dir(&root)
+            .args(["rev-parse", "--verify", name])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let first = revision("HEAD");
+    git(&root, &["commit", "--allow-empty", "-qm", "second base"]);
+    git(&root, &["tag", "impact-base"]);
+    let second = revision("impact-base");
+    assert_ne!(first, second);
+    assert_eq!(revision("HEAD^{tree}"), revision("HEAD^^{tree}"));
+    fs::write(
+        root.join("src/payment.ts"),
+        "export interface Payment { amount: number; tax: number }\n",
+    )
+    .unwrap();
+    git(&root, &["commit", "-qam", "extend interface"]);
+    success(index(&binary, &root));
+    let impact = || {
+        Command::new(&binary)
+            .current_dir(&root)
+            .args(["impact", "diff", "--base", "impact-base", "--json"])
+            .output()
+            .unwrap()
+    };
+    let initial = success(impact());
+    assert_eq!(initial["subject"]["mergeBaseOid"], second);
+    assert_eq!(initial["analysis"]["binding"]["status"], "bound");
+    let database = root.join(".semctx/semctx.db");
+    let installed = fs::read(&database).unwrap();
+    mutate_after_response(
+        &binary,
+        &root.join(".git/refs/tags/impact-base"),
+        &format!("{first}\n"),
+        1,
+        true,
+    );
+    let output = impact();
+    assert_eq!(revision("impact-base"), first);
+    assert_eq!(output.status.code(), Some(2));
+    refuses(output, "outside native preview scope");
     assert_eq!(fs::read(database).unwrap(), installed);
 }
 
