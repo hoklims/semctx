@@ -434,26 +434,30 @@ impl AuthoredSqlBinding {
     }
 }
 
-fn capture_authored_sql_inputs(
+pub(super) fn capture_authored_sql_inputs(
     root: &Path,
     inputs: &super::source_tree::ModelInputs,
     versioned: &Value,
 ) -> Option<((Value, Vec<u8>), Value)> {
-    let git = semctx_verification_state_native::capture_recordable_git_observation(root).ok()?;
-    if !git.1.is_empty() {
-        return None;
-    }
-    let head = git.0["headCommit"].as_str()?;
-    for document in versioned["changes"]
+    let documents = versioned["changes"]
         .as_array()?
         .iter()
-        .chain(versioned["nodes"].as_array()?)
-    {
-        let name = document["sourceRefs"][0]["file"].as_str()?;
-        let (_, source) = inputs.versioned.iter().find(|(path, _)| path == name)?;
-        require_committed_source(root, head, name, source)?;
-    }
-
+        .chain(versioned["nodes"].as_array()?);
+    #[cfg(not(feature = "native-analysis-preview"))]
+    let git = {
+        let git =
+            semctx_verification_state_native::capture_recordable_git_observation(root).ok()?;
+        if !git.1.is_empty() {
+            return None;
+        }
+        let head = git.0["headCommit"].as_str()?;
+        for document in documents {
+            let name = document["sourceRefs"][0]["file"].as_str()?;
+            let (_, source) = inputs.versioned.iter().find(|(path, _)| path == name)?;
+            require_committed_source(root, head, name, source)?;
+        }
+        git
+    };
     let capture = semctx_sql_index::capture(root).ok()?;
     let ConfigProjection::Parsed(default) = project_config(include_str!(
         "../../../../packages/core/src/config-defaults-v1.json"
@@ -470,6 +474,32 @@ fn capture_authored_sql_inputs(
     {
         return None;
     }
+    #[cfg(feature = "native-analysis-preview")]
+    let git = {
+        // Use the very checkout bytes that supplied the model and SQL. The
+        // clean Git reader checks conversion and tracks relation-only or
+        // empty documents too. Never silently omit a declaration's source.
+        let mut required: std::collections::BTreeMap<_, _> = inputs
+            .versioned
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str()))
+            .collect();
+        if required.len() != inputs.versioned.len() {
+            return None;
+        }
+        for document in documents {
+            required.get(document["sourceRefs"][0]["file"].as_str()?)?;
+        }
+        for file in capture["files"].as_array()? {
+            let path = file["relPath"].as_str()?;
+            if required.insert(path, file["content"].as_str()?).is_some() {
+                return None;
+            }
+        }
+        let state =
+            semctx_verification_state_native::capture_clean_git_inputs(root, required).ok()?;
+        (state, Vec::new())
+    };
     Some((git, capture))
 }
 

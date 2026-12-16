@@ -93,6 +93,9 @@ pub(crate) use platform::{discard_owned_stage_entry, file_identity};
 #[cfg(all(unix, feature = "native-only"))]
 pub(crate) use platform::{ReportIncumbent, publish_observed};
 
+#[cfg(all(windows, feature = "native-only"))]
+pub(crate) use platform::replace_checked;
+
 #[cfg(all(unix, feature = "native-only"))]
 #[derive(Debug)]
 pub(crate) enum ObservedPublicationError {
@@ -1090,6 +1093,58 @@ mod platform {
 
     #[cfg(all(test, feature = "windows-control-handoff-capture-proof"))]
     #[test]
+    fn windows_handoff_long_destination_keeps_exact_bytes_and_refuses_a_late_writer()
+    -> io::Result<()> {
+        use std::io::Read;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::MAX_PATH;
+
+        let scratch = tempfile::tempdir()?;
+        let directory = scratch
+            .path()
+            .join("équipe-🦀".repeat(12))
+            .join("repository".repeat(10))
+            .join(".semctx/working/handoffs/v2");
+        fs::create_dir_all(&directory)?;
+        let parent = OutputParent::open(&directory).unwrap();
+        let target = directory.join(format!("{}.json", "a".repeat(64)));
+        assert!(target.as_os_str().encode_wide().count() >= MAX_PATH as usize);
+        let bytes = br#"{"record":"capsule"}"#;
+        let identity = parent
+            .publish_identified_with_stage_cutoff(
+                &target,
+                bytes,
+                |_| Ok(()),
+                || Ok(()),
+                |publish| publish(),
+            )
+            .unwrap();
+        let mut observed = Vec::new();
+        hold_published(&target, identity)?.read_to_end(&mut observed)?;
+        assert_eq!(observed, bytes);
+
+        let other = directory.join(format!("{}.json", "b".repeat(64)));
+        let result = parent.publish_identified_with_stage_cutoff(
+            &other,
+            bytes,
+            |_| Ok(()),
+            || Ok(()),
+            |publish| {
+                fs::write(&other, b"concurrent writer")?;
+                publish()
+            },
+        );
+        assert!(
+            matches!(result, Err(OutputError::Io(error)) if error.kind() == io::ErrorKind::AlreadyExists)
+        );
+        assert_eq!(fs::read(&other)?, b"concurrent writer");
+        assert_eq!(fs::read(&target)?, bytes);
+        assert_eq!(fs::read_dir(&directory)?.count(), 2);
+        Ok(())
+    }
+
+    #[cfg(all(test, feature = "windows-control-handoff-capture-proof"))]
+    #[test]
     fn windows_handoff_stage_is_checked_then_removed_on_cancellation() -> io::Result<()> {
         let scratch = tempfile::tempdir()?;
         let parent = OutputParent::open(scratch.path()).unwrap();
@@ -1141,17 +1196,7 @@ mod platform {
         feature = "windows-feedback-remove-preview"
     ))]
     pub(crate) const INCUMBENT_LIMIT: u64 = 1024 * 1024;
-    #[cfg(any(
-        feature = "windows-mcp-change-update-proof",
-        feature = "windows-mcp-change-close-proof",
-        feature = "windows-feedback-remove-preview"
-    ))]
     const FILE_RENAME_REPLACE_IF_EXISTS: u32 = 1;
-    #[cfg(any(
-        feature = "windows-mcp-change-update-proof",
-        feature = "windows-mcp-change-close-proof",
-        feature = "windows-feedback-remove-preview"
-    ))]
     const FILE_RENAME_POSIX_SEMANTICS: u32 = 2;
 
     #[cfg(any(
@@ -1296,25 +1341,39 @@ mod platform {
         rename_stage(file, target, 0)
     }
 
-    #[cfg(any(
-        feature = "windows-support-preview",
-        feature = "windows-change-open-preview",
-        feature = "windows-mcp-legacy-handoff-proof",
-        feature = "windows-mcp-change-update-proof",
-        feature = "windows-mcp-change-close-proof",
-        feature = "windows-feedback-remove-preview",
-        feature = "windows-control-handoff-capture-proof",
-        feature = "windows-mcp-target-propose-proof",
-        feature = "windows-sql-verify-output-preview"
-    ))]
+    fn win32_path(target: &Path) -> io::Result<Vec<u16>> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::MAX_PATH;
+
+        let mut wide: Vec<u16> = target.as_os_str().encode_wide().chain([0]).collect();
+        // The Win32 calls need the extended spelling once the name and NUL
+        // exceed MAX_PATH. Normalize separators before adding the prefix, without
+        // following links or changing any component of the checked destination.
+        if wide.len() > MAX_PATH as usize
+            && let Some(Component::Prefix(prefix)) = target.components().next()
+            && matches!(prefix.kind(), Prefix::Disk(_))
+        {
+            let normalized = std::path::absolute(target)?;
+            if normalized != target {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            wide = r"\\?\"
+                .encode_utf16()
+                .chain(normalized.as_os_str().encode_wide())
+                .chain([0])
+                .collect();
+        }
+        Ok(wide)
+    }
+
     fn rename_stage(file: &File, target: &Path, flags: u32) -> io::Result<()> {
         use std::mem::{offset_of, size_of};
-        use std::os::windows::{ffi::OsStrExt, io::AsRawHandle};
+        use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::Storage::FileSystem::{
             FILE_RENAME_INFO, FileRenameInfoEx, SetFileInformationByHandle,
         };
 
-        let wide: Vec<u16> = target.as_os_str().encode_wide().chain([0]).collect();
+        let wide = win32_path(target)?;
         let name_bytes =
             u32::try_from((wide.len() - 1) * size_of::<u16>()).map_err(io::Error::other)?;
         let name_offset = offset_of!(FILE_RENAME_INFO, FileName);
@@ -1441,6 +1500,15 @@ mod platform {
     }
 
     pub(super) fn replace(root: &Path, target: &Path, contents: &[u8]) -> Result<(), OutputError> {
+        replace_checked(root, target, contents, || Ok(()))
+    }
+
+    pub(crate) fn replace_checked(
+        root: &Path,
+        target: &Path,
+        contents: &[u8],
+        check: impl FnOnce() -> io::Result<()>,
+    ) -> Result<(), OutputError> {
         if !ordinary(target) {
             return Err(unsupported_path());
         }
@@ -1478,56 +1546,56 @@ mod platform {
         }
         temporary.write_all(contents)?;
         no_link(target)?;
+        check()?;
         // MoveFileEx(MOVEFILE_REPLACE_EXISTING) returns ERROR_ACCESS_DENIED (5) when the destination is open. FileRenameInfoEx with POSIX semantics replaces it and leaves that handle on the old bytes.
         publish_over_open_reader(temporary.as_file(), temporary.path(), target)?;
         Ok(())
     }
 
     fn publish_over_open_reader(file: &File, source: &Path, target: &Path) -> io::Result<()> {
-        use std::mem::{offset_of, size_of};
-        use std::os::windows::ffi::OsStrExt;
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Storage::FileSystem::{
-            FILE_RENAME_INFO, FileRenameInfoEx, SetFileAttributesW, SetFileInformationByHandle,
-        };
+        use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_NORMAL, SetFileAttributesW};
 
-        const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
-        const FILE_RENAME_REPLACE_IF_EXISTS: u32 = 0x0000_0001;
-        const FILE_RENAME_POSIX_SEMANTICS: u32 = 0x0000_0002;
-        let source_wide: Vec<u16> = source.as_os_str().encode_wide().chain([0]).collect();
+        let source_wide = win32_path(source)?;
         if unsafe { SetFileAttributesW(source_wide.as_ptr(), FILE_ATTRIBUTE_NORMAL) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        let wide: Vec<u16> = target.as_os_str().encode_wide().chain([0]).collect();
-        let name_bytes =
-            u32::try_from((wide.len() - 1) * size_of::<u16>()).map_err(io::Error::other)?;
-        let name_offset = offset_of!(FILE_RENAME_INFO, FileName);
-        let count = name_offset + wide.len() * size_of::<u16>();
-        let buffer_length = u32::try_from(count).map_err(io::Error::other)?;
-        let mut buffer = vec![0usize; count.div_ceil(size_of::<usize>())];
-        let storage = buffer.as_mut_ptr().cast::<u8>();
-        let info = storage.cast::<FILE_RENAME_INFO>();
-        let renamed = unsafe {
-            (*info).Anonymous.Flags = FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS;
-            (*info).RootDirectory = std::ptr::null_mut();
-            (*info).FileNameLength = name_bytes;
-            std::ptr::copy_nonoverlapping(
-                wide.as_ptr(),
-                storage.add(name_offset).cast::<u16>(),
-                wide.len(),
-            );
-            SetFileInformationByHandle(
-                file.as_raw_handle(),
-                FileRenameInfoEx,
-                info.cast(),
-                buffer_length,
-            )
-        };
-        if renamed == 0 {
-            Err(io::Error::last_os_error())
-        } else {
-            Ok(())
-        }
+        rename_stage(
+            file,
+            target,
+            FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS,
+        )
+    }
+
+    #[test]
+    fn long_report_replacement_retains_the_old_reader_and_respects_cancellation() -> io::Result<()>
+    {
+        use std::io::Read;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::MAX_PATH;
+
+        let scratch = tempfile::tempdir()?;
+        let parent = scratch
+            .path()
+            .join("répertoire".repeat(12))
+            .join("repository".repeat(14));
+        fs::create_dir_all(&parent)?;
+        assert!(parent.as_os_str().encode_wide().count() >= MAX_PATH as usize);
+        let target = parent.join("verify.json");
+        fs::write(&target, b"earlier report")?;
+        let mut reader = File::open(&target)?;
+        replace(scratch.path(), &target, b"updated report").unwrap();
+        let mut previous = Vec::new();
+        reader.read_to_end(&mut previous)?;
+        assert_eq!(previous, b"earlier report");
+        let result = replace_checked(scratch.path(), &target, b"cancelled", || {
+            Err(io::ErrorKind::Interrupted.into())
+        });
+        assert!(
+            matches!(result, Err(OutputError::Io(e)) if e.kind() == io::ErrorKind::Interrupted)
+        );
+        assert_eq!(fs::read(&target)?, b"updated report");
+        assert_eq!(fs::read_dir(&parent)?.count(), 1);
+        Ok(())
     }
 
     fn ordinary(path: &Path) -> bool {

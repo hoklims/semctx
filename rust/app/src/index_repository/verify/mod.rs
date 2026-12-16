@@ -1,10 +1,12 @@
 mod guards;
+#[cfg(feature = "native-analysis-preview")]
+mod history;
 mod launchers;
 mod qualified;
 mod record;
 mod source;
 
-use super::{EXTRACTOR_TIMEOUT, Failure, coded, extractor, health, load_config, status};
+use super::{Failure, backend, coded, health, load_config, status};
 use crate::verify_clean::{
     Format, format_and_failure_threshold, render_github_source, render_text_source,
     verification_exit,
@@ -17,7 +19,6 @@ use semctx_index_snapshot::{
     ReadinessError, decode_repository_facts, read_checkpointed_index_health_snapshot,
 };
 use semctx_observed_diff::{ParsedDiffChanges, parse_unified_diff_changes};
-use semctx_typescript_index::capture_native_analysis_inputs;
 use semctx_verify_diff::{NodeRangeSide, compute_diff};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -287,6 +288,8 @@ fn execute_verify_inner(
     let analyzed_facts_hash = semctx_index_publication::repository_facts_hash(&rows)
         .map_err(|error| coded("INTERNAL_ERROR", error))?;
     let is_qualified_profile = qualified::is_qualified(&config);
+    #[cfg(feature = "native-analysis-preview")]
+    let staged = matches!(spec, source::SourceSpec::Staged);
     let is_staged_or_range = matches!(
         spec,
         source::SourceSpec::Staged | source::SourceSpec::Range { .. }
@@ -303,6 +306,15 @@ fn execute_verify_inner(
         NodeRangeSide::Old
     };
     let co_change_paths: Vec<String> = parsed.files.iter().map(|file| file.path.clone()).collect();
+    #[cfg(feature = "native-analysis-preview")]
+    let mut removed = history::RemovedPaths::from_git(&config, &resolved, &parsed);
+    // Neither end of a Git move is an unrelated historical co-change.
+    #[cfg(feature = "native-analysis-preview")]
+    let co_change_paths = if removed.is_empty() {
+        co_change_paths
+    } else {
+        parsed.scope_paths.clone()
+    };
     let co_changes = resolved
         .co_change_head
         .as_deref()
@@ -316,18 +328,214 @@ fn execute_verify_inner(
     report["head"] = json!(resolved.head);
     report["mergeBase"] = json!(resolved.merge_base);
     report["range"] = json!(resolved.range);
+    // A Git move has two paths even when another file supplies the only
+    // content hunk. Later proof filtering must not erase either endpoint.
+    #[cfg(feature = "native-analysis-preview")]
+    if resolved.provenance == source::Provenance::Proven && !is_qualified_profile {
+        report["changedFiles"] = json!(parsed.scope_paths);
+    }
 
-    if let Some(merge_base) = resolved.merge_base.as_deref() {
-        guards::apply_lost_guards(&root, &config, merge_base, &rows, &parsed, report)?;
+    let base = resolved.merge_base.as_deref();
+    #[cfg(feature = "native-analysis-preview")]
+    let base = base.or_else(|| {
+        resolved
+            .resolved_head_sha
+            .as_deref()
+            .filter(|_| !removed.is_empty())
+    });
+    if let Some(merge_base) = base {
+        guards::apply_lost_guards(
+            &root,
+            &config,
+            merge_base,
+            &rows,
+            &parsed,
+            report,
+            #[cfg(feature = "native-analysis-preview")]
+            &mut removed,
+        )?;
     }
 
     let observed_status = status::observe_detailed(&root, recovery_mode)?;
-    let status_report = observed_status.report;
-    let analyzed_semantic_hash = observed_status.semantic_input_hash.unwrap_or_default();
+    let status_report = &observed_status.report;
+    let analyzed_semantic_hash = observed_status
+        .semantic_input_hash
+        .as_deref()
+        .unwrap_or_default();
     disclose_unresolved_unknowns(report, &unresolved_info);
-    let extra_breaks = apply_binding_gate(report, &status_report, &resolved, &unresolved_info);
+    #[cfg(feature = "native-analysis-preview")]
+    let checkout = RangeCheckout::observe(&root, &config, status_report, &resolved);
+    let extra_breaks = apply_binding_gate(
+        report,
+        status_report,
+        &resolved,
+        &unresolved_info,
+        #[cfg(feature = "native-analysis-preview")]
+        checkout.as_ref(),
+    );
+    #[cfg(feature = "native-analysis-preview")]
+    if !removed.all_absent(&root) {
+        removed = history::RemovedPaths::default();
+        append_finding(
+            report,
+            json!({
+                "rule":"index_binding_stale","tier":"strict","severity":"block",
+                "message":"A path removed by Git is still present or inaccessible in the working tree. Resolve the conflicting file and reindex.",
+                "nodeIds":[],"locations":[]
+            }),
+        );
+    }
+    #[cfg(feature = "native-analysis-preview")]
+    if staged {
+        let same = semctx_git_observation::git_output(
+            &root,
+            &[
+                "diff",
+                "--quiet",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--",
+                ".",
+            ],
+            4096,
+        )
+        .is_ok_and(|o| o.status.success() && o.stderr.is_empty());
+        if !same {
+            removed = history::RemovedPaths::default();
+            append_finding(
+                report,
+                json!({
+                    "rule":"index_binding_stale","tier":"strict","severity":"block",
+                    "message":"Staged sources differ from the working files used by the native analyzer.",
+                    "nodeIds":[],"locations":[]
+                }),
+            );
+        }
+    }
+    #[cfg(feature = "native-analysis-preview")]
+    if !extra_breaks.is_empty()
+        || status_report["canRunHighRiskControl"] != true
+        || status_report["freshnessSeal"]["indexedHeadCommit"].as_str()
+            != resolved.resolved_head_sha.as_deref()
+        || status_report["freshnessSeal"]["repositoryGraphHash"] != analyzed_facts_hash
+    {
+        removed = history::RemovedPaths::default();
+    }
+    #[cfg(feature = "native-analysis-preview")]
+    if config["version"] == 1 && extra_breaks.is_empty() {
+        let expected = status_report["freshnessSeal"]["analysisInputHash"].as_str();
+        if expected.is_none() {
+            // Semantic preflight can stop before source capture. Preserve the
+            // refusal and its actual cause instead of reporting a parse error.
+            let reason = status_report["explanation"][0]["code"]
+                .as_str()
+                .unwrap_or("UNSEALED");
+            append_finding(
+                report,
+                json!({
+                    "rule":"analysis_scope_incomplete","tier":"strict","severity":"block",
+                    "message":format!("No current analysis input hash is available ({reason}). Run semctx status --json and resolve the reported issue before verification."),
+                    "nodeIds":[],"locations":[]
+                }),
+            );
+        } else if status_report["reasons"]
+            .as_array()
+            .is_some_and(|reasons| reasons.iter().any(|r| r == "ANALYSIS_INPUT_MISMATCH"))
+        {
+            // A failed indexing attempt preserves the previous good database.
+            // Validate the edited sources before using that preimage for impact.
+            let current = backend::capture(
+                &json!({"schemaVersion":1,"operation":"capture","config":config,"workers":"auto"}),
+            )
+            .and_then(|capture| {
+                if Some(capture.input_hash.as_str()) != expected {
+                    return Err("analysis inputs changed during verification".into());
+                }
+                backend::extract(&capture.request)
+            });
+            if current.is_ok() {
+                // Edited sources do not reproduce the preimage. Check its
+                // stored binding and the rows actually used for impact.
+                let previous = health::observe_with_status_mode(
+                    &root,
+                    recovery_mode,
+                    Some(&observed_status),
+                    false,
+                )?;
+                if previous.report["binding"]["status"] != "valid"
+                    || status_report["freshnessSeal"]["indexedRepositoryGraphHash"]
+                        != analyzed_facts_hash
+                {
+                    append_finding(
+                        report,
+                        json!({
+                            "rule":"analysis_scope_incomplete","tier":"strict","severity":"block",
+                            "message":"The stored pre-edit analysis is inconsistent. Reindex before verification.",
+                            "nodeIds":[],"locations":[]
+                        }),
+                    );
+                }
+            } else {
+                append_finding(
+                    report,
+                    json!({
+                        "rule":"analysis_scope_incomplete","tier":"strict","severity":"block",
+                        "message":"The current sources could not be analyzed. Correct the source and reindex before verification.",
+                        "nodeIds":[],"locations":[]
+                    }),
+                );
+            }
+        } else if status_report["canRunHighRiskControl"] == true {
+            // A fresh seal establishes input identity, not that the pinned
+            // compiler produced the snapshot used to compute this diff.
+            let observation = health::observe_with_status_mode(
+                &root,
+                recovery_mode,
+                Some(&observed_status),
+                resolved.range.is_none() || checkout.is_some(),
+            )?;
+            if status_report["freshnessSeal"]["repositoryGraphHash"] != analyzed_facts_hash
+                || !observation.reproduced
+                || observation.report["binding"]["status"] != "valid"
+            {
+                block_unreproduced_analysis(report);
+            } else {
+                let current = observed_status
+                    .capture
+                    .as_ref()
+                    .ok_or("missing replayed v1 inputs")?
+                    .v1_inputs();
+                let outside = collect_scope_paths(&parsed)
+                    .into_iter()
+                    .filter(|path| {
+                        !current.contains(path.as_str()) && !removed.covers_v1(path, &current)
+                    })
+                    .collect();
+                push_preflight_findings(report, outside, BTreeSet::new(), None);
+                removed.disclose(report, &rows);
+            }
+        } else {
+            append_finding(
+                report,
+                json!({
+                    "rule":"analysis_scope_incomplete","tier":"strict","severity":"block",
+                    "message":"The working tree or verification inputs changed since indexing. Reindex before verification.",
+                    "nodeIds":[],"locations":[]
+                }),
+            );
+        }
+    }
     if config["version"] == 2 {
-        let health_report = health::observe_with_status_mode(&root, recovery_mode)?;
+        let prior = cfg!(feature = "native-analysis-preview").then_some(&observed_status);
+        #[cfg(feature = "native-analysis-preview")]
+        let allow_working_tree = resolved.range.is_none() || checkout.is_some();
+        let health_report = health::observe_with_status_mode(
+            &root,
+            recovery_mode,
+            prior,
+            #[cfg(feature = "native-analysis-preview")]
+            allow_working_tree,
+        )?;
         let bound_range = (extra_breaks.is_empty()
             && status_report["verdict"] == "FRESH"
             && status_report["canRunHighRiskControl"] == true
@@ -337,19 +545,51 @@ fn execute_verify_inner(
             && status_report["freshnessSeal"]["indexedHeadCommit"].as_str()
                 == resolved.resolved_head_sha.as_deref())
         .then_some(&resolved);
-        apply_health_preflight(report, &root, &config, &health_report, &parsed, bound_range)?;
+        #[cfg(feature = "native-analysis-preview")]
+        if health_report.reproduced && health_report.report["binding"]["status"] == "valid" {
+            removed.disclose(report, &rows);
+        }
+        apply_health_preflight(
+            report,
+            &root,
+            &config,
+            &health_report,
+            &parsed,
+            bound_range,
+            #[cfg(feature = "native-analysis-preview")]
+            &removed,
+        )?;
         if is_qualified_profile {
             let qctx = qualified::QualifiedContext {
                 root: &root,
                 config: &config,
                 resolved: &resolved,
                 parsed: &parsed,
-                status_before: &status_report,
-                health_report: &health_report,
+                status_before: status_report,
+                health_report: &health_report.report,
                 extra_breaks: &extra_breaks,
                 ignore_stale_baseline: recovery_mode,
             };
             qualified::apply_qualified_admission(report, &qctx)?;
+        }
+    }
+    #[cfg(feature = "native-analysis-preview")]
+    if !removed.all_absent(&root) {
+        return Err(coded(
+            "GIT_ERROR",
+            "a removed path reappeared during native verification",
+        ));
+    }
+    #[cfg(feature = "native-analysis-preview")]
+    if let Some(before) = checkout {
+        status::require_unchanged(&root, recovery_mode, status_report, analyzed_semantic_hash)?;
+        if RangeCheckout::observe(&root, &config, status_report, &resolved).as_ref()
+            != Some(&before)
+        {
+            return Err(coded(
+                "GIT_ERROR",
+                "checkout changed during range verification",
+            ));
         }
     }
     recompute_summary_and_verdict(report);
@@ -366,7 +606,7 @@ fn execute_verify_inner(
         analyzed_snapshot_hash,
         analyzed_facts_hash,
         analyzed_config_hash,
-        analyzed_semantic_hash,
+        analyzed_semantic_hash: analyzed_semantic_hash.to_owned(),
     };
     let outcome = VerificationOutcome {
         report: computed.report,
@@ -452,13 +692,67 @@ fn disclose_unresolved_unknowns(report: &mut Value, status: &UnresolvedStatus) {
     }
 }
 
+// This witness can only explain a configured checkout conversion on an
+// already bound committed range. Never substitute a different status or seal.
+#[cfg(feature = "native-analysis-preview")]
+#[derive(PartialEq)]
+pub(super) struct RangeCheckout(Value);
+
+#[cfg(feature = "native-analysis-preview")]
+impl RangeCheckout {
+    fn observe(
+        root: &Path,
+        config: &Value,
+        status: &Value,
+        resolved: &source::ResolvedSource,
+    ) -> Option<Self> {
+        let head = resolved.resolved_head_sha.as_deref()?;
+        let seal = &status["freshnessSeal"];
+        if !cfg!(windows)
+            || resolved.range.is_none()
+            || resolved.provenance != source::Provenance::Proven
+            || config.get("analysisProfile").is_some()
+            || !(config["version"] == 1 && config.get("selectionMode").is_none()
+                || config["version"] == 2 && config["selectionMode"] == "globs-v1")
+            || status["verdict"] != "DIRTY_KNOWN"
+            || status["reasons"] != json!(["WORKING_TREE_DIRTY"])
+            || status["canRunHighRiskControl"] != true
+            || seal["indexedHeadCommit"] != head
+            || seal["headAtCapture"] != head
+            || !seal["analysisInputHash"].is_string()
+            || seal["analysisInputHash"] != seal["indexedAnalysisInputHash"]
+        {
+            return None;
+        }
+        // The existing reader verifies every tracked file, including the
+        // LF blob and the raw bytes produced by Git for CRLF checkouts.
+        let state = semctx_verification_state_native::capture_clean_git_state(root).ok()?;
+        (state["headCommit"] == head
+            && state["contentStateHash"].is_string()
+            && state["repositoryStateHash"].is_string()
+            && state["indexStateHash"] == state["headTreeHash"]
+            && state["repositoryStateHash"] == state["indexStateHash"])
+            .then_some(Self(state))
+    }
+}
+
 fn apply_binding_gate(
     report: &mut Value,
     status: &Value,
     resolved: &source::ResolvedSource,
     unresolved: &UnresolvedStatus,
+    #[cfg(feature = "native-analysis-preview")] checkout: Option<&RangeCheckout>,
 ) -> Vec<String> {
     let mut breaks = Vec::new();
+    #[cfg(feature = "native-analysis-preview")]
+    if resolved.range.is_some() && status["verdict"] != "FRESH" && checkout.is_none() {
+        let reason = if status["verdict"] == "UNSEALED" {
+            "CURRENT_STATE_UNSEALED"
+        } else {
+            "CURRENT_STATE_STALE"
+        };
+        breaks.push(reason.to_owned());
+    }
     match resolved.provenance {
         source::Provenance::Absent => breaks.push("SOURCE_IDENTITY_ABSENT".to_owned()),
         source::Provenance::Unproven => breaks.push("SOURCE_IDENTITY_UNPROVEN".to_owned()),
@@ -538,14 +832,34 @@ fn apply_binding_gate(
     Vec::new()
 }
 
+#[cfg(feature = "native-analysis-preview")]
+fn block_unreproduced_analysis(report: &mut Value) {
+    append_finding(
+        report,
+        json!({
+            "rule":"analysis_scope_incomplete","tier":"strict","severity":"block",
+            "message":"The stored native analysis could not be reproduced on the current repository. Reindex before verification.",
+            "nodeIds":[],"locations":[]
+        }),
+    );
+}
+
 fn apply_health_preflight(
     report: &mut Value,
     root: &Path,
     config: &Value,
-    health: &Value,
+    observation: &health::Observation,
     parsed: &ParsedDiffChanges,
     bound_range: Option<&source::ResolvedSource>,
+    #[cfg(feature = "native-analysis-preview")] removed: &history::RemovedPaths,
 ) -> Result<(), Failure> {
+    let health = &observation.report;
+    // Even a valid historical binding cannot authorize excluded or empty diffs.
+    #[cfg(feature = "native-analysis-preview")]
+    if !observation.reproduced || health["binding"]["status"] != "valid" {
+        block_unreproduced_analysis(report);
+        return Ok(());
+    }
     let Some(candidates) = health["candidates"].as_array() else {
         return Ok(());
     };
@@ -553,9 +867,16 @@ fn apply_health_preflight(
         && health["freshness"]["canRunHighRiskControl"] == true;
     let decisions = health["evaluations"]["decisions"].as_array();
     let expected_paths = collect_scope_paths(parsed);
-    let missing_any = expected_paths
-        .iter()
-        .any(|path| !candidates.iter().any(|entry| entry["path"] == *path));
+    let missing_any = expected_paths.iter().any(|path| {
+        // The current health replay already rechecked the seal. A proven
+        // preimage, confirmed absent before and after the replay, does not
+        // require rediscovering the live workspace a second time.
+        #[cfg(feature = "native-analysis-preview")]
+        if health_ok && removed.covers_preimage(path, candidates) {
+            return false;
+        }
+        !candidates.iter().any(|entry| entry["path"] == *path)
+    });
     let live_candidates = if missing_any {
         discover_live_candidates(root, config)?
     } else {
@@ -598,12 +919,18 @@ fn apply_health_preflight(
     let mut partial_negative_paths = BTreeSet::new();
     for path in expected_paths {
         let Some(candidate) = candidates.iter().find(|entry| entry["path"] == path) else {
-            let live_excluded = live_candidates
-                .iter()
-                .find(|entry| entry["path"] == path)
-                .is_some_and(|entry| entry["selectionDecision"] == "excluded");
-            let verified_launcher =
-                version_change.is_some() && launchers::PATHS.contains(&path.as_str());
+            #[cfg(feature = "native-analysis-preview")]
+            if health_ok
+                && removed.covers_preimage(&path, candidates)
+                && !live_candidates.iter().any(|entry| entry["relPath"] == path)
+            {
+                partial_negative_paths.insert(path);
+                continue;
+            }
+            let launcher = launchers::PATHS.contains(&path.as_str());
+            let live_excluded =
+                health_ok && !launcher && live_excludes_path(&live_candidates, &path);
+            let verified_launcher = version_change.is_some() && launcher;
             if !live_excluded && !verified_launcher {
                 blocking_paths.insert(path);
             }
@@ -636,7 +963,10 @@ fn apply_health_preflight(
             partial_negative_paths.insert(path);
         }
     }
-    push_preflight_findings(report, blocking_paths, partial_negative_paths);
+    let workspace = (cfg!(feature = "native-analysis-preview")
+        && config["selectionMode"] == "globs-v1")
+        .then_some(&health["workspace"]);
+    push_preflight_findings(report, blocking_paths, partial_negative_paths, workspace);
     Ok(())
 }
 
@@ -653,6 +983,23 @@ fn collect_scope_paths(parsed: &ParsedDiffChanges) -> BTreeSet<String> {
     paths
 }
 
+// Discovery uses relPath. Only the health projection names this field path.
+// An exclusion cannot be inferred from absence or from an ambiguous row.
+fn live_excludes_path(candidates: &[Value], path: &str) -> bool {
+    let mut matching = candidates.iter().filter(|row| row["relPath"] == path);
+    let Some(row) = matching.next() else {
+        return false;
+    };
+    matching.next().is_none()
+        && row.get("path").is_none()
+        && row["selectionDecision"] == "excluded"
+        && row["analysisOutcome"] == "not_applicable"
+        && matches!(
+            row["reason"].as_str(),
+            Some("EXCLUDE_MATCH" | "INCLUDE_MISS")
+        )
+}
+
 fn discover_live_candidates(root: &Path, config: &Value) -> Result<Vec<Value>, Failure> {
     let mut live_config = config.clone();
     live_config["repositoryRoot"] = json!(root);
@@ -662,8 +1009,7 @@ fn discover_live_candidates(root: &Path, config: &Value) -> Result<Vec<Value>, F
         "config": live_config,
         "workers": 1,
     });
-    let captured = capture_native_analysis_inputs(&mut extractor()?, &request, EXTRACTOR_TIMEOUT)
-        .map_err(|error| coded("ANALYSIS_FAILED", error))?;
+    let captured = backend::capture(&request).map_err(|error| coded("ANALYSIS_FAILED", error))?;
     Ok(captured.request["discovery"]["candidates"]
         .as_array()
         .cloned()
@@ -687,9 +1033,63 @@ fn push_preflight_findings(
     report: &mut Value,
     blocking_paths: BTreeSet<String>,
     partial_negative_paths: BTreeSet<String>,
+    workspace: Option<&Value>,
 ) {
     if !blocking_paths.is_empty() {
         let paths: Vec<String> = blocking_paths.into_iter().collect();
+        let mut message = format!(
+            "Analysis scope incomplete for changed path(s): {}",
+            paths.join(", ")
+        );
+        let mut roots = BTreeSet::new();
+        let mut manifests = BTreeSet::new();
+        for issue in workspace
+            .and_then(|w| w["diagnostics"].as_array())
+            .into_iter()
+            .flatten()
+        {
+            let Some(directories) = issue["roots"].as_array() else {
+                continue;
+            };
+            if issue["code"] == "AMBIGUOUS_LAYOUT"
+                && directories.iter().filter_map(Value::as_str).any(|root| {
+                    root == "."
+                        || paths.iter().any(|p| {
+                            p == root || p.strip_prefix(root).is_some_and(|s| s.starts_with('/'))
+                        })
+                })
+            {
+                roots.extend(directories.iter().filter_map(Value::as_str));
+                manifests.extend(
+                    issue["evidence"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|item| item["manifestPath"].as_str()),
+                );
+            }
+        }
+        if !roots.is_empty() {
+            let names = roots
+                .into_iter()
+                .map(|root| {
+                    if root == "." {
+                        "the repository root"
+                    } else {
+                        root
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let files = if manifests.is_empty() {
+                "the affected manifests".to_owned()
+            } else {
+                manifests.into_iter().collect::<Vec<_>>().join(", ")
+            };
+            message.push_str(&format!(
+                ". AMBIGUOUS_LAYOUT in {names}. Check {files} for unique package names and direct or one-level workspace patterns, then run semctx index."
+            ));
+        }
         let locations: Vec<Value> = paths.iter().map(|path| json!({"file": path})).collect();
         append_finding(
             report,
@@ -697,7 +1097,7 @@ fn push_preflight_findings(
                 "rule": "analysis_scope_incomplete",
                 "tier": "strict",
                 "severity": "block",
-                "message": format!("Analysis scope incomplete for changed path(s): {}", paths.join(", ")),
+                "message": message,
                 "nodeIds": [],
                 "locations": locations,
             }),
@@ -945,5 +1345,61 @@ fn emit_error(error: &Failure) -> i32 {
         3
     } else {
         1
+    }
+}
+
+#[cfg(test)]
+mod live_exclusion_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_unique_live_exclusion_can_explain_a_missing_path() {
+        let path = "src/later.py";
+        let excluded = json!({
+            "relPath": path, "language": "python", "selectionDecision": "excluded",
+            "analysisOutcome": "not_applicable", "reason": "EXCLUDE_MATCH"
+        });
+        let outside = json!({
+            "relPath": "docs/notes.txt", "language": "unknown", "selectionDecision": "excluded",
+            "analysisOutcome": "not_applicable", "reason": "INCLUDE_MISS"
+        });
+        let live = [excluded.clone(), outside];
+        assert!(
+            live_excludes_path(&live, path),
+            "explicit relPath exclusion lost"
+        );
+        assert!(live_excludes_path(&live, "docs/notes.txt"));
+        assert!(!live_excludes_path(&live, "src/other.py"));
+        assert!(!live_excludes_path(&[], path));
+
+        let selected = json!({
+            "relPath": path, "language": "python", "selectionDecision": "selected",
+            "reason": "SELECTED"
+        });
+        assert!(!live_excludes_path(std::slice::from_ref(&selected), path));
+        assert!(!live_excludes_path(
+            &[excluded.clone(), selected.clone()],
+            path
+        ));
+        assert!(!live_excludes_path(&[selected, excluded.clone()], path));
+        assert!(!live_excludes_path(
+            &[excluded.clone(), excluded.clone()],
+            path
+        ));
+
+        let mut projected = excluded.clone();
+        projected["path"] = json!(path);
+        assert!(!live_excludes_path(std::slice::from_ref(&projected), path));
+        projected.as_object_mut().unwrap().remove("relPath");
+        assert!(!live_excludes_path(&[projected], path));
+        for (field, value) in [
+            ("selectionDecision", "selected"),
+            ("analysisOutcome", "failed"),
+            ("reason", "IGNORED_GENERATED_OUTPUT"),
+        ] {
+            let mut row = excluded.clone();
+            row[field] = json!(value);
+            assert!(!live_excludes_path(&[row], path));
+        }
     }
 }

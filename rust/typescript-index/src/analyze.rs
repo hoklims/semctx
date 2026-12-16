@@ -1,7 +1,7 @@
 use crate::{CapturedSources, capture_typescript_sources, project_ordinary_value};
 use serde_json::Value;
 use std::fs::File;
-use std::io::{Read, Seek};
+use std::io::{BufWriter, Read, Seek, Write};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -13,12 +13,13 @@ fn await_compiler(
     child: &mut Child,
     output: &File,
     diagnostic: &File,
+    output_limit: u64,
 ) -> Result<ExitStatus, String> {
     let started = Instant::now();
     let outcome = loop {
         let within_limit = |file: &File| {
             file.metadata()
-                .is_ok_and(|metadata| metadata.len() <= OUTPUT_LIMIT)
+                .is_ok_and(|metadata| metadata.len() <= output_limit)
         };
         if !within_limit(output) || !within_limit(diagnostic) {
             break Err("native compiler exceeded the output limit".into());
@@ -54,21 +55,41 @@ pub(crate) fn observe_typescript(
     sdk: &Path,
 ) -> Result<(CapturedSources, Value), String> {
     let captured = capture_typescript_sources(root, case_sensitive)?;
+    let batch = run_compiler(compiler, captured.root(), "--batch", &captured, Some(sdk))?;
+    if captured != capture_typescript_sources(root, case_sensitive)? {
+        return Err("repository changed during native analysis".into());
+    }
+    Ok((captured, batch))
+}
+
+pub(crate) fn run_compiler(
+    compiler: &Path,
+    root: &Path,
+    mode: &str,
+    descriptor: &impl serde::Serialize,
+    sdk: Option<&Path>,
+) -> Result<Value, String> {
     let compiler = compiler
         .canonicalize()
         .map_err(|error| format!("native compiler unavailable: {error}"))?;
     let sdk = sdk
-        .canonicalize()
+        .map(Path::canonicalize)
+        .transpose()
         .map_err(|error| format!("compiler SDK unavailable: {error}"))?;
     let temporary = tempfile::tempdir().map_err(|error| error.to_string())?;
     let request = temporary.path().join("sources.json");
-    let descriptor = File::create(&request).map_err(|error| error.to_string())?;
-    serde_json::to_writer(descriptor, &captured).map_err(|error| error.to_string())?;
+    let file = File::create(&request).map_err(|error| error.to_string())?;
+    let mut writer = BufWriter::new(file);
+    serde_json::to_writer(&mut writer, descriptor).map_err(|error| error.to_string())?;
+    writer.flush().map_err(|error| error.to_string())?;
+    drop(writer);
     let mut output = tempfile::tempfile().map_err(|error| error.to_string())?;
     let mut diagnostic = tempfile::tempfile().map_err(|error| error.to_string())?;
     let mut process = Command::new(compiler)
-        .args([Path::new("--batch"), &request, &sdk])
-        .current_dir(captured.root())
+        .arg(mode)
+        .arg(&request)
+        .args(sdk)
+        .current_dir(root)
         .env("GOPORT_LIB_PARSE_SNAPSHOT", "0")
         .env("GOPORT_LIB_SNAPSHOT", "0")
         .stdin(Stdio::null())
@@ -80,7 +101,14 @@ pub(crate) fn observe_typescript(
         ))
         .spawn()
         .map_err(|error| format!("unable to start native compiler: {error}"))?;
-    let status = await_compiler(&mut process, &output, &diagnostic)?;
+    let output_limit = if mode == "--partial-index" {
+        128 * 1024 * 1024
+    } else if mode == "--discover-partial-rust" {
+        48 * 1024 * 1024
+    } else {
+        OUTPUT_LIMIT
+    };
+    let status = await_compiler(&mut process, &output, &diagnostic, output_limit)?;
     if !status.success()
         || diagnostic
             .metadata()
@@ -99,14 +127,17 @@ pub(crate) fn observe_typescript(
             String::from_utf8_lossy(&detail).trim()
         ));
     }
-    if output.metadata().map_err(|error| error.to_string())?.len() > OUTPUT_LIMIT {
+    if output.metadata().map_err(|error| error.to_string())?.len() > output_limit {
         return Err("native compiler exceeded the output limit".into());
     }
-    if captured != capture_typescript_sources(root, case_sensitive)? {
-        return Err("repository changed during native analysis".into());
-    }
     output.rewind().map_err(|error| error.to_string())?;
-    let batch =
-        serde_json::from_reader(output.take(OUTPUT_LIMIT)).map_err(|error| error.to_string())?;
-    Ok((captured, batch))
+    let mut bytes = Vec::new();
+    output
+        .take(output_limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > output_limit {
+        return Err("native compiler exceeded the output limit".into());
+    }
+    serde_json::from_slice(&bytes).map_err(|error| error.to_string())
 }

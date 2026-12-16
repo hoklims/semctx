@@ -47,6 +47,228 @@ threeOS354, reserved23/26 and R0 remain pending. No global admission, public
 assembly or qualification freeze follows. The [current CI/publication rules](resumption/owner-ci-rules-20261019.json)
 continue to govern milestone pushes; this tranche supplies no full `verify:pr` result.
 
+## Current private verification scope, 2026-12-15
+
+The [platform decision](../../adr/0031-change-scoped-ci-gates.md) limits new
+product comparisons to Windows x64, Linux x64 and Linux ARM64. Earlier
+measurements, including those on macOS, retain their original scope.
+The [CI workflow](../../../.github/workflows/ci.yml) now requires the
+[private comparison](../../../.github/workflows/native-analysis-comparison.yml)
+on pull requests from this repository's `codex/semctx-native-analysis-*`
+branches. Each target checks out the pull request head. A missing result
+or a failed comparison blocks the aggregate check on these branches.
+The three jobs retain their 60-minute limits.
+
+The four private repository integration cases use the same Rust files as
+the CLI and MCP rehearsal. They check a Rust risk declaration, an excluded
+Python file, an excluded active compiler input and source drift. The
+shipping profile still runs the complete repository suite separately.
+An unresolved Rust call cannot supply a test edge. Structural annotations
+must remain partial, and a missing test on an invariant must still block.
+The private build, the public release and formal qualification remain
+separate decisions. No additional qualification queries are authorized.
+
+## Source annotations in the private v2 preview, 2026-12-15
+
+Ordinary mixed indexing must keep annotations on Python and Rust
+declarations. In an isolated comparison with 0.5.3, the preview refused
+the annotated Python function and omitted all five links from the Rust
+function. The combined example also failed to index. Preserve those
+observations separately from the corrected candidate.
+
+The four regression cases exercise a critical tag and links to a
+capability, bounded context, contract, risk and invariant. Rust evidence
+points to the documentation comment. Python evidence points to the
+declaration. If statements disagree, retain the supporting locations and
+flag the disagreement without choosing either statement. Refuse distinct
+names collapsed into the same identifier. Unproved Rust ownership and
+conditional compilation retain their existing limits. The per-file scope
+uses the effective test role established by Cargo or discovery. The
+input manifest preserves the role observed at discovery. Repeated copies
+of one comment across marker facts share a separate budget equal to the
+ordinary capture limit across the repository. Refuse an overrun before
+copying those excerpts and keep the previous index.
+
+Allow one optimized build per candidate on each host, the four new
+regressions, the existing field and self comparisons, the affected suites
+and an independent review. The hosted comparison covers Windows x64,
+Linux x64 and Linux ARM64. The existing time limits apply. These public
+development observations grant no qualification credit or new authority
+to use missing evidence.
+
+## Targeted tasks in the private v2 preview
+
+Use an ordinary, clean, freshly indexed repository with version 2 glob
+selection and no semantic provider. Name a single function and its
+repository-relative path. Both the CLI and the native MCP task tool accept
+the same request, including the French form `Vérifie chargeTotal dans
+src/charges.ts`. For example, on a project that defines this function, run
+
+```sh
+semctx task create --mode bugfix --text "Check chargeTotal in src/charges.ts" --json
+semctx context prepare --json
+```
+
+The preview replays the pinned compiler and checks the graph, captured
+inputs and selected declaration before storing a task. It rejects ambiguous
+declarations, unproved targets, stale data and navigation-only indexes.
+The requested file comes first. Tests require a recorded test relationship.
+A missing test or dependency is not evidence of absence. Related nodes
+provide navigation only. No claim acquires authority through this command.
+Existing declaration-only Python tasks and the v1 booking example remain
+separate regression cases.
+
+The development check exercises both interfaces, repeated results, stored
+evidence and rejection before writes. Run the task scenarios with the
+staged private CLI and compiler from the repository root.
+
+```sh
+python -B rust/typescript-index/examples/check_mixed_tasks.py /path/to/semctx
+```
+
+Scope for this increment is one optimized build per corrected candidate,
+four local change ranges, the booking fixture, self-analysis, three hosted
+comparisons, the affected suites and an independent review. These are public
+development checks. The formal 240-obligation campaign remains closed.
+
+## Public development scope, 2026-12-14
+
+Correct the five review findings about diagnostic history, navigation
+reasons, declaration eligibility, excluded manifests and inline Rust
+modules. Exercise the exact reindexed working tree separately from committed
+ranges. Estimate one optimized local build per corrected candidate, six
+regression scenarios, three public comparison targets, the four local project
+snapshots, self-indexing, affected PR checks and an external review of the
+aggregate change. Prepare the updated source proposal offline. No reserved
+cases, formal queries, protocol activation or release are part of these tests.
+
+The follow-up to the independent review checks that unsupported compiler
+profiles cannot record a mixed verification baseline, that failed sources
+produce no completed analysis and that workspace identities agree across
+the graph and producer records. A source with a failed TS configuration
+retains its file identity without its symbols or semantic links. Preserve
+the resulting graph differences from 0.5.3. Test stale baselines separately
+from corrupt stores. A preview task must use a supported context builder.
+The follow-up also binds the generator, supplemental public inputs and
+Windows transport sources in the offline proposal. Estimate one local build
+per correction and a fresh run of the same host comparisons, PR checks and
+review on the resulting commit. No credit transfers from TS5 to TS7.
+
+The next review increment retains the same build and host budget. Check
+cross-producer conflicts, disabled Rust selections, JS configuration
+failures, ambiguous workspaces and semantic preflight failures. A disabled
+Rust source stays in the inventory without contributing facts. Verification
+recording is unavailable on ambiguous mixed layouts. Historical metadata
+can explain an unsealed semantic state without authorizing current facts.
+
+Only explicit navigation can display local TypeScript declaration coordinates
+and top-level literal import paths recovered from malformed syntax. These
+file links carry no binding targets. They have no completed producer result,
+capability profile, calls, markers or test coverage. Configuration
+failures remain file-only where the private mixed inspection applies.
+No internal verification operation selects preview behavior from a case
+identifier. Keep the 139 historical protocol members separate from the
+complete change list, compiler fork declaration and all case object
+identities. The offline review package does not confer qualification.
+
+The final regression set compares repeated declarations within one source
+against 0.5.3, retaining both evidence locations and exact marker names.
+It distinguishes unsealed ranges from stale ones and includes terminal
+outcomes and layout ambiguity in partial diagnostics. Cargo targets use
+only captured paths and bounded manifest fields. Python workspace members
+support direct relative paths and one-level child globs. Repeat the same
+four project snapshots, self comparison, PR checks and independent review
+on the new revision. No change to a frozen campaign or to qualification
+authority is implied.
+
+The review follow-up checks a reindexed v1 working tree, an unsupported
+mixed task, simultaneous syntax and configuration errors, and explicit
+Cargo members. As in 0.5.3, a named workspace is separate from permission
+to analyze its Rust sources. Check TypeScript 5.9.3 diagnostic order with
+a valid target and two independent configuration errors. Repeat the public
+experiment and host checks at the same scope on the resulting commit. The
+older Windows campaign, evaluator and qualification decision remain closed.
+
+## Public development scope, 2026-12-13
+
+The next public increment targets ordinary v2 indexing on four local source
+snapshots, a mixed-language regression and an offline candidate protocol
+for review. Estimate one local release build per corrected candidate,
+the affected suites and the three current comparison targets and PR checks.
+The proposal preserves the historical evaluator, the 240 obligations and
+the public recipe and support denominators. No formal or reserved queries
+are part of protocol preparation. A proposal grants no admission or credit.
+
+The mixed-language follow-up covers the existing private comparison, an
+extended Rust selection on the same Semctx checkout, four local project
+snapshots, a checkout-conversion regression and public preparation checks.
+Estimate one optimized build per target and the three current comparison
+jobs plus the affected PR checks. The public preparation covers the existing
+354 units and 51 supports with zero formal queries. No reserved case, new
+qualification input, or change to the frozen evaluator is included.
+
+Exercise the pinned native compiler through the Rust CLI analysis protocol on
+public TypeScript and JavaScript examples. Compare discovery, graph rows,
+diagnostics and change reports with 0.5.3, retaining every observed refusal.
+The initial estimate is one local Windows release build, nine small comparison
+cases and the affected Rust suites, followed by the selected PR checks.
+This private build does not change installed products, qualification inputs,
+reserved campaigns or the admission status of either compiler.
+
+The original [private comparison](../../../rust/typescript-index/examples/README.md)
+uses the same Rust CLI executable for both arms. Only the analysis components
+in the temporary candidate directory differ. The native producer keeps its
+own identity, so a matching graph cannot grant a capability or waive a refusal.
+
+The initial Windows comparison at `0569c36d` matched eight out of eight
+valid input graphs and five out of nine complete reports. Three v2 cases
+remained blocked by the experimental producer identity. The native compiler
+refused one malformed TypeScript source accepted by the v1 reference.
+The comparator returned 1. This is a parity gap.
+
+An additional public development case with 120 TypeScript modules and 30
+test files hit the existing 30-second compiler deadline. The follow-up scope
+is four alternating pairs on this input, the same nine cases and ordinary
+batch equivalence checks. Keep the deadline and qualification inputs fixed.
+Sharing the retained program made the volume case complete. The last local
+development sample measured 6.38 s median for native indexing versus 4.51 s
+for 0.5.3. All eight runs produced the same graph and report. This comparison
+does not establish an indexing speedup or a qualification result.
+
+The next public comparison links the Rust adapter into an opt-in CLI,
+pins the compiler and checks ordinary v2 reproduction under the private
+[ADR 0034 amendment](../../adr/0034-javascript-static-esm.md). Measure
+the nine original cases and four alternating volume pairs locally on
+Windows and on the three current release targets. Allow one read-only job per
+target, each with a 60-minute ceiling. Check the two public example
+repositories separately with their default and TS-only configurations.
+Preserve the historical syntax mismatch, previous index contents and all
+scope refusals. Only the private comparison accepts an explicit parse
+refusal as the intended outcome. Qualification and economic criteria
+remain unchanged.
+
+The first four-host comparison on `d57b16e5` matched all eight valid
+cases and retained the historical syntax mismatch. For 150 files the
+median indexing times in seconds (reference / candidate) were 1.544 /
+0.812 on Linux x64, 1.867 / 1.821 on Linux ARM64, 1.948 / 2.349 on macOS
+ARM64 and 2.500 / 1.557 on Windows x64. macOS verification took 1.711 /
+2.838 seconds. The follow-up experiment on those four historical targets
+enabled RustCrypto's ARM SHA-256 backend in the private CLI and compiler
+on the two AArch64 hosts. Current comparisons use that backend on Linux
+ARM64. Keep all byte checks, digests and the default distribution build
+unchanged. Results belong to each separate build and cannot establish the
+economic qualification.
+
+The next public development run uses a clean temporary copy of the full
+booking example and a clone of the actual Semctx revision with its tracked
+configuration. Budget one local compiler build, the affected suites and
+the three current hosted comparisons with the same job limits. Check the
+booking graph and change report, then compare the Semctx graph, evidence,
+workspace, per-file outcomes and reasons. Retain all differences. A
+partial index cannot certify any decision. This adds no reserved run or
+qualification credit. The [private decision](../../adr/0034-javascript-static-esm.md)
+governs this limited mode.
+
 ## Preregistration
 
 [experiment.json](experiment.json) records the baseline, approved envelope,

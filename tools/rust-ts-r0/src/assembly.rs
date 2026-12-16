@@ -45,6 +45,50 @@ fn edge_id(kind: &str, from: &str, to: &str) -> String {
     }
     format!("edge:{kind}:{hash:08x}")
 }
+fn marker_kind(tag: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    Some(match tag {
+        "capability" => ("cap", "capability", "implements_capability"),
+        "invariant" => ("inv", "invariant", "constrained_by"),
+        "contract" => ("contract", "contract", "declares"),
+        "risk" => ("risk", "risk", "related_to"),
+        "boundedContext" => ("bc", "bounded_context", "belongs_to"),
+        _ => return None,
+    })
+}
+
+// The merged graph deliberately discards divergent statements. Retain the
+// original observations for the private per-file ledger only. The batch
+// protocol and all qualification observations keep their original shape.
+pub fn index_markers(assembly: &Value) -> Result<Value, String> {
+    let mut occurrences = BTreeMap::<String, Vec<Value>>::new();
+    for symbol in assembly["symbols"]
+        .as_array()
+        .ok_or("missing native symbols")?
+    {
+        for marker in symbol["markers"]
+            .as_array()
+            .ok_or("missing symbol markers")?
+        {
+            let Some((prefix, kind, _)) = marker_kind(marker["tag"].as_str().unwrap_or_default())
+            else {
+                continue;
+            };
+            let slug = marker["slug"].as_str().ok_or("missing marker slug")?;
+            let id = format!("{prefix}:{}", slugify(slug));
+            let mut item = json!({"kind":kind,"name":slug,"evidence":{"filePath":symbol["relPath"],
+                "startLine":marker["startLine"],"sourceKind":"code"}});
+            if kind != "bounded_context"
+                && let Some(statement) = marker.get("statement")
+            {
+                item["statement"] = statement.clone();
+            }
+            occurrences.entry(id).or_default().push(item);
+        }
+    }
+    occurrences.retain(|_, values| values.len() > 1);
+    Ok(json!(occurrences))
+}
+
 fn insert_node(nodes: &mut BTreeMap<String, Value>, mut incoming: Value) -> Result<(), String> {
     let id = incoming["id"].as_str().ok_or("INVALID_NODE_ID")?.to_owned();
     for (key, default) in [
@@ -327,13 +371,8 @@ pub fn assemble(
                     }
                     continue;
                 }
-                let (prefix, kind, relation) = match tag {
-                    "capability" => ("cap", "capability", "implements_capability"),
-                    "invariant" => ("inv", "invariant", "constrained_by"),
-                    "contract" => ("contract", "contract", "declares"),
-                    "risk" => ("risk", "risk", "related_to"),
-                    "boundedContext" => ("bc", "bounded_context", "belongs_to"),
-                    _ => continue,
+                let Some((prefix, kind, relation)) = marker_kind(tag) else {
+                    continue;
                 };
                 let target = format!("{prefix}:{}", slugify(slug));
                 let mut marker_node = json!({"id":target,"kind":kind,"name":slug,"evidence":[ev],"tags":[],"metadata":{}});

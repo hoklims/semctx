@@ -34,6 +34,7 @@ jobs:
       run_tools_ts7: ${{ steps.plan.outputs.run_tools_ts7 }}
       os_matrix: ${{ steps.plan.outputs.os_matrix }}
       bun_matrix: ${{ steps.plan.outputs.bun_matrix }}
+      native_preview: ${{ github.event_name == 'pull_request' && github.repository == 'hoklims/semctx' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'codex/semctx-native-analysis-') && 'required' || 'not_applicable' }}
     env:
       SEMCTX_VERIFY_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
       SEMCTX_VERIFY_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -509,6 +510,8 @@ jobs:
           cargo test --manifest-path tools/rust-ts-r0/Cargo.toml --locked --release --features qualification-observer --test qualification_replay comparator_ -- --skip comparator_native_relation_report_preserves_exact_descriptor_dev
           python -m unittest discover -s tools/rust-ts-r0/qualification -p 'test_*.py'
           python -m unittest discover -s tools/rust-ts-r0/qualification/supplement -p 'test_*.py'
+          python -B tools/rust-ts-r0/qualification/successor/test_propose_protocol.py -v
+          python -B rust/typescript-index/examples/test_usage_report.py
       - name: Require tested source to remain unchanged
         run: git diff --exit-code HEAD
 
@@ -616,6 +619,13 @@ jobs:
       - name: Require tested source to remain unchanged
         run: git diff --exit-code HEAD
 
+  native-preview:
+    needs: classify
+    if: needs.classify.outputs.native_preview == 'required'
+    permissions:
+      contents: read
+    uses: $/.github/workflows/native-analysis-comparison.yml
+
   semctx-required:
     name: semctx-required
     if: always()
@@ -631,6 +641,7 @@ jobs:
       - tools-r0
       - tools-ts7-producer
       - tools-ts7-oracles
+      - native-preview
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -654,6 +665,8 @@ jobs:
           RUN_TOOLS_TS7: ${{ needs.classify.outputs.run_tools_ts7 }}
           TOOLS_TS7_PRODUCER_RESULT: ${{ needs.tools-ts7-producer.result }}
           TOOLS_TS7_ORACLES_RESULT: ${{ needs.tools-ts7-oracles.result }}
+          PREVIEW_SCOPE: ${{ needs.classify.outputs.native_preview }}
+          PREVIEW_RESULT: ${{ needs.native-preview.result }}
         run: |
           set -euo pipefail
           require_pass() {
@@ -679,6 +692,16 @@ jobs:
                 ;;
             esac
           }
+          require_native_preview() {
+            local label="$1" scope="$2" result="$3"
+            case "$scope/$result" in
+              required/success|not_applicable/skipped) ;;
+              *)
+                echo "::error::Required job '$label' did not match scope (scope=$scope result=$result)"
+                exit 1
+                ;;
+            esac
+          }
           require_pass "classify" "$CLASSIFY_RESULT"
           require_pass "contract" "$CONTRACT_RESULT"
           require_if_enabled "rust-app" "$RUN_RUST_PRODUCT" "$RUST_APP_RESULT"
@@ -690,3 +713,4 @@ jobs:
           require_if_enabled "tools-r0" "$RUN_TOOLS_R0" "$TOOLS_R0_RESULT"
           require_if_enabled "tools-ts7-producer" "$RUN_TOOLS_TS7" "$TOOLS_TS7_PRODUCER_RESULT"
           require_if_enabled "tools-ts7-oracles" "$RUN_TOOLS_TS7" "$TOOLS_TS7_ORACLES_RESULT"
+          require_native_preview "native-preview" "$PREVIEW_SCOPE" "$PREVIEW_RESULT"

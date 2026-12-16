@@ -1,7 +1,12 @@
 # T00 — TS7 reference contract
 
 Status: partially specified research contract, owner decisions of 2026-10-23,
-2026-10-24 and 2026-10-26. The scope changes below still require Guillaume’s validation.
+2026-10-24 and 2026-10-26. On 2026-12-14 Guillaume delegated the choice
+of the four experimental scopes below. Retain the captured-input boundary
+for 49, ES2015 controls for 12–14, the recovery and diagnostic pair for
+145 and structural relations for 166. All 240 obligations remain in scope.
+This decision leaves the original cases, expected results and receipts intact.
+It supplies neither an independent protocol freeze nor qualification credit.
 This contract applies to the T00 experiment only. It does not migrate the delivered
 profiles in accepted ADRs [0034](../../adr/0034-javascript-static-esm.md) and
 [0035](../../adr/0035-qualified-static-analysis-admission.md), grant admission,
@@ -26,14 +31,25 @@ the Go implementation. `GOPORT_BUILD_VERSION` must be absent when building the
 reference; the executed compiler must report the pinned runtime version.
 
 The owner selected the pinned port's **115 declaration libraries** as the T00
-SDK to qualify. `tools/rust-ts-r0/sdk/sdk-input.json` captures their exact UTF-8
-bytes from `crates/ts_goport/libs` at the Rust revision above. The canonical
-`library-manifest.json` has SHA256
+SDK to qualify. In the integrated checkout, use the
+[TS7 descriptor](../../../tools/rust-ts-r0-ts7-experimental/sdk/sdk-input.json).
+It captures the exact UTF-8 bytes from `crates/ts_goport/libs` at the Rust
+revision above. The canonical
+[library manifest](../../../tools/rust-ts-r0-ts7-experimental/sdk/library-manifest.json)
+has SHA256
 `b1fa7b60aa83d187453b26c0b56a096875a47e61977954aba7deba16161fd7ad`,
-identical to the oracle SDK manifest. `provenance.json` records the descriptor
-hash, source revision, sizes and notices; this SDK has no npm archive identity.
+identical to the oracle SDK manifest. The
+[TS7 provenance](../../../tools/rust-ts-r0-ts7-experimental/provenance.json)
+records the descriptor hash, source revision, sizes and notices. This SDK has
+no npm archive identity.
 Compiler and SDK identities remain separate. Inventory validation does not
 establish that every library was consumed or that an obligation is qualified.
+
+The original T00 checkout at `2300fffacbb6b28ae4cb4c420f2c56adadca3c9b`
+used `tools/rust-ts-r0/sdk/sdk-input.json` for TS7. Integration moved the
+three files linked above without changing their bytes. The old path now
+holds the [TS5 descriptor](../../../tools/rust-ts-r0/sdk/sdk-input.json)
+with 100 libraries. Keep the original paths in historical receipts.
 
 The [dialect oracle](oracle-ts7.json) executes the pinned upstream `tsgo` CLI separately from the
 Semctx producer, with explicit inputs and SDK, snapshots disabled and network
@@ -63,9 +79,9 @@ historical oracle; changing its version guard or relabeling its outputs is inval
 
 The owner decision of 2026-10-23 identifies TS5 from the explicitly supplied SDK,
 never from project source syntax or dependency declarations. The historical
-`5.9.3` / archive SHA256 pair above maps to `typescript` in the committed
-[SDK provenance](../../../tools/rust-ts-r0/provenance.json); this descriptor
-recognition does not authenticate its library payload.
+version `5.9.3` and archive SHA256 pair identifies `typescript` in the
+[TS5 provenance](../../../tools/rust-ts-r0/provenance.json). Descriptor
+recognition does not authenticate the library payload.
 For other stable TS5 releases, the captured `package.json` immediately above
 `sdk_directory` must name `typescript` and match the descriptor's version.
 An optional package manifest must also agree for the historical descriptor.
@@ -118,10 +134,9 @@ Semctx configuration refusals and distinguish them from compiler code 6046.
 
 ## Owner scope decisions of 2026-10-24
 
-Sébastien authorized the following experimental scope changes. **Guillaume must
-still validate both changes** before they can be presented as maintainer-approved
-contract changes. A local qualification result under this scope does not supply
-that validation or authorize delivery.
+The two experimental scope changes proposed by Sébastien are retained
+under the 2026-12-14 delegation. A local qualification result under this
+scope cannot authorize delivery.
 
 For obligation **49**, API checkpoints **49:2, 49:4 and 49:5**, which require
 invocation without a captured snapshot or source path, are outside the Rust
@@ -151,9 +166,8 @@ Uncommitted live-fs, extraction and semantic continuation work is excluded.
 
 ## Owner scope decision of 2026-10-26 — obligation 145
 
-Sébastien selected **option A** for obligation **145**. **Guillaume must still
-validate this contract change**; an experimental local qualification does not
-supply that validation or authorize delivery.
+Retain Sébastien’s **option A** for obligation **145** under the 2026-12-14
+delegation. An experimental local qualification does not authorize delivery.
 
 The visitor witness is an immediate file-scope `YieldExpression` in the recovered
 TS7 AST for `const value = yield 1;`. The independent AST oracle must observe the
@@ -171,9 +185,9 @@ its requirement for an accepted file-scope yield specimen for the TS7 experiment
 
 ## Owner scope decision of 2026-10-26 — obligation 166
 
-Sébastien selected **option A** for obligation **166**. **Guillaume must still
-validate this contract change**; the same experimental qualification and delivery
-limits as for 145 apply.
+Retain Sébastien’s **option A** for obligation **166** under the 2026-12-14
+delegation. The same experimental qualification and delivery limits as for
+145 apply.
 
 Only equality/difference relations of structural digests are contractual for the
 pinned TS7 reference. The independent oracle derives structural sequences from
@@ -319,8 +333,8 @@ the factory call location (`jsxtransforms/jsx.rs`, lines 383–389, 415–436,
 1073 and 1107). Compare synthesized calls to this independently observed location;
 do not relabel it as the raw authored range. This is an owning-operation comparison,
 not AST coordinate-shape equivalence. The 2026-10-24 owner decision above replaces
-J04/J05 ES5 witnesses with the tested ES2015 variants for obligations 12–14, subject
-to Guillaume’s validation; neither ARB-003 nor `__generator` receives credit.
+J04/J05 ES5 witnesses with the tested ES2015 variants for obligations 12–14
+under the 2026-12-14 delegation. Neither ARB-003 nor `__generator` receives credit.
 
 The runtime API oracle uses upstream `noembed`: its real executable directory
 must contain the pinned 115 libraries, in addition to the explicit `sdk_directory`

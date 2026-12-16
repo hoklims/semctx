@@ -333,6 +333,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
         crate::index_record::mixed::assess_index_read(root, &version)
             .map(|observation| (observation.status, observation.plane))
     };
+    #[cfg(feature = "native-analysis-preview")]
+    if python_assessment.is_none() && crate::index_repository::ordinary_v2_globs(root) {
+        return None;
+    }
     if *command == "index-health" {
         let assessment = python_assessment.or_else(|| {
             let observed =

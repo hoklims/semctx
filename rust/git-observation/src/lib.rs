@@ -43,6 +43,21 @@ pub fn within_isolated_process_group<T>(operation: impl FnOnce() -> T) -> io::Re
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 
+// A successful Git command can warn about a future checkout conversion.
+// Callers still decide which commands and results may carry this warning.
+pub fn stderr_is_only_crlf_conversion_warning(stderr: &[u8]) -> bool {
+    stderr.is_empty()
+        || std::str::from_utf8(stderr).is_ok_and(|text| {
+            text.lines().all(|line| {
+                let Some(path) = line.strip_prefix("warning: in the working copy of '") else {
+                    return false;
+                };
+                path.strip_suffix("', LF will be replaced by CRLF the next time Git touches it")
+                    .is_some_and(|path| !path.is_empty())
+            })
+        })
+}
+
 pub fn git_output(root: &Path, args: &[&str], max_stream_bytes: usize) -> io::Result<Output> {
     let offline: Vec<_> = ["--no-lazy-fetch"]
         .into_iter()

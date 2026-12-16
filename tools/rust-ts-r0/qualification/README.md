@@ -1,5 +1,9 @@
 # T00 qualification observer under correction
 
+The [source successor proposal](successor/README.md) prepares a versioned
+review package from a committed candidate and both corrected public readers.
+The existing readers, protocols, campaigns and evidence remain immutable.
+
 These sources continue the historical C1 v2 observer in the same T00 experiment.
 The [registration](../../../docs/research/rust-ts-r0/resumption/correction-pass1-registration.json)
 and [current mapping progress](../../../docs/research/rust-ts-r0/resumption/gap-mapping-progress.json)

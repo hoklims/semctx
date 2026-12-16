@@ -103,7 +103,7 @@ struct CaptureFs {
     captured: Captured,
     workspace: Option<captured_system_observations::Workspace>,
     sdk_keys: BTreeSet<String>,
-    files: BTreeMap<String, String>,
+    files: std::sync::Arc<BTreeMap<String, String>>,
     dirs: BTreeSet<String>,
     spelling: BTreeMap<String, String>,
     sensitive: bool,
@@ -142,7 +142,7 @@ impl CaptureFs {
             captured: Captured::new(BTreeMap::new()),
             workspace: None,
             sdk_keys: BTreeSet::new(),
-            files: BTreeMap::new(),
+            files: Default::default(),
             dirs: BTreeSet::from(["/".into()]),
             spelling: BTreeMap::from([("/".into(), "/".into())]),
             sensitive,
@@ -166,7 +166,7 @@ impl CaptureFs {
                 }
                 parent = dir;
             }
-            result.files.insert(key, text);
+            std::sync::Arc::make_mut(&mut result.files).insert(key, text);
         }
         result.captured = Captured::new(result.files.clone());
         result
@@ -226,22 +226,18 @@ impl CaptureFs {
         Ok(self)
     }
     fn workspace_profile(&self, root: &str, sdk_directory: Option<&str>) -> Result<Self, String> {
-        let files = self
-            .files
-            .iter()
-            .map(|(key, text)| {
-                (
-                    self.spelling
-                        .get(key)
-                        .cloned()
-                        .unwrap_or_else(|| key.clone()),
-                    text.clone(),
-                )
-            })
-            .collect();
-        let mut profile = Self::new(files, self.sensitive);
-        profile.dirs = self.dirs.clone();
-        profile.spelling = self.spelling.clone();
+        // Share only the immutable snapshot bytes. Workspace aliases, errors
+        // and lookup caches must be built afresh for each observation.
+        let mut profile = Self {
+            captured: self.captured.clone(),
+            workspace: None,
+            sdk_keys: BTreeSet::new(),
+            files: self.files.clone(),
+            dirs: self.dirs.clone(),
+            spelling: self.spelling.clone(),
+            sensitive: self.sensitive,
+            log: Default::default(),
+        };
         profile.workspace = Some(captured_system_observations::Workspace::build(
             &profile,
             root,
@@ -591,6 +587,132 @@ fn javascript_module_resolutions(
         .collect())
 }
 
+// Compare the imports actually resolved in the captured program to the
+// program built with this file's NodeNext settings. Structural evidence
+// does not grant negative completeness or qualified admission.
+fn node_next_matches(
+    fs: Rc<CaptureFs>,
+    root: &str,
+    sdk: &str,
+    path: &str,
+    current: &NativeFrontend,
+    issues: &[String],
+) -> Result<bool, String> {
+    if issues.len() != 2
+        || ![
+            "SOURCE_CONFIGURATION_MODULE_UNSUPPORTED:NodeNext",
+            "SOURCE_CONFIGURATION_RESOLUTION_UNSUPPORTED:NodeNext",
+        ]
+        .iter()
+        .all(|code| issues.iter().any(|issue| issue == code))
+    {
+        return Ok(false);
+    }
+    let config = configuration::inspect(fs.clone(), path, root)?;
+    let (options, additional) =
+        configuration::merge_configured_options(&compiler_options(), &config);
+    if !additional.is_empty()
+        || options.module != ModuleKind::NODE_NEXT
+        || options.module_resolution != ModuleResolutionKind::NODE_NEXT
+    {
+        return Ok(false);
+    }
+    let configured =
+        native_frontend_with_options(fs, root, sdk, vec![path.to_owned()], true, options);
+    let source = configured
+        .program
+        .get_source_file(path)
+        .ok_or("missing configured source")?;
+    let original = current
+        .program
+        .get_source_file(path)
+        .ok_or("missing captured source")?;
+    Ok(
+        ast::source_file_text(source.root) == ast::source_file_text(original.root)
+            && ast::source_file_diagnostics(source.root).is_empty()
+            && javascript_module_resolutions(&configured, path)?
+                == javascript_module_resolutions(current, path)?,
+    )
+}
+
+// Both ordinary compiler paths must retain the JS module surface in the
+// graph. Resolve links from the same captured frontend as the subject.
+fn static_javascript_links(
+    fs: &CaptureFs,
+    path: &str,
+    repository: &str,
+    file: core::Node,
+    module_frontend: &NativeFrontend,
+    javascript: &mut serde_json::Value,
+    reasons: &mut BTreeSet<String>,
+) -> Result<String, String> {
+    #[derive(Serialize)]
+    struct ResolvedStaticLink<'a> {
+        specifier: &'a str,
+        resolution: &'static str,
+    }
+    let parsed = module_frontend
+        .program
+        .get_source_file(path)
+        .ok_or("missing frontend source")?;
+    let mut nodes = vec![];
+    all_nodes(file, &mut nodes);
+    let mut links = vec![];
+    for link in javascript["staticModuleLinks"]
+        .as_array()
+        .ok_or("missing javascript links")?
+    {
+        let specifier = link["specifier"]
+            .as_str()
+            .ok_or("invalid javascript specifier")?;
+        let literal = nodes.iter().find(|node| {
+            !node.is_nil()
+                && node.kind() == SyntaxKind::StringLiteral
+                && node.text() == specifier
+                && !node.parent().is_nil()
+                && matches!(
+                    node.parent().kind(),
+                    SyntaxKind::ImportDeclaration
+                        | SyntaxKind::ExportDeclaration
+                        | SyntaxKind::CallExpression
+                )
+        });
+        let resolved = literal
+            .and_then(|literal| {
+                module_frontend
+                    .program
+                    .get_resolved_module_from_module_specifier(parsed.as_ref(), *literal)
+            })
+            .filter(|resolved| !resolved.resolved_file_name.is_empty())
+            .map(|resolved| resolved.resolved_file_name.clone());
+        let external = ordinary_builtin(specifier)?
+            || resolved
+                .as_ref()
+                .is_some_and(|path| path.replace('\\', "/").contains("/node_modules/"))
+            || (resolved.is_none()
+                && !specifier.starts_with('.')
+                && declared_external(fs, path, repository, specifier));
+        let resolution = if external {
+            "external"
+        } else if resolved.is_some() {
+            "resolved"
+        } else {
+            "unresolved"
+        };
+        if resolution == "unresolved" {
+            reasons.insert(format!("JAVASCRIPT_IMPORT_UNRESOLVED:{specifier}"));
+        }
+        links.push(ResolvedStaticLink {
+            specifier,
+            resolution,
+        });
+    }
+    let links_json = serde_json::to_string(&links).map_err(|error| error.to_string())?;
+    javascript["staticModuleLinks"] = serde_json::json!(links);
+
+    Ok(links_json)
+}
+
 fn all_nodes(node: core::Node, found: &mut Vec<core::Node>) {
     found.push(node);
     node.for_each_child(|child| {
@@ -775,6 +897,102 @@ fn inspect_subject(
     retained: bool,
     qualified: bool,
 ) -> Result<serde_json::Value, String> {
+    inspect_with_context(
+        fs,
+        path,
+        root,
+        sdk,
+        project,
+        graph,
+        SubjectContext {
+            retained,
+            qualified,
+            shared: None,
+            named: None,
+            inputs: Default::default(),
+        },
+    )
+}
+
+struct SubjectContext<'a> {
+    retained: bool,
+    qualified: bool,
+    shared: Option<&'a NativeFrontend>,
+    named: Option<&'a [String]>,
+    inputs: std::sync::Arc<std::sync::OnceLock<qualified::QualifiedInputs>>,
+}
+
+fn semantic_source_roots(project: &BTreeMap<String, String>) -> Vec<String> {
+    project
+        .keys()
+        .filter(|path| {
+            [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]
+                .iter()
+                .any(|suffix| path.ends_with(suffix))
+        })
+        .cloned()
+        .collect()
+}
+
+fn collect_callable_coordinates(
+    project: &BTreeMap<String, String>,
+    checker: &mut ts_goport::checker::Checker,
+    inputs: &mut qualified::QualifiedInputs,
+) {
+    let root = &inputs.repository_root;
+    let retained_files = &inputs.retained_files;
+    let case_sensitive = inputs.case_sensitive;
+    for captured_path in project.keys() {
+        let source = program::get_source_file(captured_path);
+        if source.is_nil() {
+            continue;
+        }
+        let mut nodes = vec![];
+        all_nodes(source, &mut nodes);
+        for node in nodes {
+            if matches!(
+                node.kind(),
+                SyntaxKind::Identifier
+                    | SyntaxKind::PropertyAccessExpression
+                    | SyntaxKind::ElementAccessExpression
+            ) && ordinary::retained_callable_coordinate(
+                node,
+                checker,
+                &ordinary::ExtractionContext {
+                    repository_root: root,
+                    static_module_links: true,
+                    retained: true,
+                    javascript_enabled: true,
+                    captured_files: Some(retained_files),
+                    case_sensitive,
+                },
+            )
+            .is_some()
+            {
+                inputs
+                    .retained_callable_coordinates
+                    .insert(qualified_span(node, case_sensitive));
+            }
+        }
+    }
+}
+
+fn inspect_with_context(
+    fs: Rc<CaptureFs>,
+    path: &str,
+    root: &str,
+    sdk: &str,
+    project: std::sync::Arc<BTreeMap<String, String>>,
+    graph: serde_json::Value,
+    context: SubjectContext<'_>,
+) -> Result<serde_json::Value, String> {
+    let SubjectContext {
+        retained,
+        qualified,
+        shared,
+        named,
+        inputs: subject_inputs,
+    } = context;
     let relative = relative_source_path(root, path, fs.sensitive)?;
     let configuration = configuration::inspect(fs.clone(), path, root)?;
     let ordinary_fs = if retained {
@@ -805,27 +1023,18 @@ fn inspect_subject(
         .reasons
         .iter()
         .any(|reason| reason == "SOURCE_CONFIGURATION_OUTSIDE_REPOSITORY");
-    let component_named_reasons = if retained {
-        configuration::unconsumed_named(
+    let owned_reasons;
+    let component_named_reasons: &[String] = if let Some(reasons) = named {
+        reasons
+    } else if retained {
+        owned_reasons = configuration::unconsumed_named(
             fs.clone(),
             root,
             &project.keys().cloned().collect::<Vec<_>>(),
-        )?
+        )?;
+        &owned_reasons
     } else {
-        vec![]
-    };
-    let semantic_roots = if retained {
-        project
-            .keys()
-            .filter(|path| {
-                [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]
-                    .iter()
-                    .any(|suffix| path.ends_with(suffix))
-            })
-            .cloned()
-            .collect()
-    } else {
-        vec![path.to_string()]
+        &[]
     };
     let semantic_fs = if retained {
         fs.clone()
@@ -855,13 +1064,27 @@ fn inspect_subject(
     let is_js = [".js", ".jsx", ".mjs", ".cjs"]
         .iter()
         .any(|suffix| path.ends_with(suffix));
-    let frontend = native_frontend(semantic_fs.clone(), root, sdk, semantic_roots, true);
+    let owned;
+    let frontend = if let Some(frontend) = shared {
+        frontend
+    } else {
+        let semantic_roots = if retained {
+            semantic_source_roots(&project)
+        } else {
+            vec![path.to_owned()]
+        };
+        owned = native_frontend(semantic_fs.clone(), root, sdk, semantic_roots, true);
+        &owned
+    };
     let link_frontend = (!retained && is_js)
         .then(|| ordinary_javascript_frontend(fs.clone(), root, sdk, path))
         .transpose()?;
-    let module_frontend = link_frontend.as_ref().unwrap_or(&frontend);
-    let _semantic = native_program::NativeProgram::enter(&frontend.program);
-    program::bind_all();
+    let module_frontend = link_frontend.as_ref().unwrap_or(frontend);
+    let _semantic = shared.is_none().then(|| {
+        let scope = native_program::NativeProgram::enter(&frontend.program);
+        program::bind_all();
+        scope
+    });
     let file = program::get_source_file(path);
     if file.is_nil() {
         return Err(format!("semantic source not loaded: {path}"));
@@ -872,19 +1095,25 @@ fn inspect_subject(
     let case_sensitive = fs.sensitive;
     let repository = root.to_string();
     let root = root.to_string();
-    let retained_files = project
-        .as_ref()
-        .iter()
-        .map(|(path, text)| (fs.key(path), text.clone()))
-        .collect::<BTreeMap<_, _>>();
-    let builtin: serde_json::Value = serde_json::from_str(include_str!("../builtin-modules.json"))
-        .map_err(|error| error.to_string())?;
-    let builtin_modules = builtin["modules"]
-        .as_array()
-        .ok_or("invalid compiled builtin inventory")?
-        .iter()
-        .filter_map(|value| value.as_str().map(str::to_string))
-        .collect();
+    let initial = if subject_inputs.get().is_none() {
+        let retained_files = project
+            .as_ref()
+            .iter()
+            .map(|(path, text)| (fs.key(path), text.clone()))
+            .collect::<BTreeMap<_, _>>();
+        let builtin: serde_json::Value =
+            serde_json::from_str(include_str!("../builtin-modules.json"))
+                .map_err(|error| error.to_string())?;
+        let builtin_modules = builtin["modules"]
+            .as_array()
+            .ok_or("invalid compiled builtin inventory")?
+            .iter()
+            .filter_map(|value| value.as_str().map(str::to_string))
+            .collect();
+        Some((retained_files, builtin_modules))
+    } else {
+        None
+    };
     let coordinate_reasons = if qualified {
         graph["integrityReasons"][&relative]
             .as_array()
@@ -908,55 +1137,33 @@ fn inspect_subject(
     let (semantic, javascript, mut callable_initializers) = program::with_type_checker_for_file(
         file,
         move |checker| {
-            let mut inputs = qualified::QualifiedInputs {
-                repository_root: root.clone(),
-                retained_files: retained_files.clone(),
-                retained_paths: if retained {
-                    retained_files.keys().cloned().collect()
-                } else {
-                    BTreeSet::from([qualified_span(file, case_sensitive).path])
-                },
-                graph: qualified.then_some(graph),
-                builtin_modules,
-                case_sensitive,
-                retained_callable_coordinates_observed: true,
-                inline_callback_ownership_observed: true,
-                ..Default::default()
-            };
-            for captured_path in project.keys() {
-                let source = program::get_source_file(captured_path);
-                if source.is_nil() {
-                    continue;
-                }
-                let mut nodes = vec![];
-                all_nodes(source, &mut nodes);
-                for node in nodes {
-                    if matches!(
-                        node.kind(),
-                        SyntaxKind::Identifier
-                            | SyntaxKind::PropertyAccessExpression
-                            | SyntaxKind::ElementAccessExpression
-                    ) && ordinary::retained_callable_coordinate(
-                        node,
-                        checker,
-                        &ordinary::ExtractionContext {
-                            repository_root: &root,
-                            static_module_links: true,
-                            retained: true,
-                            javascript_enabled: true,
-                            captured_files: Some(&retained_files),
-                            case_sensitive,
-                        },
-                    )
-                    .is_some()
-                    {
-                        inputs
-                            .retained_callable_coordinates
-                            .insert(qualified_span(node, case_sensitive));
-                    }
-                }
+            // These inputs belong to one immutable program. Non-retained and
+            // qualified subjects receive their own cell, including graph edits.
+            if let Some((retained_files, builtin_modules)) = initial {
+                let mut inputs = qualified::QualifiedInputs {
+                    repository_root: root.clone(),
+                    retained_paths: if retained {
+                        retained_files.keys().cloned().collect()
+                    } else {
+                        BTreeSet::from([qualified_span(file, case_sensitive).path])
+                    },
+                    retained_files,
+                    graph: qualified.then_some(graph),
+                    builtin_modules,
+                    case_sensitive,
+                    retained_callable_coordinates_observed: true,
+                    inline_callback_ownership_observed: true,
+                    ..Default::default()
+                };
+                collect_callable_coordinates(&project, checker, &mut inputs);
+                subject_inputs
+                    .set(inputs)
+                    .map_err(|_| "duplicate retained compiler inputs")?;
             }
-            let semantic = qualified::inspect_semantic_dependencies(file, checker, &inputs);
+            let inputs = subject_inputs
+                .get()
+                .ok_or("missing retained compiler inputs")?;
+            let semantic = qualified::inspect_semantic_dependencies(file, checker, inputs);
             let javascript = javascript::inspect(file, checker, &relative, retained);
             let callable_initializers = if retained {
                 component_observations::retained_callable_initializers(
@@ -967,16 +1174,16 @@ fn inspect_subject(
                         static_module_links: true,
                         retained: true,
                         javascript_enabled: true,
-                        captured_files: Some(&retained_files),
+                        captured_files: Some(&inputs.retained_files),
                         case_sensitive,
                     },
                 )
             } else {
                 serde_json::json!({"executed":false,"unsupported":["COMPONENT_RETAINED_INPUTS_NOT_ENABLED"],"variables":[]})
             };
-            (semantic, javascript, callable_initializers)
+            Ok::<_, &'static str>((semantic, javascript, callable_initializers))
         },
-    );
+    )?;
     let semantic_observation = component_observations::semantic(&semantic);
     let source_parsing_observation = component_observations::source_parsing(&parsing);
     let module_configuration_observations = component_observations::module_configuration(
@@ -984,7 +1191,7 @@ fn inspect_subject(
             source: file,
             path,
             retained,
-            named_reasons: &component_named_reasons,
+            named_reasons: component_named_reasons,
             configuration: &configuration,
             ordinary_configuration: &ordinary_configuration,
             ordinary_unsupported: &ordinary_unsupported,
@@ -1052,69 +1259,15 @@ fn inspect_subject(
         serde_json::to_string(&javascript.static_exports).map_err(|error| error.to_string())?;
     let mut javascript = serde_json::to_value(javascript).map_err(|error| error.to_string())?;
     let graph_metadata = if is_js {
-        #[derive(Serialize)]
-        struct ResolvedStaticLink<'a> {
-            specifier: &'a str,
-            resolution: &'static str,
-        }
-        let parsed = module_frontend
-            .program
-            .get_source_file(path)
-            .ok_or("missing frontend source")?;
-        let mut nodes = vec![];
-        all_nodes(file, &mut nodes);
-        let mut links = vec![];
-        for link in javascript["staticModuleLinks"]
-            .as_array()
-            .ok_or("missing javascript links")?
-        {
-            let specifier = link["specifier"]
-                .as_str()
-                .ok_or("invalid javascript specifier")?;
-            let literal = nodes.iter().find(|node| {
-                !node.is_nil()
-                    && node.kind() == SyntaxKind::StringLiteral
-                    && node.text() == specifier
-                    && !node.parent().is_nil()
-                    && matches!(
-                        node.parent().kind(),
-                        SyntaxKind::ImportDeclaration
-                            | SyntaxKind::ExportDeclaration
-                            | SyntaxKind::CallExpression
-                    )
-            });
-            let resolved = literal
-                .and_then(|literal| {
-                    module_frontend
-                        .program
-                        .get_resolved_module_from_module_specifier(parsed.as_ref(), *literal)
-                })
-                .filter(|resolved| !resolved.resolved_file_name.is_empty())
-                .map(|resolved| resolved.resolved_file_name.clone());
-            let external = ordinary_builtin(specifier)?
-                || resolved
-                    .as_ref()
-                    .is_some_and(|path| path.replace('\\', "/").contains("/node_modules/"))
-                || (resolved.is_none()
-                    && !specifier.starts_with('.')
-                    && declared_external(&fs, path, &repository, specifier));
-            let resolution = if external {
-                "external"
-            } else if resolved.is_some() {
-                "resolved"
-            } else {
-                "unresolved"
-            };
-            if resolution == "unresolved" {
-                reasons.insert(format!("JAVASCRIPT_IMPORT_UNRESOLVED:{specifier}"));
-            }
-            links.push(ResolvedStaticLink {
-                specifier,
-                resolution,
-            });
-        }
-        let links_json = serde_json::to_string(&links).map_err(|error| error.to_string())?;
-        javascript["staticModuleLinks"] = serde_json::json!(links);
+        let links_json = static_javascript_links(
+            &fs,
+            path,
+            &repository,
+            file,
+            module_frontend,
+            &mut javascript,
+            &mut reasons,
+        )?;
         serde_json::json!({"staticExports":exports_json,"staticModuleLinks":links_json})
     } else {
         serde_json::Value::Null
@@ -1175,20 +1328,75 @@ fn inspect_subject(
         "unsupported": [],
     });
     let capability_scope = serde_json::json!({"language":if ast::is_in_js_file(file){"javascript"}else{"typescript"},"dialectVersion":core::version()});
+    // The batch reader takes the union of per-subject and global probes.
+    // The shared consumer writes to the global log directly, so avoid
+    // copying a growing prefix of that same log for every subject.
+    let semantic_probes = if shared.is_some() {
+        Vec::new()
+    } else {
+        semantic_fs.log.borrow().clone()
+    };
     Ok(
-        serde_json::json!({"path":path,"outcome":outcome,"reasons":reasons,"unimplemented":unimplemented,"parseDiagnostics":parsing,"sourceFileObservation":source_file_observation,"capabilityScope":capability_scope,"retainedScopeSyntaxObservation":retained_scope_syntax,"retainedCallableInitializers":callable_initializers,"semanticObservation":semantic_observation,"callProvenanceObservation":semantic.call_provenance_observation,"sourceParsingObservation":source_parsing_observation,"moduleConfigurationObservations":module_configuration_observations,"javascriptObservation":javascript_observation,"javascript":javascript,"graphMetadata":graph_metadata,"runtimeConfiguration":runtime,"configurationConsumed":configuration.consumed,"admission":"not_evaluated","semanticContextProbes":semantic_fs.log.borrow().clone(),"resolutionObservations":resolution}),
+        serde_json::json!({"path":path,"outcome":outcome,"reasons":reasons,"unimplemented":unimplemented,"parseDiagnostics":parsing,"sourceFileObservation":source_file_observation,"capabilityScope":capability_scope,"retainedScopeSyntaxObservation":retained_scope_syntax,"retainedCallableInitializers":callable_initializers,"semanticObservation":semantic_observation,"callProvenanceObservation":semantic.call_provenance_observation,"sourceParsingObservation":source_parsing_observation,"moduleConfigurationObservations":module_configuration_observations,"javascriptObservation":javascript_observation,"javascript":javascript,"graphMetadata":graph_metadata,"runtimeConfiguration":runtime,"configurationConsumed":configuration.consumed,"admission":"not_evaluated","semanticContextProbes":semantic_probes,"resolutionObservations":resolution}),
     )
+}
+
+// An explicit partial index is an inventory for navigation. It keeps parser
+// failures and resolution limitations, and cannot produce a qualified batch.
+// Reuse the program that supplied the graph. The full component observation
+// mode separately computes its additional qualification-only reports.
+fn partial_subject(
+    file: core::Node,
+    relative: &str,
+    role: &str,
+    frontend: &NativeFrontend,
+) -> serde_json::Value {
+    let mut limitations = BTreeSet::new();
+    if let Some(resolution) = &frontend.resolution {
+        limitations.extend(resolution.borrow().errors.values().cloned());
+    }
+    if let Some(error) = &frontend.program.module_resolution_error {
+        limitations.insert(format!("NATIVE_MODULE_RESOLUTION_ERROR:{error}"));
+    }
+    let errors = ast::source_file_diagnostics(file)
+        .iter()
+        .map(|d| {
+            format!(
+                "SOURCE_PARSE_ERROR:{}:{}",
+                d.code(),
+                d.localize(&ts_goport::locale::DEFAULT).replace('\n', " ")
+            )
+        })
+        .collect::<BTreeSet<_>>();
+    let outcome = if !errors.is_empty() {
+        "failed"
+    } else if !limitations.is_empty() {
+        "unknown"
+    } else {
+        "analyzed"
+    };
+    serde_json::json!({"path":relative,"role":role,"selection":"selected","outcome":outcome,"reasons":errors,"unimplemented":limitations})
+}
+
+fn analyze_internal(
+    request: Request,
+    sdk: Sdk,
+    declaration_roots: bool,
+    source_components: bool,
+) -> Result<serde_json::Value, String> {
+    analyze_for_output(request, sdk, declaration_roots, source_components, None)
 }
 
 #[expect(
     clippy::excessive_nesting,
     reason = "The feasibility probe retains explicit captured request and fact assembly branches."
 )]
-fn analyze_internal(
+fn analyze_for_output(
     request: Request,
     sdk: Sdk,
     declaration_roots: bool,
     source_components: bool,
+    output_mode: Option<batch::Mode>,
 ) -> Result<serde_json::Value, String> {
     if declaration_roots {
         validate_declaration_roots(&request)?;
@@ -1226,11 +1434,19 @@ fn analyze_internal(
     let roots = request.roots.clone();
     let retained = request.retained;
     let qualified = request.qualified;
+    let batch_output = output_mode.is_some();
+    let mode = output_mode.unwrap_or(batch::Mode::Strict);
+    mode.validate(&request)?;
+    let mixed = mode == batch::Mode::Mixed;
+    let inventory = mode != batch::Mode::Strict;
+    let mut configuration_limits = BTreeMap::new();
+    let mut js_limits = BTreeMap::new();
     let mut roles = BTreeMap::new();
     for path in &roots {
-        if [".d.ts", ".d.mts", ".d.cts"]
-            .iter()
-            .any(|extension| path.ends_with(extension))
+        if !inventory
+            && [".d.ts", ".d.mts", ".d.cts"]
+                .iter()
+                .any(|extension| path.ends_with(extension))
         {
             continue;
         }
@@ -1468,14 +1684,43 @@ fn analyze_internal(
     let mut result = vec![];
     let mut extraction = ordinary::Extraction::default();
     let mut dynamic_imports = BTreeSet::new();
+    let mut partial_subjects = Vec::new();
+    let mut declarations = BTreeMap::new();
+    let mut partial_configs = BTreeMap::new();
+    let mut isolated_modules = BTreeSet::new();
+
     let mut outlines = BTreeMap::new();
-    let captured_files = std::sync::Arc::new(fs.files.clone());
+    let captured_files = fs.files.clone();
     let case_sensitive = fs.sensitive;
     for path in &roots {
         if [".d.ts", ".d.mts", ".d.cts"]
             .iter()
             .any(|extension| path.ends_with(extension))
         {
+            if inventory {
+                let relative = relative_source_path(&repository_root, path, case_sensitive)?;
+                let file = program::get_source_file(path);
+                if file.is_nil()
+                    || !ast::source_file_info(file).is_declaration_file
+                    || fs.key(ast::source_file_file_name(file)) != fs.key(path)
+                {
+                    return Err(format!("unbound declaration root: {relative}"));
+                }
+                let text = ast::source_file_text(file);
+                let (captured, found) = fs.read_file(path);
+                if !found || captured.as_str() != &*text {
+                    return Err(format!("declaration bytes differ: {relative}"));
+                }
+                let mut report = partial_subject(file, &relative, &roles[&relative], &frontend);
+                if report["outcome"] == "analyzed" {
+                    declarations.insert(
+                        relative.clone(),
+                        outline::declaration_inventory(file, &text),
+                    );
+                    report["declarationOnly"] = serde_json::json!(true);
+                }
+                partial_subjects.push(report);
+            }
             continue;
         }
         let relative = relative_source_path(&repository_root, path, request.case_sensitive)?;
@@ -1488,7 +1733,91 @@ fn analyze_internal(
         if file.is_nil() {
             return Err(format!("source not loaded: {path}"));
         }
-        outlines.insert(relative.clone(),serde_json::json!({"outline":outline::outline(file,&ast::source_file_text(file),&relative),"moduleLinks":outline::module_links(file,&ast::source_file_text(file))}));
+        let mut recover_declarations = false;
+        if inventory {
+            let mut subject = partial_subject(file, &relative, &roles[&relative], &frontend);
+            // Parser recovery is permitted only after configuration inspection.
+            // A navigation source can fail both checks independently.
+            let parse_failure = mode == batch::Mode::Navigation && subject["outcome"] == "failed";
+            if subject["outcome"] == "analyzed" || parse_failure {
+                let directory = ts_goport::frontend::tspath::get_directory_path(path);
+                if !partial_configs.contains_key(&directory) {
+                    let config = configuration::inspect(fs.clone(), path, &repository_root)?;
+                    partial_configs.insert(directory.clone(), config.reasons);
+                }
+                let issues = &partial_configs[&directory];
+                recover_declarations =
+                    parse_failure && issues.is_empty() && !ast::is_in_js_file(file);
+                if mixed && !issues.is_empty() {
+                    let node_next = node_next_matches(
+                        fs.clone(),
+                        &repository_root,
+                        &request.sdk_directory,
+                        path,
+                        &frontend,
+                        issues,
+                    )?;
+                    configuration_limits.insert(
+                        relative.clone(),
+                        serde_json::json!({
+                            "digest":identity::digest_bytes(ast::source_file_text(file).as_bytes()),
+                            "reasons":issues,"nodeNextEdgesMatched":node_next
+                        }),
+                    );
+                    subject["syntaxOnly"] = serde_json::json!(true);
+                    if !node_next {
+                        // Keep the selected file identity in roles for the
+                        // compiler binding, without contributing graph facts.
+                        isolated_modules.insert(relative);
+                        partial_subjects.push(subject);
+                        continue;
+                    }
+                } else if !issues.is_empty() {
+                    subject["outcome"] = serde_json::json!("failed");
+                    subject["reasons"]
+                        .as_array_mut()
+                        .ok_or("missing source diagnostics")?
+                        .extend(issues.iter().cloned().map(serde_json::Value::String));
+                }
+            }
+            if subject["outcome"] == "failed" {
+                isolated_modules.insert(relative.clone());
+                if !recover_declarations {
+                    partial_subjects.push(subject);
+                    continue;
+                }
+            }
+            if subject["outcome"] == "analyzed" && ast::is_in_js_file(file) {
+                let js_path = relative.clone();
+                let scan = program::with_type_checker_for_file(file, move |checker| {
+                    javascript::inspect(file, checker, &js_path, retained)
+                });
+                // Navigation needs the same source diagnostics, but cannot
+                // claim ordinary static module resolution.
+                let mut limitations = scan.reasons.iter().cloned().collect::<BTreeSet<_>>();
+                if mixed {
+                    let exports = serde_json::to_string(&scan.static_exports)
+                        .map_err(|error| error.to_string())?;
+                    let mut details =
+                        serde_json::to_value(&scan).map_err(|error| error.to_string())?;
+                    let links = static_javascript_links(
+                        &fs,
+                        path,
+                        &repository_root,
+                        file,
+                        &frontend,
+                        &mut details,
+                        &mut limitations,
+                    )?;
+                    subject["graphMetadata"] =
+                        serde_json::json!({"staticExports":exports,"staticModuleLinks":links});
+                }
+                js_limits.insert(relative.clone(), limitations);
+            }
+            partial_subjects.push(subject);
+        } else {
+            outlines.insert(relative.clone(),serde_json::json!({"outline":outline::outline(file,&ast::source_file_text(file),&relative),"moduleLinks":outline::module_links(file,&ast::source_file_text(file))}));
+        }
         let dynamic_path = relative.clone();
         let root = repository_root.clone();
         let captured = captured_files.clone();
@@ -1510,8 +1839,10 @@ fn analyze_internal(
         let mut raw = program::with_type_checker_for_file(file, move |checker| {
             let context = ordinary::ExtractionContext {
                 repository_root: &root,
-                static_module_links,
-                retained,
+                // Mixed projects include re-exports and follow test bindings
+                // through barrels. Preserve the TS-only import rules.
+                static_module_links: static_module_links && (!inventory || javascript_enabled),
+                retained: retained && !inventory,
                 javascript_enabled,
                 captured_files: Some(&captured),
                 case_sensitive,
@@ -1527,17 +1858,54 @@ fn analyze_internal(
                 None => ordinary::extract(file, checker, &relative, &context),
             }
         })?;
+        if recover_declarations {
+            // A literal, top-level import is a file coordinate, not proof
+            // that a binding works. Keep it only for navigation, stripping
+            // all bindings so a recovered test cannot establish coverage.
+            let starts = ast::source_file_ecma_line_map(file);
+            let mut literals = BTreeSet::new();
+            for statement in file.statements().iter() {
+                if statement.kind() != SyntaxKind::ImportDeclaration {
+                    continue;
+                }
+                let specifier = statement.module_specifier();
+                if !specifier.is_nil() && specifier.kind() == SyntaxKind::StringLiteral {
+                    let pos = astnav::get_start_of_node(statement, file, false);
+                    let line = starts.partition_point(|start| *start <= pos).max(1) as u32;
+                    literals.insert((line, specifier.text().to_string()));
+                }
+            }
+            for mut import in raw.imports {
+                if import.resolved_rel_path.is_some()
+                    && literals.remove(&(import.line, import.module_specifier.clone()))
+                {
+                    import.names.clear();
+                    import.binding_targets = Some(Vec::new());
+                    extraction.imports.push(import);
+                }
+            }
+            for symbol in &mut raw.symbols {
+                symbol.markers.clear();
+            }
+            extraction.symbols.append(&mut raw.symbols);
+            continue;
+        }
         extraction.modules.append(&mut raw.modules);
         extraction.symbols.append(&mut raw.symbols);
         extraction.imports.append(&mut raw.imports);
         extraction.calls.append(&mut raw.calls);
         let mut nodes = vec![];
-        calls(file, &mut nodes);
+        if !inventory {
+            calls(file, &mut nodes);
+        }
         if roles.get(&dynamic_path).is_some_and(|role| role == "test") {
             dynamic_imports.extend(assembly_observations::test_dynamic_imports(
                 file,
                 &dynamic_path,
             ));
+        }
+        if inventory {
+            continue;
         }
         let mut rows = program::with_type_checker_for_file(file, move |checker| {
             let mut rows = vec![];
@@ -1592,6 +1960,27 @@ fn analyze_internal(
         result.append(&mut rows);
     }
     result.sort();
+
+    if !isolated_modules.is_empty() {
+        // Do not link isolated files, including via re-exports and test bindings.
+        // Assembly still emits each file node and its belongs_to edge.
+        extraction.imports.retain(|import| {
+            import
+                .resolved_rel_path
+                .as_ref()
+                .is_none_or(|target| !isolated_modules.contains(target))
+        });
+        for import in &mut extraction.imports {
+            if let Some(targets) = &mut import.binding_targets {
+                targets.retain(|target| !isolated_modules.contains(&target.rel_path));
+            }
+        }
+        extraction.calls.retain(|call| {
+            call.callee_rel_path
+                .as_ref()
+                .is_none_or(|target| !isolated_modules.contains(target))
+        });
+    }
     let mut assembly = assembly::assemble(
         &extraction,
         &roles,
@@ -1599,7 +1988,7 @@ fn analyze_internal(
         &repository_root,
         &dynamic_imports,
     )?;
-    let named_reasons = if retained {
+    let named_reasons = if retained && !inventory {
         configuration::unconsumed_named(
             fs.clone(),
             &repository_root,
@@ -1618,8 +2007,29 @@ fn analyze_internal(
     } else {
         BTreeMap::new()
     };
-    let mut subjects = vec![];
-    for path in &roots {
+    // Every ordinary retained subject inspects the same immutable project.
+    // Keep this program separate from extraction, whose root set can differ.
+    // Raw observations and qualified ownership checks keep fresh contexts.
+    let shared =
+        (batch_output && retained && !qualified && !inventory && !roles.is_empty()).then(|| {
+            native_frontend(
+                fs.clone(),
+                &repository_root,
+                &request.sdk_directory,
+                semantic_source_roots(&project_files),
+                true,
+            )
+        });
+    let shared_scope = shared.as_ref().map(|frontend| {
+        let scope = native_program::NativeProgram::enter(&frontend.program);
+        program::bind_all();
+        scope
+    });
+    let shared_inputs = shared
+        .as_ref()
+        .map(|_| std::sync::Arc::new(std::sync::OnceLock::new()));
+    let mut subjects = partial_subjects;
+    for path in roots.iter().filter(|_| !inventory) {
         if [".d.ts", ".d.mts", ".d.cts"]
             .iter()
             .any(|extension| path.ends_with(extension))
@@ -1635,15 +2045,24 @@ fn analyze_internal(
             subjects.push(serde_json::json!({"path":relative,"role":all_roles[&relative],"selection":"selected","outcome":"disabled","reasons":["LANGUAGE_DISABLED"],"unimplemented":[],"admission":"not_evaluated"}));
             continue;
         }
-        let mut subject = inspect_subject(
+        let mut subject = inspect_with_context(
             fs.clone(),
             path,
             &repository_root,
             &request.sdk_directory,
             project_files.clone(),
-            assembly.clone(),
-            retained,
-            qualified,
+            if qualified {
+                assembly.clone()
+            } else {
+                serde_json::Value::Null
+            },
+            SubjectContext {
+                retained,
+                qualified,
+                shared: shared.as_ref(),
+                named: shared.as_ref().map(|_| named_reasons.as_slice()),
+                inputs: shared_inputs.clone().unwrap_or_default(),
+            },
         )?;
         subject["opaqueCallbackOwnership"] = if retained && qualified {
             let mut removed_graph = assembly.clone();
@@ -1708,6 +2127,11 @@ fn analyze_internal(
         subject["selection"] = serde_json::json!("selected");
         subjects.push(subject);
     }
+    drop(shared_scope);
+    let reports_by_path: BTreeMap<_, _> = subjects
+        .iter()
+        .filter_map(|s| Some((s["path"].as_str()?, s)))
+        .collect();
     for node in assembly["nodes"]
         .as_array_mut()
         .ok_or("missing assembled nodes")?
@@ -1715,9 +2139,9 @@ fn analyze_internal(
         if node["kind"] != "module" && node["kind"] != "test" {
             continue;
         }
-        let Some(subject) = subjects
-            .iter()
-            .find(|subject| subject["path"] == node["filePath"])
+        let Some(subject) = node["filePath"]
+            .as_str()
+            .and_then(|path| reports_by_path.get(path))
         else {
             continue;
         };
@@ -1767,14 +2191,18 @@ fn analyze_internal(
             subjects.push(subject);
         }
     }
-    let artifact_identity = identity::digest_bytes(
-        &std::fs::read(std::env::current_exe().map_err(|error| error.to_string())?)
-            .map_err(|error| error.to_string())?,
-    );
+    let artifact_identity = executable_id()?;
     let test_dynamic_import_keys = dynamic_imports
         .into_iter()
         .map(|(path, line, specifier)| format!("{path}:{line}:{specifier}"))
         .collect::<Vec<_>>();
+    if inventory {
+        return Ok(
+            serde_json::json!({"request":request.id,"request_id":request_identity,
+            "producer_artifact_id":artifact_identity,"assembly":assembly,"subjects":subjects,"declarations":declarations,"configurationLimits":configuration_limits,"javascriptLimits":js_limits,
+            "complete":true,"global_admission_inferred":false,"capture_probes":*fs.log.borrow()}),
+        );
+    }
     let mut observed = serde_json::json!({"schema_version":1,"request":request.id,"request_id":request_identity,"input_manifest_id":input_identity,"scope_id":identity::digest(&serde_json::json!({"roles":all_roles,"selection":selection})),"producer_artifact_id":artifact_identity,"engine_revision":identity::ENGINE_REVISION,"engine_upstream_revision":identity::ENGINE_UPSTREAM_REVISION,"native_compiler_version":core::version(),"sdk_version":sdk.version,"calls":result,"raw_extraction":extraction,"assembly":assembly,"test_dynamic_import_keys":test_dynamic_import_keys,"outlines":outlines,"partitionObservation":partition_observation,"subjects":subjects,"complete":true,"global_admission_inferred":false,"capture_probes":fs.log.borrow().clone(),"ambient_cwd":std::env::current_dir().map_err(|e|e.to_string())?,"ambient_native_case_sensitive":native_case_sensitive,"status":"development_observation_not_qualification"});
     if declaration_roots {
         observed["observation_mode"] = serde_json::json!("declaration_roots");
@@ -1783,12 +2211,30 @@ fn analyze_internal(
     }
     Ok(observed)
 }
+
+// Each observation reads its own executable through EOF. Bound the scratch
+// space independently of the executable size and never cache the digest.
+fn executable_id() -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::BufReader;
+
+    let file = std::env::current_exe()
+        .and_then(std::fs::File::open)
+        .map_err(|error| error.to_string())?;
+    let mut reader = BufReader::with_capacity(128 * 1024, file);
+    let mut digest = Sha256::new();
+    std::io::copy(&mut reader, &mut digest).map_err(|error| error.to_string())?;
+    Ok(format!("sha256:{:x}", digest.finalize()))
+}
+
 fn additional_observation(args: &[String]) -> Result<Option<serde_json::Value>, String> {
     let Some(mode) = args.get(1).map(String::as_str).filter(|mode| {
         matches!(
             *mode,
             "--observe-primitives"
                 | "--discover-repository"
+                | "--discover-partial-rust"
+                | "--discover-ordinary-rust"
                 | "--discover-qualified-repository"
                 | "--observe-path-eligibility"
                 | "--extract-worker"
@@ -1882,6 +2328,8 @@ fn additional_observation(args: &[String]) -> Result<Option<serde_json::Value>, 
                     .ok_or("controlled assembly SDK input missing")?,
             ),
             "--discover-repository" => repository_discovery::run(descriptor.clone()),
+            "--discover-ordinary-rust" => repository_discovery::ordinary_rust(descriptor.clone()),
+            "--discover-partial-rust" => repository_discovery::partial_rust(descriptor.clone()),
             "--discover-qualified-repository" => {
                 repository_discovery::qualified_physical(descriptor.clone())
             }
@@ -1910,10 +2358,7 @@ fn additional_observation(args: &[String]) -> Result<Option<serde_json::Value>, 
             &serde_json::to_value(sdk).map_err(|error| error.to_string())?
         ));
     }
-    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    observed["producer_artifact_id"] = serde_json::json!(identity::digest_bytes(
-        &std::fs::read(executable).map_err(|error| error.to_string())?
-    ));
+    observed["producer_artifact_id"] = serde_json::json!(executable_id()?);
     if matches!(mode, "--extract-worker" | "--extract-parallel") {
         observed["producer_process_id"] = serde_json::json!(std::process::id());
     }
@@ -1932,7 +2377,14 @@ fn main() {
         if let Some(observed) = additional_observation(&args)? {
             return Ok(observed);
         }
-        let batch_mode = args.get(1).is_some_and(|value| value == "--batch");
+        let partial_mode = args.get(1).is_some_and(|value| value == "--partial-index");
+        let mixed_mode = args
+            .get(1)
+            .is_some_and(|value| value == "--ordinary-mixed-index");
+        let index_mode = partial_mode
+            || mixed_mode
+            || args.get(1).is_some_and(|value| value == "--ordinary-index");
+        let batch_mode = index_mode || args.get(1).is_some_and(|value| value == "--batch");
         let declaration_roots = args
             .get(1)
             .is_some_and(|value| value == "--observe-declaration-roots");
@@ -1970,7 +2422,36 @@ fn main() {
         if retained_scope {
             return retained_scope::observe(&request, &sdk);
         }
-        let observed = if source_components {
+        if mixed_mode != (request.id == "native-mixed-preview") {
+            return Err("mixed request requires explicit mixed mode".into());
+        }
+        if !partial_mode && request.id == "native-partial-preview" {
+            return Err("partial request requires explicit partial mode".into());
+        }
+        if index_mode
+            && (!request.retained
+                || request.qualified
+                || request.id
+                    != if partial_mode {
+                        "native-partial-preview"
+                    } else if mixed_mode {
+                        "native-mixed-preview"
+                    } else {
+                        "native-ordinary-preview"
+                    })
+        {
+            return Err("ordinary index requires a retained preview request".into());
+        }
+        let mode = if mixed_mode {
+            batch::Mode::Mixed
+        } else if partial_mode {
+            batch::Mode::Navigation
+        } else {
+            batch::Mode::Strict
+        };
+        let observed = if batch_mode {
+            analyze_for_output(request.clone(), sdk.clone(), false, false, Some(mode))?
+        } else if source_components {
             analyze_internal(request.clone(), sdk.clone(), false, true)?
         } else if declaration_roots {
             analyze_internal(request.clone(), sdk.clone(), true, false)?
@@ -1978,15 +2459,33 @@ fn main() {
             analyze(request.clone(), sdk.clone())?
         };
         if batch_mode {
-            serde_json::to_value(batch::build(&request, &sdk, &observed)?)
-                .map_err(|error| error.to_string())
+            let mut batch =
+                serde_json::to_value(batch::build_for_mode(&request, &sdk, &observed, mode)?)
+                    .map_err(|error| error.to_string())?;
+            if index_mode && (partial_mode || batch["terminal"] == "complete") {
+                batch["index_markers"] = assembly::index_markers(&observed["assembly"])?;
+            }
+            if mixed_mode {
+                batch["configurationLimits"] = observed["configurationLimits"].clone();
+            }
+            if partial_mode || mixed_mode {
+                batch["javascriptLimits"] = observed["javascriptLimits"].clone();
+                batch["declarations"] = observed["declarations"].clone();
+            }
+            Ok(batch)
         } else {
             Ok(observed)
         }
     })();
     match result {
         Ok(value) => {
-            println!("{}", value);
+            let mut writer = std::io::BufWriter::new(std::io::stdout().lock());
+            if serde_json::to_writer(&mut writer, &value).is_err()
+                || std::io::Write::write_all(&mut writer, b"\n").is_err()
+                || std::io::Write::flush(&mut writer).is_err()
+            {
+                std::process::exit(1);
+            }
             if exit_code != 0 {
                 std::process::exit(exit_code);
             }

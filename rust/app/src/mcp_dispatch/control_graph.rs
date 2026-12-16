@@ -87,7 +87,7 @@ fn project_specialized_repository(root: &Path, status: &Value) -> Option<Value> 
     project(&rows, None)
 }
 
-fn general_control_graph(root: &Path) -> Option<Value> {
+pub(super) fn general_control_graph(root: &Path) -> Option<Value> {
     general_control_graph_inner(root, false)
 }
 

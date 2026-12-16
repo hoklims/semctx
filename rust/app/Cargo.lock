@@ -1039,7 +1039,6 @@ dependencies = [
  "semctx-index-publication",
  "semctx-index-snapshot",
  "semctx-index-write",
- "semctx-legacy-ts-observe",
  "semctx-markdown-index",
  "semctx-mcp-root",
  "semctx-mcp-stdio",
@@ -1144,22 +1143,6 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
- "tempfile",
- "windows-sys",
-]
-
-[[package]]
-name = "semctx-legacy-ts-observe"
-version = "0.0.0"
-dependencies = [
- "libc",
- "rquickjs",
- "rustix",
- "semctx-git-observation",
- "serde",
- "serde_json",
- "sha1",
- "sha2",
  "tempfile",
  "windows-sys",
 ]
@@ -1283,10 +1266,15 @@ dependencies = [
  "context-scoring",
  "semctx-canonical",
  "semctx-config-projection",
+ "semctx-markdown-index",
+ "semctx-python-extract",
+ "semctx-rust-extract",
+ "semctx-sql-index",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
+ "toml",
  "unicode-normalization",
 ]
 
@@ -1410,6 +1398,16 @@ dependencies = [
  "cfg-if",
  "cpufeatures",
  "digest",
+ "sha2-asm",
+]
+
+[[package]]
+name = "sha2-asm"
+version = "0.6.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b845214d6175804686b2bd482bcffe96651bb2d1200742b712003504a2dac1ab"
+dependencies = [
+ "cc",
 ]
 
 [[package]]

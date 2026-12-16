@@ -89,7 +89,7 @@ const verifierBindingProblems = (source: string, stepName: string): string[] => 
 };
 
 const unpinnedActions = (workflow: Workflow): string[] => Object.values(workflow.jobs)
-  .flatMap((workflowJob) => workflowJob.steps)
+  .flatMap((workflowJob) => workflowJob.steps ?? [])
   .flatMap((step) => step.uses === undefined ? [] : [step.uses])
   .filter((uses) => !/@[0-9a-f]{40}$/.test(uses));
 
@@ -206,6 +206,7 @@ const REQUIRED_PRODUCERS = [
   "tools-r0",
   "tools-ts7-producer",
   "tools-ts7-oracles",
+  "native-preview",
 ];
 
 describe("CI governance", () => {
@@ -474,12 +475,78 @@ describe("release governance", () => {
     });
     expect(rehearsal.steps.every(unconditionalReleaseStep)).toBe(true);
     expect(rehearsal.steps[call + 1]?.run).toContain("sym:function:src/value.ts:value");
-    const download = rehearsal.steps[call + 2];
+    expect(rehearsal["timeout-minutes"]).toBe(25);
+    expect(rehearsal.steps[call + 1]).toMatchObject({ id: "reference" });
+    expect(rehearsal.steps[call + 1]?.run).toContain('bytes.toString("base64")');
+    expect(rehearsal).toMatchObject({
+      outputs: { report_bytes: "${{ steps.reference.outputs.report_bytes }}" },
+    });
+    const readback = job(releaseWorkflow, "action-readback");
+    expect(readback.needs).toEqual(["verify", "action-rehearsal"]);
+    expect(readback.if).toBe(rehearsal.if);
+    expect(readback.permissions).toEqual({});
+    expect(readback["timeout-minutes"]).toBe(5);
+    expect(readback["continue-on-error"]).toBeUndefined();
+    expect(readback.steps.every(unconditionalReleaseStep)).toBe(true);
+    expect(readback.steps[1]?.name).toBe("Wait for the report in this workflow run");
+    const download = readback.steps[2];
     expect(download?.uses).toBe(DOWNLOAD_ARTIFACT.replace(/ # .*/, ""));
     expect(download?.with).toEqual({ name: "semctx-report", path: "${{ runner.temp }}/rehearsal-report" });
-    expect(rehearsal.steps[call + 3]?.run?.trim()).toBe(
-      'cmp consumer-fixture/verify.json "$RUNNER_TEMP/rehearsal-report/verify.json"',
-    );
+    expect(readback.steps[3]?.env).toEqual({ VERIFIED_REPORT: "${{ needs.action-rehearsal.outputs.report_bytes }}" });
+    expect(readback.steps[3]?.run?.trim().split("\n")).toEqual([
+      "set -euo pipefail",
+      'test -n "$VERIFIED_REPORT"',
+      'printf \'%s\' "$VERIFIED_REPORT" | base64 --decode > "$RUNNER_TEMP/verified-report.json"',
+      'test -s "$RUNNER_TEMP/verified-report.json"',
+      'cmp "$RUNNER_TEMP/verified-report.json" "$RUNNER_TEMP/rehearsal-report/verify.json"',
+    ]);
+  });
+
+  test("release report visibility waits for this run and refuses ambiguous or foreign results", () => {
+    const steps = job(releaseWorkflow, "action-readback").steps;
+    const checks = steps.filter(s => s.name === "Wait for the report in this workflow run");
+    expect(checks).toHaveLength(1);
+    const script = checks[0]?.run?.trim().match(/^node --input-type=module <<'JS'\n([\s\S]+)\nJS$/)?.[1];
+    if (!script) throw new Error("Missing report visibility check");
+    const sha = "a".repeat(40);
+    const artifact = { id: 21, name: "semctx-report", size_in_bytes: 420, expired: false,
+      workflow_run: { id: 42, head_sha: sha }, digest: "sha256:" + "b".repeat(64) };
+    const empty = { total_count: 0, artifacts: [] };
+    const reply = (change: object = {}) => ({ total_count: 1, artifacts: [{ ...artifact, ...change }] });
+    const check = (pages: object[], expected: boolean, calls: number) => {
+      const probe = `
+        const pages = ${JSON.stringify(pages)};
+        const requests = [];
+        globalThis.setTimeout = cb => cb();
+        globalThis.fetch = async (url, opts) => {
+          requests.push(url);
+          if (opts.redirect !== "error" || !opts.signal || opts.headers?.authorization) throw new Error("unexpected request");
+          const page = pages.shift();
+          return { ok: !page.error, status: page.error ?? 200, json: async () => page };
+        };
+        let success = true;
+        try { await (async () => { ${script} })(); } catch { success = false; }
+        console.log(JSON.stringify({success, requests}));
+      `;
+      const result = Bun.spawnSync(["node", "--input-type=module", "-e", probe], {
+        env: { PATH: process.env.PATH, GITHUB_API_URL: "https://api.example.invalid",
+          GITHUB_REPOSITORY: "test/project", GITHUB_RUN_ID: "42", GITHUB_SHA: sha },
+        stdout: "pipe", stderr: "pipe", timeout: 5000,
+      });
+      expect(result.exitCode).toBe(0);
+      expect(JSON.parse(result.stdout.toString().trim().split("\n").at(-1)!)).toEqual({
+        success: expected,
+        requests: Array(calls).fill("https://api.example.invalid/repos/test/project/actions/runs/42/artifacts?name=semctx-report"),
+      });
+    };
+    check([reply()], true, 1);
+    check([empty, empty, reply()], true, 3);
+    check(Array(5).fill(empty), false, 5);
+    for (const invalid of [
+      { error: 403 }, { total_count: 2, artifacts: [artifact, artifact] }, { total_count: 0, artifacts: [artifact] },
+      reply({ name: "other" }), reply({ expired: true }), reply({ size_in_bytes: 0 }), reply({ digest: null }),
+      reply({ workflow_run: { id: 41, head_sha: sha } }), reply({ workflow_run: { id: 42, head_sha: "other" } }),
+    ]) check([invalid, reply()], false, 1);
   });
 
   test("replays published delivery proof without publication authority", () => {

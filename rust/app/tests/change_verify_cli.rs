@@ -3,8 +3,7 @@
     any(unix, all(windows, feature = "windows-change-verify-preview"))
 ))]
 
-use rusqlite::Connection;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -273,6 +272,9 @@ fn change_verify_reports_status_and_blocks_without_bun_or_unintended_writes() {
     }
     #[cfg(unix)]
     {
+        use rusqlite::Connection;
+        use serde_json::json;
+
         let baseline = workspace.join("verification-state.json");
         let output = run_native(&["index", "--record", "--json"]);
         assert!(output.status.success(), "{output:?}");

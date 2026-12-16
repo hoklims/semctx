@@ -186,10 +186,46 @@ fn require_ordinary_attributes(root: &Path) -> io::Result<()> {
             .split('\0')
             .collect::<Vec<_>>()
     };
-    for paths in paths.chunks(32) {
-        let mut args = vec!["check-attr", "--all", "-z", "--"];
-        args.extend_from_slice(paths);
-        let observed = git(root, &args)?;
+    // NUL-delimited stdin avoids command-line size limits without starting
+    // a separate Git process for every 32 paths. Validate every returned
+    // record against the exact inventory sent in this request.
+    for paths in paths.chunks(4096) {
+        let mut request = Vec::new();
+        let mut expected = std::collections::BTreeSet::new();
+        for path in paths {
+            if path.is_empty() {
+                return Err(refuse("empty tracked path"));
+            }
+            expected.insert(*path);
+            request.extend_from_slice(path.as_bytes());
+            request.push(0);
+        }
+        // A small inventory fits in the original single invocation. Avoid
+        // creating an additional writer thread and pipe for that case.
+        let observed = if paths.len() <= 32 && request.len() <= 4096 {
+            let mut args = vec!["check-attr", "--all", "-z", "--"];
+            args.extend_from_slice(paths);
+            git(root, &args)?
+        } else {
+            semctx_git_observation::git_object_output_with_stdin(
+                root,
+                &[
+                    "-c",
+                    "core.fsmonitor=false",
+                    "-c",
+                    "core.autocrlf=false",
+                    "-c",
+                    "core.safecrlf=false",
+                    "check-attr",
+                    "--all",
+                    "-z",
+                    "--stdin",
+                ],
+                request,
+                std::time::Duration::from_secs(5),
+                MAX_CAPTURE_BYTES,
+            )?
+        };
         if !observed.status.success() || !observed.stderr.is_empty() {
             return Err(refuse("cannot inspect tracked Git attributes"));
         }
@@ -205,7 +241,7 @@ fn require_ordinary_attributes(root: &Path) -> io::Result<()> {
         let mut attributes = fields.chunks_exact(3);
         if !attributes.remainder().is_empty()
             || attributes.any(|entry| {
-                !paths.contains(&entry[0])
+                !expected.contains(entry[0])
                     || entry[1].is_empty()
                     || entry[2].is_empty()
                     || matches!(entry[1], "filter" | "ident" | "working-tree-encoding")
@@ -464,7 +500,7 @@ fn reparse_point(metadata: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        return metadata.file_attributes() & 0x400 != 0;
+        metadata.file_attributes() & 0x400 != 0
     }
     #[cfg(not(windows))]
     {
@@ -570,6 +606,91 @@ mod tests {
         assert_eq!(budget, 0);
         fs::write(&path, "").unwrap();
         assert!(working_file(&path, "source.ts", true, &mut budget).is_ok());
+    }
+
+    #[test]
+    fn attribute_inventory_preserves_spaces_and_refuses_a_late_conversion() {
+        let root = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .current_dir(root.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}");
+        };
+        git(&["init", "-q"]);
+        for n in 0..65 {
+            fs::write(
+                root.path().join(format!("test file {n:02}.ts")),
+                "export {};\n",
+            )
+            .unwrap();
+        }
+        git(&["add", "--", "."]);
+        fs::write(root.path().join(".gitattributes"), "*.ts text eol=lf\n").unwrap();
+        super::require_ordinary_attributes(root.path()).unwrap();
+        fs::write(root.path().join(".gitattributes"), "*64.ts ident\n").unwrap();
+        let error = super::require_ordinary_attributes(root.path()).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("unsupported Git conversion attributes")
+        );
+    }
+
+    #[test]
+    fn clean_capture_does_not_refresh_the_git_index_after_a_file_is_restored() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let git = |args: &[&str]| {
+            let result = Command::new("git")
+                .current_dir(root)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", root.join("no-global"))
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{args:?} {result:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "core.autocrlf", "false"]);
+        git(&["config", "diff.autoRefreshIndex", "true"]);
+        let source = root.join("001.sql");
+        let sql = "CREATE TABLE account (id INTEGER PRIMARY KEY);\n";
+        fs::write(&source, sql).unwrap();
+        git(&["add", "--", "001.sql"]);
+        git(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "base",
+        ]);
+        let expected = capture_index_git_state(root).unwrap();
+        let index = root.join(".git/index");
+        let before = fs::read(&index).unwrap();
+        fs::write(&source, "-- modified\n").unwrap();
+        assert!(
+            !capture_index_git_state(root)
+                .unwrap()
+                .tracked_patch
+                .is_empty()
+        );
+        fs::write(&source, sql).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(source)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(12_345))
+            .unwrap();
+        assert!(capture_index_git_state(root).unwrap() == expected);
+        assert!(
+            fs::read(index).unwrap() == before,
+            "Git index bytes changed during capture"
+        );
     }
 
     #[test]

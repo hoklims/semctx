@@ -245,18 +245,26 @@ fn capability_failures(
     failures
 }
 
+struct Evaluation<'a> {
+    lookup: &'a super::lookup::Lookup<'a>,
+    diagnostics: &'a [Value],
+    status: &'a Value,
+    config_version: &'a Value,
+    config_hash: String,
+    evidence: &'a policy::Evidence,
+}
+
 fn evaluate(
     entry: &Value,
     path: &str,
     kind: &str,
-    plane: &Value,
-    status: &Value,
-    config: &Value,
-    binding: bool,
+    context: &Evaluation<'_>,
 ) -> Result<Value, Failure> {
+    let evidence = context.evidence;
+    let status = context.status;
     let mut decision = decision(entry, path, kind);
     let scope = &entry["scope"];
-    let diagnostics = array(&plane["workspace"], "diagnostics")?;
+    let diagnostics = context.diagnostics;
     let mut roots: Vec<_> = diagnostics
         .iter()
         .flat_map(|diagnostic| diagnostic["roots"].as_array().into_iter().flatten())
@@ -304,25 +312,18 @@ fn evaluate(
             )],
         );
     }
-    let sidecar = &plane["sidecar"];
-    let results: Vec<_> = array(sidecar, "producerResults")?
-        .iter()
-        .filter(|result| {
-            result["status"] == "completed"
-                && result["scope"] == *scope
-                && result["producer"] == entry["selectedProducer"]
-                && !entry["selectedProducer"].is_null()
-        })
+    let results: Vec<_> = context
+        .lookup
+        .results(entry)
+        .filter(|result| result["status"] == "completed")
         .collect();
-    let batches: Vec<_> = array(sidecar, "factBatches")?
-        .iter()
+    let batches: Vec<_> = context
+        .lookup
+        .batches(entry)
         .filter(|batch| {
-            batch["scope"] == *scope
-                && batch["producer"] == entry["selectedProducer"]
-                && !entry["selectedProducer"].is_null()
-                && batch["factKinds"]
-                    .as_array()
-                    .is_some_and(|kinds| kinds.iter().any(|value| value == kind))
+            batch["factKinds"]
+                .as_array()
+                .is_some_and(|kinds| kinds.iter().any(|value| value == kind))
         })
         .collect();
     let count = if batches.len() == 1 {
@@ -353,25 +354,17 @@ fn evaluate(
         );
     }
     let batch = batches[0];
-    let profiles: Vec<_> = array(sidecar, "capabilityProfiles")?
-        .iter()
-        .filter(|profile| {
-            profile["factKind"] == kind
-                && batch["capabilityProfileIds"]
-                    .as_array()
-                    .is_some_and(|ids| ids.contains(&profile["profileId"]))
-        })
-        .collect();
+    let profiles = context.lookup.profiles_for(batch, kind);
     let profile = (profiles.len() == 1).then(|| profiles[0]);
-    let requirement = policy::requirement(
-        &config["version"],
-        &semctx_canonical::digest_canonical(config)?,
+    let requirement = evidence.requirement(
+        context.config_version,
+        &context.config_hash,
         scope,
         kind,
         profile.map_or(&Value::Null, |profile| &profile["completenessClaim"]),
     );
     let mut failures = capability_failures(profile, batch, requirement.as_ref(), profiles.len());
-    if !binding {
+    if !evidence.binding {
         failures.push((
             "BINDING_INVALID",
             detail("bindingAttestation", json!("valid"), json!("invalid")),
@@ -422,7 +415,7 @@ fn evaluate(
             ),
         ));
     }
-    if !policy::admitted(&config["version"], scope, kind)
+    if !evidence.admitted(context.config_version, scope, kind)
         || kind.is_empty()
         || scope["repositoryIdentity"]
             .as_str()
@@ -449,8 +442,17 @@ pub(super) fn evaluate_all(
     plane: &Value,
     status: &Value,
     config: &Value,
-    binding: bool,
+    evidence: &policy::Evidence,
+    lookup: &super::lookup::Lookup<'_>,
 ) -> Result<Value, Failure> {
+    let context = Evaluation {
+        lookup,
+        diagnostics: array(&plane["workspace"], "diagnostics")?,
+        status,
+        config_version: &config["version"],
+        config_hash: semctx_canonical::digest_canonical(config)?,
+        evidence,
+    };
     let mut decisions = Vec::new();
     let sidecar = &plane["sidecar"];
     for entry in array(sidecar, "discoveryLedger")?
@@ -458,13 +460,8 @@ pub(super) fn evaluate_all(
         .filter(|entry| entry["selectionDecision"] == "selected")
     {
         let path = super::candidate_path(entry)?;
-        let mut kinds: Vec<_> = array(sidecar, "factBatches")?
-            .iter()
-            .filter(|batch| {
-                batch["scope"] == entry["scope"]
-                    && batch["producer"] == entry["selectedProducer"]
-                    && !entry["selectedProducer"].is_null()
-            })
+        let mut kinds: Vec<_> = lookup
+            .batches(entry)
             .flat_map(|batch| batch["factKinds"].as_array().into_iter().flatten())
             .cloned()
             .collect();
@@ -478,10 +475,7 @@ pub(super) fn evaluate_all(
                 entry,
                 path,
                 kind.as_str().ok_or("invalid fact kind")?,
-                plane,
-                status,
-                config,
-                binding,
+                &context,
             )?);
         }
     }

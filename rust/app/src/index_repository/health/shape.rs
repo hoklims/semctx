@@ -281,35 +281,6 @@ fn sidecar(value: &Value) -> bool {
                 && matches!(result["status"].as_str(), Some("completed" | "failed"))
         })
         && every(&value["factBatches"], batch)
-        && value["discoveryLedger"].as_array().is_some_and(|ledger| {
-            ledger.iter().all(|entry| {
-                if entry["analysisOutcome"] != "analyzed" {
-                    return true;
-                }
-                let selected = &entry["selectedProducer"];
-                let results: Vec<_> = value["producerResults"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|result| {
-                        result["scope"] == entry["scope"] && result["producer"] == *selected
-                    })
-                    .collect();
-                let batches: Vec<_> = value["factBatches"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|batch| {
-                        batch["scope"] == entry["scope"] && batch["producer"] == *selected
-                    })
-                    .collect();
-                !selected.is_null()
-                    && results.len() == 1
-                    && results[0]["status"] == "completed"
-                    && batches.len() == 1
-                    && batches[0]["batchId"] == results[0]["factBatchId"]
-            })
-        })
 }
 
 fn workspace_evidence(value: &Value) -> bool {
@@ -346,13 +317,18 @@ fn workspace(value: &Value) -> bool {
         })
 }
 
-pub(super) fn plane(value: &Value) -> bool {
-    value["schemaVersion"] == 1
+pub(super) fn plane(value: &Value) -> Option<super::lookup::Lookup<'_>> {
+    let valid = value["schemaVersion"] == 1
         && timestamp(&value["capturedAt"])
         && ["repositoryGraphHash", "sidecarDigest", "workspaceDigest"]
             .iter()
             .all(|key| digest(&value[*key]))
         && optional(value, "unresolvedReferenceIndexHash", digest)
         && sidecar(&value["sidecar"])
-        && workspace(&value["workspace"])
+        && workspace(&value["workspace"]);
+    if valid {
+        super::lookup::Lookup::checked(&value["sidecar"])
+    } else {
+        None
+    }
 }

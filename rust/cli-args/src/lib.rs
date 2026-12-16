@@ -17,6 +17,7 @@ impl<'a> FlagValue<'a> {
 pub struct ParsedArgs<'a> {
     positionals: Vec<&'a str>,
     flags: Vec<(&'a str, FlagValue<'a>)>,
+    earlier: Vec<(&'a str, FlagValue<'a>)>,
     duplicate_flags: Vec<&'a str>,
 }
 
@@ -31,6 +32,15 @@ impl<'a> ParsedArgs<'a> {
 
     pub fn duplicate_flags(&self) -> &[&'a str] {
         &self.duplicate_flags
+    }
+
+    /// Ordered occurrences for options that explicitly allow repetition.
+    /// The scalar accessors and flags() retain their last-value contract.
+    pub fn flag_values<'s>(&'s self, name: &'s str) -> impl Iterator<Item = FlagValue<'a>> + 's {
+        self.earlier
+            .iter()
+            .filter_map(move |(key, value)| (*key == name).then_some(*value))
+            .chain(self.flag(name))
     }
 
     pub fn flag_string(&self, name: &str) -> Option<&'a str> {
@@ -52,6 +62,7 @@ impl<'a> ParsedArgs<'a> {
 
     fn insert_flag(&mut self, name: &'a str, value: FlagValue<'a>) {
         if let Some((_, previous)) = self.flags.iter_mut().find(|(key, _)| *key == name) {
+            self.earlier.push((name, *previous));
             *previous = value;
             self.duplicate_flags.push(name);
         } else {

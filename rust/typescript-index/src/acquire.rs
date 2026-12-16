@@ -7,8 +7,13 @@ use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::Command;
 
+mod retained;
+pub(crate) use retained::retain_discovery;
+mod partial;
+pub(crate) use partial::retain_mixed;
+
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
-const MAX_CAPTURE_BYTES: usize = 8 * MAX_FILE_BYTES as usize;
+pub(crate) const MAX_CAPTURE_BYTES: usize = 8 * MAX_FILE_BYTES as usize;
 const MAX_ENTRIES: usize = 2048;
 const MAX_DEPTH: usize = 32;
 const EXCLUDED: &[&str] = &[
@@ -27,10 +32,10 @@ pub struct CapturedSources {
     id: &'static str,
     cwd: String,
     sdk_directory: &'static str,
-    case_sensitive: bool,
+    pub(crate) case_sensitive: bool,
     pub(crate) roots: Vec<String>,
     pub(crate) files: BTreeMap<String, String>,
-    options: Value,
+    pub(crate) options: Value,
     pub(crate) roles: BTreeMap<String, &'static str>,
     retained: bool,
     qualified: bool,
@@ -43,6 +48,18 @@ pub struct CapturedSources {
 }
 
 impl CapturedSources {
+    pub(crate) fn partial(&self) -> bool {
+        self.id == "native-partial-preview"
+    }
+
+    pub(crate) fn mixed(&self) -> bool {
+        self.id == "native-mixed-preview"
+    }
+
+    pub(crate) fn multi_language(&self) -> bool {
+        self.partial() || self.mixed()
+    }
+
     pub fn root(&self) -> &Path {
         Path::new(&self.cwd)
     }
@@ -77,7 +94,7 @@ fn path_text(path: &Path) -> Result<&str, String> {
     path.to_str().ok_or_else(|| "path is not UTF-8".into())
 }
 
-fn normal_root(path: PathBuf) -> Result<PathBuf, String> {
+pub(crate) fn normal_root(path: PathBuf) -> Result<PathBuf, String> {
     match path.components().next() {
         Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_)) => {
             let normal = path_text(&path)?
@@ -117,6 +134,10 @@ fn exact_git_root(root: &Path) -> Result<(), String> {
 }
 
 fn regular_file(root: &Path, path: &Path) -> Result<String, String> {
+    limited_file(root, path, MAX_FILE_BYTES)
+}
+
+fn limited_file(root: &Path, path: &Path, limit: u64) -> Result<String, String> {
     let error = |error: io::Error| format!("{}: {error}", path.display());
     let metadata = symlink_metadata(path).map_err(error)?;
     if !metadata.is_file() || !normal_root(path.canonicalize().map_err(error)?)?.starts_with(root) {
@@ -131,10 +152,10 @@ fn regular_file(root: &Path, path: &Path) -> Result<String, String> {
         return Err(format!("source changed while opening: {}", path.display()));
     }
     let mut bytes = Vec::new();
-    file.take(MAX_FILE_BYTES + 1)
+    file.take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(error)?;
-    if bytes.len() as u64 > MAX_FILE_BYTES {
+    if bytes.len() as u64 > limit {
         return Err(format!("file exceeds capture limit: {}", path.display()));
     }
     String::from_utf8(bytes).map_err(|_| format!("file is not UTF-8: {}", path.display()))
@@ -190,10 +211,41 @@ fn compiler_configuration(name: &str) -> bool {
         || name.ends_with(".json") && (name.starts_with("tsconfig") || name.starts_with("jsconfig"))
 }
 
+fn uninstalled_dev_dependencies(root: &Path, declarations: &Value) -> bool {
+    let Some(deps) = declarations.as_object() else {
+        return false;
+    };
+    if !root
+        .join("node_modules")
+        .symlink_metadata()
+        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+    {
+        return false;
+    }
+    deps.iter().all(|(name, version)| {
+        let Some(version) = version.as_str() else {
+            return false;
+        };
+        let mut parts = version.split('.');
+        !name.is_empty()
+            && !name.starts_with('.')
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+            && (0..3).all(|_| {
+                parts
+                    .next()
+                    .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+            })
+            && parts.next().is_none()
+    })
+}
+
 fn capture_compiler_input(
     root: &Path,
     relative: &str,
     capture: &mut CapturedTree,
+    retained: bool,
 ) -> Result<(), String> {
     let path = root.join(relative);
     let source = regular_file(root, &path)?;
@@ -202,6 +254,11 @@ fn capture_compiler_input(
     let value = parsed.as_object().ok_or_else(refused)?;
     if relative == "package.json" {
         if value.keys().any(|key| {
+            if retained && key == "devDependencies" {
+                // A plain version declaration is part of the captured manifest.
+                // Refuse installed packages or local links outside the capture.
+                return !uninstalled_dev_dependencies(root, &value[key]);
+            }
             !matches!(
                 key.as_str(),
                 "name" | "private" | "type" | "version" | "description"
@@ -345,7 +402,7 @@ fn discover(
             return Err(format!("linked source or directory: {relative}"));
         }
         if special {
-            capture_compiler_input(root, &relative, capture)?;
+            capture_compiler_input(root, &relative, capture, false)?;
             continue;
         }
         if name == "pyproject.toml"
@@ -448,21 +505,41 @@ pub fn capture_typescript_sources(
     if first != second || raw_config != regular_file(&root, &config_path)? {
         return Err("repository changed during source capture".into());
     }
+    finish_capture(root, selection.config, case_sensitive, first, false)
+}
+
+fn finish_capture(
+    root: PathBuf,
+    config: Value,
+    case_sensitive: bool,
+    mut first: CapturedTree,
+    retained: bool,
+) -> Result<CapturedSources, String> {
     let mut roots = first.files.keys().cloned().collect::<Vec<_>>();
     roots.sort_by(|left, right| left.encode_utf16().cmp(right.encode_utf16()));
     first.files.append(&mut first.compiler_inputs);
     Ok(CapturedSources {
-        id: "legacy-typescript-source-observation",
-        cwd: path_text(&root)?.into(),
+        id: if retained {
+            "native-ordinary-preview"
+        } else {
+            "legacy-typescript-source-observation"
+        },
+        // The repository node stores the caller's root spelling verbatim,
+        // including the separator convention used in Windows CLI requests.
+        cwd: if retained {
+            crate::text(&config, "repositoryRoot")?.to_owned()
+        } else {
+            path_text(&root)?.into()
+        },
         sdk_directory: "/sdk/lib",
         case_sensitive,
         roots,
         files: first.files,
         options: json!({"target":"ES2022","module":"ESNext","moduleResolution":"Bundler","allowJs":true,"jsx":"Preserve","skipLibCheck":true,"noEmit":true,"strict":false}),
         roles: first.roles,
-        retained: false,
+        retained,
         qualified: false,
-        config: selection.config,
+        config,
         excluded: first.excluded,
         package: first.package,
     })

@@ -7,12 +7,12 @@ pub use git_evidence::observe_untracked_record_refusal;
 #[cfg(unix)]
 pub use git_evidence::{CleanDocLinks, capture_clean_doc_links, observe_untracked_record_refusal};
 pub use git_evidence::{
-    capture_clean_git_state, capture_commit_tree_hash, capture_dirty_git_observation,
-    capture_dirty_git_state, capture_mixed_git_observation, capture_pre_commit_git_state,
-    capture_recordable_git_observation, capture_recordable_verification_git_state,
-    capture_restored_worktree_git_observation, capture_staged_git_observation,
-    capture_staged_git_state, capture_verification_git_state, is_recordable_git_refusal,
-    stderr_is_only_crlf_conversion_warning,
+    capture_clean_git_inputs, capture_clean_git_state, capture_commit_tree_hash,
+    capture_dirty_git_observation, capture_dirty_git_state, capture_mixed_git_observation,
+    capture_pre_commit_git_state, capture_recordable_git_observation,
+    capture_recordable_verification_git_state, capture_restored_worktree_git_observation,
+    capture_staged_git_observation, capture_staged_git_state, capture_verification_git_state,
+    is_recordable_git_refusal, stderr_is_only_crlf_conversion_warning,
 };
 
 #[cfg(unix)]

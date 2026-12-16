@@ -4,6 +4,118 @@
 - Date: 2026-10-09
 - Related: [ADR 0010](0010-multilanguage-plane-a-capability-and-authority.md)
 
+## Ordinary mixed indexing in the private CLI (2026-12-13)
+
+The maintainer requested ordinary indexing on four real repositories. Apply
+ADR 0010's distinction between current inputs and per-source eligibility and
+ADR 0038's structural Rust boundary. The installed binaries, qualified mode,
+and explicit navigation-only mode keep their contracts.
+
+- Use the pinned compiler and a distinct ordinary mixed request for v2 glob
+  selections containing Python or Rust. Capture nested package metadata,
+  configuration inputs and resolved dependencies inside the repository.
+  Keep the ordinary entry, byte, path and compiler limits. Never retry a
+  refused ordinary analysis in partial mode.
+- A complete inventory with reproducible facts can be sealed. TypeScript
+  syntax errors still abort publication. Unavailable inherited configuration,
+  unsupported module settings and Rust files without a unique Cargo target
+  remain explicit per-file outcomes. A failed Rust parse takes precedence
+  over unknown ownership. Exclude unsupported Rust files from ordinary facts.
+  Navigation-only indexing can still show their structural declarations.
+- Reconstruct the exact input, workspace, graph and capability evidence for
+  health and changes. Freshness describes the captured bytes. No new negative
+  evidence, qualified capability or permission to rely on failed files is
+  granted. A clean empty diff can pass. Incomplete changed scopes must warn
+  or block. Never record a mixed result with failed or unsupported inputs.
+- Check clean and edited copies, configuration drift, malformed TypeScript,
+  unsupported Rust ownership, partial-store protection and qualified refusal.
+  Rollback consists of disabling the private feature and rebuilding the index.
+
+## Private mixed-source extension (accepted 2026-12-13)
+
+The maintainer requested real-project trials and correction of the remaining
+coverage and Windows differences. This extension supersedes the file-only
+declaration limit below for explicit partial navigation. It leaves the public
+binary, qualified selection, default repository configuration and verification
+recording unchanged.
+
+- Use the already bound compiler to inventory declarations, including explicit
+  exports. Bind each outline to the exact source. Preserve parse failures.
+  Structural evidence grants neither executable calls nor negative completeness.
+- Ordinary v2 partial navigation can select JavaScript and Rust and need not
+  include TypeScript. Use the existing Rust extractor with its pinned grammar.
+  Retain limitations for macros, conditional compilation and unresolved
+  navigation. No unsealed database can authorize a control operation.
+- Only private partial discovery with Rust enabled can use 40 MiB of captured
+  sources and 48 MiB of discovery output. Keep the 30 second compiler deadline.
+  Compare the original selection separately from the extended Rust selection.
+- For an ordinary committed range only, an exact Git clean-conversion witness
+  may explain a Windows LF/CRLF difference. Recheck the witness before returning.
+  Preserve the actual file bytes and status. Unknown conversions, real edits,
+  mismatched revisions, staged work and missing evidence cannot use this rule.
+- Exercise both valid and malformed declarations, Rust and mixed projects,
+  the four line-ending combinations and independent edits. Preserve historical
+  differences, all eligibility refusals and the separate qualification contract.
+  Rollback is by disabling the private build.
+
+## Private native comparison amendment (accepted 2026-12-13)
+
+The maintainer approved a separate identity for the native implementation
+and explicit refusal of malformed source. Keep the 0.5.3 behavior and its
+original comparison results visible. Do not recover a successful index from
+the compiler's refused terminal, even for v1. A syntax error must explain
+the affected source, leave any previous index intact and create no new index.
+
+The private build links the Rust adapter into the CLI and pins the native
+compiler's SHA-256 at build time. It checks the program before executing it
+and after capture, and verifies the SDK against its checked-in descriptor.
+There is no selection by repository settings, environment at runtime or a
+producer's own declarations. No fallback to the bundled Bun analyzer.
+
+Only a current, fully reproduced ordinary v2 glob snapshot may qualify for
+the private compiler's own TypeScript or JavaScript requirements. Reconstruct
+the facts, scope, capability profiles, discovery, workspace and source
+binding with the pinned producer. Require the exact stored snapshot, matching
+configuration and fresh Git identity. Reject missing, stale or inconsistent
+evidence. Retain the warning for missing negative completeness. No partial
+JavaScript producer gains a capability. Qualified selection remains outside
+the experiment.
+
+For index publication, the ordinary private implementation can reproject
+workspace membership from the verified graph and freshly captured package
+identity, provided the complete captured inputs match. Keep the second
+physical capture, Git, semantic model, configuration and generation checks.
+Test replacement of the compiler, source and manifest drift, unsupported
+syntax, altered profiles, the unchanged public policy and both transports.
+This amendment does not qualify the compiler, change the public build or
+authorize a package release. A production switch still needs R0, the
+cross-platform evidence and the remaining product acceptance work.
+
+## Mixed projects and explicit partial indexing (accepted 2026-12-13)
+
+The owner requested a full run on the booking example and Semctx itself.
+Ordinary v1 and v2 projects in the private build can compose TypeScript
+with native document and migration occurrences. Require full replay to
+recognize the private identities in index health. Preserve disagreement,
+missing authored targets, all evidence and incomplete coverage.
+
+The self-hosting repository intentionally contains invalid source and type
+declarations. Only in the private CLI, an explicit `index --allow-partial
+--json` on an ordinary v2 glob selection can create a **navigation-only**
+index. Keep the failed source and declarations in the inventory. Preserve
+the compiler's refused terminal and require its exact diagnostic and
+coverage accounting. A declaration gives its file identity only. Report
+per-source Python limitations from the native parser, including dynamic
+imports and search path changes. Do not copy parser errors from another
+implementation. Keep differences in the reference comparison.
+
+The partial path may create a new database or refresh a partial one.
+It must refuse an existing ordinary index, the qualified profile and
+verification recording. Never publish a control snapshot for partial
+results. Keep status unsealed and verification blocked even for a clean
+worktree. Regular indexing still refuses malformed TypeScript. This
+decision gives no production authority or formal qualification credit.
+
 ## Decision
 
 Version 2 selection can explicitly enable `languages.javascript: "on"` and select

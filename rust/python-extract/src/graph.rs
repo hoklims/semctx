@@ -1,5 +1,5 @@
 use crate::{
-    ExtractedPython, ExtractionPolicy, PythonSource, ReferenceRequired, SymbolKind,
+    ExtractedPython, ExtractionPolicy, PythonSource, ReferenceRequired, Symbol, SymbolKind,
     extract_with_policy, resolve_python_imports,
 };
 use serde::Deserialize;
@@ -35,6 +35,13 @@ pub enum PythonGraphRole {
 
 pub fn python_graph_facts(input: &PythonGraphInput<'_>) -> Result<Value, ReferenceRequired> {
     graph_facts(input, ExtractionPolicy::Strict, extract_with_policy)
+}
+
+/// Keep runtime resolution limits visible in the ordinary, non-certifying index.
+pub fn python_ordinary_graph_facts(
+    input: &PythonGraphInput<'_>,
+) -> Result<Value, ReferenceRequired> {
+    graph_facts(input, ExtractionPolicy::Ordinary, extract_with_policy)
 }
 
 #[cfg(any(unix, windows))]
@@ -78,28 +85,7 @@ fn graph_facts(
 
     let extracted = extract(&sources, policy)?;
     let extraction = extracted.facts;
-    let mut marker_statements = HashMap::new();
-    for symbol in &extraction.symbols {
-        let mut has_context = false;
-        for marker in symbol.markers.iter().filter(|marker| marker.tag != "tag") {
-            if policy != ExtractionPolicy::ReadOnlyPreview || !canonical_slug(&marker.slug) {
-                return Err(ReferenceRequired::GraphMarker);
-            }
-            match (marker.tag.as_str(), marker.statement.as_deref()) {
-                ("boundedContext", None) if !has_context => has_context = true,
-                ("capability" | "invariant", Some(statement)) => {
-                    let key = (marker.tag.as_str(), marker.slug.as_str());
-                    if marker_statements
-                        .insert(key, statement)
-                        .is_some_and(|prior| prior != statement)
-                    {
-                        return Err(ReferenceRequired::GraphMarkerConflict);
-                    }
-                }
-                _ => return Err(ReferenceRequired::GraphMarker),
-            }
-        }
-    }
+    let divergent = marker_conflicts(&extraction.symbols, policy)?;
 
     let mut draft = GraphDraft::default();
     let mut modules = HashMap::new();
@@ -184,13 +170,24 @@ fn graph_facts(
             let (prefix, kind, relation) = match marker.tag.as_str() {
                 "capability" => ("cap", "capability", "implements_capability"),
                 "invariant" => ("inv", "invariant", "constrained_by"),
+                "contract" => ("contract", "contract", "declares"),
+                "risk" => ("risk", "risk", "related_to"),
                 "boundedContext" => ("bc", "bounded_context", "belongs_to"),
-                _ => continue,
+                "tag" => continue,
+                _ => return Err(ReferenceRequired::GraphMarker),
             };
-            let marker_id = format!("{prefix}:{}", marker.slug);
-            let (tags, metadata) = match &marker.statement {
-                Some(statement) => (json!(["from-code"]), json!({"statement": statement})),
-                None => (json!([]), json!({})),
+            let slug = marker_slug(&marker.slug);
+            let marker_id = format!("{prefix}:{slug}");
+            let (tags, metadata) = if kind == "bounded_context" {
+                (json!([]), json!({}))
+            } else if divergent.contains(&(marker.tag.as_str(), slug)) {
+                (json!(["from-code", "statement-divergent"]), json!({}))
+            } else {
+                let metadata = match &marker.statement {
+                    Some(statement) => json!({"statement": statement}),
+                    None => json!({}),
+                };
+                (json!(["from-code"]), metadata)
             };
             draft.push(
                 path,
@@ -232,7 +229,12 @@ fn graph_facts(
     import_edges.sort_by(|(left, _), (right, _)| compare_text(left, right));
     let mut import_ids = HashSet::new();
     for (_, group) in import_edges {
-        if !import_ids.insert(edge_endpoints_hash(group.from, group.to)) {
+        // The ordinary producer sends complete, already distinct endpoint
+        // tuples to the cross-language projector. Other consumers depend
+        // on the short key being unique within this batch.
+        if policy != ExtractionPolicy::Ordinary
+            && !import_ids.insert(edge_endpoints_hash(group.from, group.to))
+        {
             return Err(ReferenceRequired::GraphImportCollision);
         }
         let mut specifiers = group.specifiers.into_iter().collect::<Vec<_>>();
@@ -269,6 +271,65 @@ fn graph_facts(
         reasons.sort_by(|left, right| compare_text(left, right));
     }
     Ok(json!({"factsByPath": draft.facts_by_path, "reasonsByPath": imports.reasons_by_path}))
+}
+
+// The marker grammar only captures ASCII letters, digits, underscores and
+// hyphens. As in core/ids.ts, normalize the ID only and truncate after joining.
+fn marker_slug(raw: &str) -> String {
+    let mut slug = String::with_capacity(raw.len().min(60));
+    for part in raw.split(['-', '_']).filter(|part| !part.is_empty()) {
+        if !slug.is_empty() {
+            slug.push('-');
+        }
+        slug.extend(part.chars().take(60 - slug.len()));
+        if slug.len() >= 60 {
+            break;
+        }
+    }
+    slug.make_ascii_lowercase();
+    slug
+}
+
+// Keep every occurrence and its evidence. A contradictory statement anywhere
+// in this Python batch removes the statement from all occurrences of its ID.
+fn marker_conflicts(
+    symbols: &[Symbol],
+    policy: ExtractionPolicy,
+) -> Result<HashSet<(&str, String)>, ReferenceRequired> {
+    let mut statements = HashMap::new();
+    let mut divergent = HashSet::new();
+    for symbol in symbols {
+        let mut has_context = false;
+        for marker in symbol.markers.iter().filter(|marker| marker.tag != "tag") {
+            let tag = marker.tag.as_str();
+            let statement = marker.statement.as_deref();
+            if policy != ExtractionPolicy::Ordinary {
+                if policy != ExtractionPolicy::ReadOnlyPreview || !canonical_slug(&marker.slug) {
+                    return Err(ReferenceRequired::GraphMarker);
+                }
+                match (tag, statement) {
+                    ("boundedContext", None) if !has_context => has_context = true,
+                    ("capability" | "invariant", Some(_)) => {}
+                    _ => return Err(ReferenceRequired::GraphMarker),
+                }
+            }
+            let Some(statement) = statement.filter(|_| tag != "boundedContext") else {
+                continue;
+            };
+            let key = (tag, marker_slug(&marker.slug));
+            if statements
+                .insert(key.clone(), statement)
+                .is_none_or(|prior| prior == statement)
+            {
+                continue;
+            }
+            if policy != ExtractionPolicy::Ordinary {
+                return Err(ReferenceRequired::GraphMarkerConflict);
+            }
+            divergent.insert(key);
+        }
+    }
+    Ok(divergent)
 }
 
 fn canonical_slug(slug: &str) -> bool {

@@ -3,19 +3,21 @@ mod analyze;
 mod claims;
 mod native_analysis;
 mod preview;
+mod protocol;
 mod sidecar;
 
 pub use acquire::{CapturedSources, capture_typescript_sources};
 pub use analyze::analyze_typescript_root;
 pub use claims::build_claims;
 pub use native_analysis::{
-    CapturedAnalysisInputs, ExtractedAnalysis, capture_native_analysis_inputs,
+    CapturedAnalysisInputs, ExtractedAnalysis, PinnedPreview, capture_native_analysis_inputs,
     extract_native_analysis,
 };
 pub use preview::{
     analyze_typescript_preview, analyze_typescript_preview_snapshot,
     observe_typescript_preview_snapshot,
 };
+pub use protocol::preview_protocol;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -59,9 +61,9 @@ fn evidence_line(reference: &Value, key: &str) -> Result<u64, String> {
     }
 }
 
-fn evidence_id(reference: &Value) -> Result<String, String> {
+fn evidence_id(reference: &Value, structural: bool) -> Result<String, String> {
     let source_kind = text(reference, "sourceKind")?;
-    if !matches!(source_kind, "code" | "test") {
+    if !(matches!(source_kind, "code" | "test") || structural && source_kind == "document") {
         return Err("unsupported evidence kind".into());
     }
     let path = text(reference, "filePath")?.replace('\\', "/");
@@ -85,15 +87,15 @@ fn ordered_rows<'a>(rows: impl IntoIterator<Item = (&'a str, Value)>) -> Vec<Val
 
 pub fn project_ordinary_facts(input: impl Read) -> Result<Value, String> {
     let batch: CapturedBatch = serde_json::from_reader(input).map_err(|error| error.to_string())?;
-    project_batch(batch)
+    project_batch(batch, false)
 }
 
 pub(crate) fn project_ordinary_value(input: &Value) -> Result<Value, String> {
     let batch = CapturedBatch::deserialize(input).map_err(|error| error.to_string())?;
-    project_batch(batch)
+    project_batch(batch, false)
 }
 
-fn project_batch(batch: CapturedBatch) -> Result<Value, String> {
+fn project_batch(batch: CapturedBatch, bound_sources: bool) -> Result<Value, String> {
     if batch.schema_version != 1
         || batch.profile != "ordinary"
         || batch.terminal != "complete"
@@ -101,6 +103,10 @@ fn project_batch(batch: CapturedBatch) -> Result<Value, String> {
     {
         return Err("ordinary complete schema-v1 batch required".into());
     }
+    project_rows(batch, bound_sources)
+}
+
+fn project_rows(batch: CapturedBatch, bound_sources: bool) -> Result<Value, String> {
     let mut nodes = BTreeMap::new();
     let mut edges = BTreeMap::new();
     let mut evidence = BTreeMap::new();
@@ -114,7 +120,7 @@ fn project_batch(batch: CapturedBatch) -> Result<Value, String> {
             return Err(format!("duplicate fact {id}"));
         }
         for reference in evidence_references(payload)? {
-            let id = evidence_id(reference)?;
+            let id = evidence_id(reference, false)?;
             let mut item = reference.clone();
             item["id"] = json!(id);
             match evidence.entry(id) {
@@ -139,10 +145,15 @@ fn project_batch(batch: CapturedBatch) -> Result<Value, String> {
     for node in nodes.values() {
         let kind = text(node, "kind")?;
         text(node, "name")?;
-        if !matches!(
+        let marker = matches!(
+            kind,
+            "capability" | "invariant" | "contract" | "risk" | "bounded_context"
+        );
+        let ordinary = matches!(
             kind,
             "repository" | "module" | "function" | "class" | "interface" | "type" | "enum" | "test"
-        ) {
+        );
+        if !(ordinary || bound_sources && marker) {
             return Err(format!("unsupported node kind {kind}"));
         }
     }
@@ -150,7 +161,7 @@ fn project_batch(batch: CapturedBatch) -> Result<Value, String> {
         "nodes": ordered_rows(nodes.into_iter().map(|(id, row)| (id, row.clone()))),
         "edges": ordered_rows(edges.into_iter().map(|(id, row)| (id, row.clone()))),
     });
-    let claims = build_claims(&graph)?;
+    let claims = claims::projected_claims(&graph, bound_sources)?;
     Ok(json!({
         "graph": graph,
         "evidence": ordered_rows(evidence.iter().map(|(id, row)| (id.as_str(), row.clone()))),

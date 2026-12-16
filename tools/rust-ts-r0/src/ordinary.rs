@@ -314,7 +314,7 @@ fn exported_binding_names(node: Node, names: &mut HashSet<String>) {
         SyntaxKind::ObjectBindingPattern | SyntaxKind::ArrayBindingPattern
     ) {
         for element in node.elements().iter() {
-            if element.kind() == SyntaxKind::BindingElement {
+            if !element.is_nil() && element.kind() == SyntaxKind::BindingElement {
                 exported_binding_names(element.name(), names);
             }
         }
@@ -841,7 +841,8 @@ impl SymbolWalker<'_, '_> {
             }
             SyntaxKind::VariableStatement => {
                 for declaration in node.declaration_list().declarations().nodes().iter() {
-                    if declaration.name().kind() == SyntaxKind::Identifier
+                    if !declaration.name().is_nil()
+                        && declaration.name().kind() == SyntaxKind::Identifier
                         && function_expression(declaration.initializer())
                     {
                         let name = declaration.name().text().to_string();
@@ -925,7 +926,10 @@ fn resolve_target(
     };
     let path = ast::source_file_file_name(owner);
     let unmodeled = if context.retained && !declaration_path(path) {
-        if declaration.parent().kind() == SyntaxKind::ObjectLiteralExpression {
+        // A JSON default import can bind to the source file itself.
+        if !declaration.parent().is_nil()
+            && declaration.parent().kind() == SyntaxKind::ObjectLiteralExpression
+        {
             Some("OBJECT_LITERAL_MEMBER")
         } else if matches!(
             declaration.kind(),
@@ -1240,6 +1244,7 @@ fn collect_namespace_references(
     }
     let reference = if node.kind() == SyntaxKind::PropertyAccessExpression
         || node.kind() == SyntaxKind::ElementAccessExpression
+            && !node.argument_expression().is_nil()
             && matches!(
                 node.argument_expression().kind(),
                 SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral
@@ -1258,8 +1263,11 @@ fn collect_namespace_references(
         ))
     } else if node.kind() == SyntaxKind::BindingElement
         && node.dot_dot_dot_token().is_nil()
+        && !node.name().is_nil()
         && node.name().kind() == SyntaxKind::Identifier
+        && !node.parent().is_nil()
         && node.parent().kind() == SyntaxKind::ObjectBindingPattern
+        && !node.parent().parent().is_nil()
         && node.parent().parent().kind() == SyntaxKind::VariableDeclaration
         && !node.parent().parent().initializer().is_nil()
     {

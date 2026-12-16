@@ -572,7 +572,6 @@ pub fn inspect(fs: Rc<CaptureFs>, path: &str, repository: &str) -> Result<Config
         }
     }
     target_events.sort_by_key(|(slot, _)| *slot);
-    let ordered_target_errors = !target_events.is_empty();
     let mut target_events = target_events.into_iter().peekable();
     let mut ordered_diagnostics = vec![];
     let mut raw_chain = lineage.raw_chain.into_inner();
@@ -638,11 +637,9 @@ pub fn inspect(fs: Rc<CaptureFs>, path: &str, repository: &str) -> Result<Config
                 .any(|path| fs.key(path) == fs.key(diagnostic_path)));
         if diagnostic.code() != 18003 && !removed_module_none && !replaced_target {
             let reason = sdk59_configuration_reason(&diagnostic);
-            if ordered_target_errors {
-                ordered_diagnostics.push(reason);
-            } else {
-                reasons.insert(reason);
-            }
+            // Keep the diagnostic order independent of whether target
+            // also produced a diagnostic. Inherited duplicates are observable.
+            ordered_diagnostics.push(reason);
         }
     }
     ordered_diagnostics.extend(target_events.map(|(_, reason)| reason));

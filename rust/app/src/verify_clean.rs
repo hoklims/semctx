@@ -596,6 +596,13 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         #[cfg(not(all(unix, feature = "native-only")))]
         return None;
     }
+    #[cfg(feature = "native-analysis-preview")]
+    if !has_output
+        && !args.flags().iter().any(|(name, _)| *name == "record")
+        && crate::index_repository::ordinary_v2_globs(root)
+    {
+        return None;
+    }
     if let Some(base) = args.flag_string("base") {
         return range::verify(
             root,

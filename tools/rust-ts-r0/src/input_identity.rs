@@ -30,7 +30,7 @@ fn project(request: &Request, seen: &mut BTreeSet<String>) -> Result<Value, Stri
         }
         entries.push(json!({"location":location(&request.cwd,path,request.case_sensitive,"repository"),"representation":"raw","bytes":raw.bytes,"profile":raw.profile}));
     }
-    entries.sort_by_key(identity::canonical_json);
+    entries.sort_by_cached_key(identity::canonical_json);
     Ok(json!(entries))
 }
 pub fn input(request: &Request, sdk: &Sdk) -> Result<Value, String> {
@@ -44,7 +44,7 @@ pub fn input(request: &Request, sdk: &Sdk) -> Result<Value, String> {
         }
         files.push(json!({"location":location(&request.sdk_directory,path,request.case_sensitive,"sdk"),"text":text}));
     }
-    files.sort_by_key(identity::canonical_json);
+    files.sort_by_cached_key(identity::canonical_json);
     Ok(
         json!({"domain":"T00-logical-input-v2","project":project,"sdk":{"domain":"T00-logical-sdk-v2","version":sdk.version,"archive_sha256":sdk.archive_sha256,"files":files}}),
     )

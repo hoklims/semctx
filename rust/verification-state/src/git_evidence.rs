@@ -1,4 +1,5 @@
 use semctx_git_observation::require_no_replacement_refs;
+pub use semctx_git_observation::stderr_is_only_crlf_conversion_warning;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, Metadata};
@@ -38,22 +39,6 @@ fn git_bytes(root: &Path, args: &[&str], max_stream_bytes: usize) -> io::Result<
         )));
     }
     Ok(output.stdout)
-}
-
-// Git writes "LF will be replaced by CRLF" to stderr when core.autocrlf is
-// true (the Git for Windows default) and still exits 0. Disabling autocrlf
-// would hide a CRLF checkout of an LF blob from the configured filters.
-pub fn stderr_is_only_crlf_conversion_warning(stderr: &[u8]) -> bool {
-    stderr.is_empty()
-        || std::str::from_utf8(stderr).is_ok_and(|text| {
-            text.lines().all(|line| {
-                let Some(path) = line.strip_prefix("warning: in the working copy of '") else {
-                    return false;
-                };
-                path.strip_suffix("', LF will be replaced by CRLF the next time Git touches it")
-                    .is_some_and(|path| !path.is_empty())
-            })
-        })
 }
 
 fn git(root: &Path, args: &[&str]) -> io::Result<String> {
@@ -687,6 +672,38 @@ pub fn capture_clean_git_state(root: &Path) -> io::Result<Value> {
     capture_git_state(root, ExpectedWorktree::Clean).map(|(state, _)| state)
 }
 
+/// Bind expected checkout bytes to the very reads that verify the clean Git
+/// tree. Only Git's verified checkout conversion can explain a CRLF difference
+/// from the committed blob. An ignored path cannot satisfy a required input.
+pub fn capture_clean_git_inputs(
+    root: &Path,
+    mut required: std::collections::BTreeMap<&str, &str>,
+) -> io::Result<Value> {
+    if required.is_empty() {
+        return Err(refuse("no tracked inputs were requested"));
+    }
+    let (state, diff) = capture_tracked_state(
+        root,
+        ExpectedWorktree::Either,
+        "",
+        MAX_CAPTURE_BYTES,
+        None,
+        |root, entry, remaining| {
+            let bytes = read_tracked_file(root, entry, remaining)?;
+            if let Some(expected) = required.remove(entry.path)
+                && expected.as_bytes() != bytes
+            {
+                return Err(refuse("tracked input differs from captured checkout bytes"));
+            }
+            Ok(bytes)
+        },
+    )?;
+    if !required.is_empty() || !diff.is_empty() {
+        return Err(refuse("expected a complete set of clean tracked inputs"));
+    }
+    Ok(state)
+}
+
 pub fn capture_dirty_git_state(root: &Path) -> io::Result<Value> {
     capture_dirty_git_observation(root).map(|(state, _)| state)
 }
@@ -854,6 +871,55 @@ mod autocrlf_capture {
     use std::process::Command;
 
     use super::capture_recordable_git_observation;
+
+    #[test]
+    fn clean_inputs_require_the_actual_checkout_bytes_and_every_path() {
+        use super::capture_clean_git_inputs;
+        use std::collections::BTreeMap;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = |args: &[&str]| {
+            let result = Command::new("git")
+                .current_dir(root)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", root.join("no-global"))
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{args:?} {result:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "core.autocrlf", "false"]);
+        std::fs::write(root.join(".gitattributes"), "*.sql text eol=crlf\n").unwrap();
+        std::fs::write(root.join("x.sql"), "SELECT 1;\n").unwrap();
+        git(&["add", "-A"]);
+        git(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "sql",
+        ]);
+        std::fs::remove_file(root.join("x.sql")).unwrap();
+        git(&["checkout-index", "-u", "--", "x.sql"]);
+        let bound = BTreeMap::from([("x.sql", "SELECT 1;\r\n")]);
+        let exact = capture_clean_git_inputs(root, bound.clone()).unwrap();
+        assert_eq!(exact, capture_recordable_git_observation(root).unwrap().0);
+        assert!(capture_clean_git_inputs(root, BTreeMap::new()).is_err());
+        assert!(
+            capture_clean_git_inputs(root, BTreeMap::from([("x.sql", "SELECT 1;\n")])).is_err()
+        );
+        let mut missing = bound;
+        missing.insert("other.sql", "");
+        assert!(capture_clean_git_inputs(root, missing).is_err());
+        std::fs::write(root.join("x.sql"), "SELECT 2;\n").unwrap();
+        assert!(
+            capture_clean_git_inputs(root, BTreeMap::from([("x.sql", "SELECT 2;\n")])).is_err()
+        );
+    }
 
     #[test]
     fn dirty_verification_capture_survives_autocrlf_conversion_warnings() {

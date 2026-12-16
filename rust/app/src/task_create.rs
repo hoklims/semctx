@@ -126,20 +126,81 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     }
     let database = checkpointed_database_path(root).ok()?;
     let index = capture_index_generation(&database).ok()?;
-    let rows = index.raw_repository_rows().ok()?;
-    let facts = decode_index_fact_rows(rows.nodes, rows.edges, rows.evidence, rows.claims).ok()?;
-    let invariants: Vec<_> = facts["graph"]["nodes"]
-        .as_array()?
-        .iter()
-        .filter(|node| node["kind"] == "invariant")
-        .filter_map(|node| node["name"].as_str())
-        .collect();
     let mode = args.flag_string("mode");
     let valid_mode = mode.filter(|mode| TASK_MODES.contains(mode));
     let now = time::OffsetDateTime::now_utc()
         .format(ISO_MILLISECONDS)
         .ok()?;
-    let frame = extract(&task, valid_mode, &invariants, &now);
+    let make_frame = |names: &[&str]| extract(&task, valid_mode, names, &now);
+    let existing = || {
+        let rows = index.raw_repository_rows().ok()?;
+        let decoded = decode_index_fact_rows(rows.nodes, rows.edges, rows.evidence, rows.claims);
+        #[cfg(feature = "native-analysis-preview")]
+        let mixed = decoded.is_err();
+        let facts = match decoded {
+            Ok(facts) => facts,
+            #[cfg(feature = "native-analysis-preview")]
+            Err(_) => crate::context_prepare::mixed_facts(root, &index)?,
+            #[cfg(not(feature = "native-analysis-preview"))]
+            Err(_) => return None,
+        };
+        let nodes = facts["graph"]["nodes"].as_array()?;
+        #[cfg(feature = "native-analysis-preview")]
+        if !mixed
+            && (index.metadata().contains_key("plane_a_index_snapshot_v1")
+                || nodes.iter().any(|node| {
+                    !matches!(
+                        node["kind"].as_str(),
+                        Some("repository" | "migration" | "invariant")
+                    )
+                }))
+        {
+            crate::context_prepare::require_replayed_facts(root, &index, &facts)?;
+        }
+        let names = nodes
+            .iter()
+            .filter(|n| n["kind"] == "invariant")
+            .filter_map(|n| n["name"].as_str())
+            .collect::<Vec<_>>();
+        let frame = make_frame(&names);
+        #[cfg(feature = "native-analysis-preview")]
+        if mixed {
+            semctx_context_pack::build_mixed_context_pack(&facts, &frame, &now).ok()?;
+        } else if nodes.iter().any(|node| node["kind"] == "function")
+            && nodes
+                .iter()
+                .any(|node| matches!(node["kind"].as_str(), Some("document" | "migration")))
+        {
+            semctx_context_pack::build_typescript_context_pack(&facts, &frame, &now, "none")
+                .ok()?;
+        }
+        Some(frame)
+    };
+    #[cfg(feature = "native-analysis-preview")]
+    let frame = {
+        use semctx_config_projection::{ConfigProjection, ConfigVersion, project_config};
+        let workspace = root.join(".semctx");
+        let source = crate::cli_readiness_refusal::read_config(&workspace).ok()?;
+        let ConfigProjection::Parsed(config) = project_config(&source) else {
+            return None;
+        };
+        let version = config.version();
+        let config = config.into_json();
+        if config["semanticProvider"] != "none" {
+            return None;
+        }
+        let frame = if version == ConfigVersion::V2 {
+            crate::context_prepare::v2_context(root, &index, &config, &now, make_frame)?.0
+        } else {
+            existing()?
+        };
+        if crate::cli_readiness_refusal::read_config(&workspace).ok()? != source {
+            return None;
+        }
+        frame
+    };
+    #[cfg(not(feature = "native-analysis-preview"))]
+    let frame = existing()?;
     if let Some(invalid) = mode.filter(|_| valid_mode.is_none()) {
         eprintln!(
             "{} ignoring invalid --mode \"{invalid}\"",

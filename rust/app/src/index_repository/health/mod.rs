@@ -1,4 +1,5 @@
 mod evaluation;
+mod lookup;
 mod policy;
 mod shape;
 
@@ -42,6 +43,15 @@ fn candidate_path(entry: &Value) -> Result<&str, Failure> {
     .ok_or_else(|| "invalid candidate path".into())
 }
 
+pub(super) fn partial_coverage(entries: &[Value]) -> Value {
+    let count =
+        |field: &str, value: &str| entries.iter().filter(|entry| entry[field] == value).count();
+    json!({"status":"insufficient","candidates":entries.len(),"selected":count("selectionDecision","selected"),
+        "excluded":count("selectionDecision","excluded"),"analyzed":count("analysisOutcome","analyzed"),
+        "unsupported":count("analysisOutcome","unsupported"),"failed":count("analysisOutcome","failed"),
+        "disabled":count("analysisOutcome","disabled")})
+}
+
 fn unavailable(status: &Value, plane: Option<&Value>, binding: &str) -> Value {
     let mut codes = vec![json!(if binding == "absent" {
         "DISCOVERY_NOT_ESTABLISHED"
@@ -72,14 +82,30 @@ fn freshness_reasons(status: &Value, codes: &mut Vec<Value>) {
     }
 }
 
-fn binding(snapshot: &IndexHealthSnapshot, plane: &Value) -> Result<bool, Failure> {
-    let rows = decode_repository_facts(snapshot.clone())?;
+fn stored_digests_match(plane: &Value, rows: &Value) -> Result<bool, Failure> {
+    Ok(
+        plane["sidecarDigest"] == digest_canonical(&plane["sidecar"])?
+            && plane["workspaceDigest"] == digest_canonical(&plane["workspace"])?
+            && plane["repositoryGraphHash"]
+                == semctx_index_publication::repository_facts_hash(rows)?,
+    )
+}
+
+fn binding(snapshot: &IndexHealthSnapshot, plane: &Value, rows: &Value) -> Result<bool, Failure> {
     let control: Value = serde_json::from_str(
         snapshot
             .control_index_snapshot
             .as_deref()
             .ok_or("missing control snapshot")?,
     )?;
+    Ok(stored_digests_match(plane, rows)?
+        && shape::control(&control)
+        && control["schemaVersion"] == 2
+        && control["planeAIndexSnapshotHash"] == digest_canonical(plane)?
+        && references_match(snapshot, plane)?)
+}
+
+fn references_match(snapshot: &IndexHealthSnapshot, plane: &Value) -> Result<bool, Failure> {
     let references: Value = serde_json::from_str(
         snapshot
             .unresolved_reference_index
@@ -100,37 +126,143 @@ fn binding(snapshot: &IndexHealthSnapshot, plane: &Value) -> Result<bool, Failur
             .encode_utf16()
             .cmp(right["edgeId"].as_str().unwrap_or_default().encode_utf16())
     });
+    Ok(references["schemaVersion"] == 1
+        && references["kind"] == "plane_a_unresolved_reference_index"
+        && references["indexHash"] == digest_canonical(&json!(ordered_references))?
+        && plane["unresolvedReferenceIndexHash"] == references["indexHash"])
+}
+
+// Only semantic preflight failures that occur before seal assembly can
+// explain an absent seal here. A missing or malformed store is never one.
+#[cfg(feature = "native-analysis-preview")]
+fn semantic_preflight_failed(status: &Value) -> bool {
+    if status == &crate::index_read::stale_baseline_status() {
+        return true;
+    }
+    let Some([explanation]) = status["explanation"].as_array().map(Vec::as_slice) else {
+        return false;
+    };
+    status["canRunHighRiskControl"] == false
+        && status.get("freshnessSeal").is_some_and(Value::is_null)
+        && status["reasons"] == json!([explanation["reason"]])
+        && matches!(
+            (explanation["reason"].as_str(), explanation["code"].as_str()),
+            (
+                Some("SEMANTIC_MODEL_INVALID"),
+                Some("SEMANTIC_MODEL_INVALID")
+            ) | (
+                Some("SEMANTIC_LIFECYCLE_INVALID"),
+                Some(
+                    "SEMANTIC_LIFECYCLE_INVALID"
+                        | "ACTIVE_CHANGE_POINTER_INVALID"
+                        | "ACTIVE_CHANGE_OBSOLETE"
+                        | "ACTIVE_CHANGE_POINTER_MISMATCH"
+                        | "EVIDENCE_BASELINE_INVALID"
+                )
+            )
+        )
+}
+
+#[cfg(feature = "native-analysis-preview")]
+fn historical_binding(
+    snapshot: &IndexHealthSnapshot,
+    plane: &Value,
+    status: &Value,
+    config: &Value,
+    allow_working_tree: bool,
+) -> Result<bool, Failure> {
+    let seal = &status["freshnessSeal"];
+    let qualified = config["selectionMode"] == "qualified-static-v1";
+    // The pinned v1 producer copies the repository scope digest into
+    // sourceDigest. An outer hash cannot repair a disagreement between them.
+    if config["version"] == 1
+        && (!plane["sidecar"]["sourceDigest"].is_string()
+            || plane["sidecar"]["sourceDigest"] != plane["sidecar"]["scope"]["sourceStateDigest"])
+    {
+        return Ok(false);
+    }
+    match status["verdict"].as_str() {
+        Some("STALE") => {}
+        Some("DIRTY_KNOWN") if qualified || !allow_working_tree => {}
+        Some("FRESH") if qualified => {}
+        Some("UNSEALED") if semantic_preflight_failed(status) => {
+            // Recheck stored hunks, references and attestations independently.
+            // Never construct a current seal or recover a baseline from history.
+            let Some(raw) = snapshot.control_index_snapshot.as_deref() else {
+                return Ok(false);
+            };
+            let Ok((indexed, _)) = status::binding(snapshot, raw) else {
+                return Ok(false);
+            };
+            let Some(root) = config["repositoryRoot"].as_str() else {
+                return Ok(false);
+            };
+            // Match the optional commit syntax normally enforced by assemble_seal.
+            let valid_head = indexed.inputs.head_commit.as_deref().is_none_or(|head| {
+                matches!(head.len(), 40 | 64)
+                    && head
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+            });
+            return Ok(valid_head
+                && indexed.inputs.repository_root == root.replace('\\', "/")
+                && plane["repositoryGraphHash"] == indexed.inputs.repository_graph_hash
+                && snapshot
+                    .schema_version
+                    .as_deref()
+                    .and_then(|v| v.parse::<u64>().ok())
+                    == Some(indexed.inputs.store_schema_version));
+        }
+        Some("UNSEALED") if status["reasons"] == json!(["GIT_STATE_UNAVAILABLE"]) => {}
+        // Failed replay of an eligible current tree must stay invalid.
+        _ => return Ok(false),
+    }
     Ok(
-        plane["sidecarDigest"] == digest_canonical(&plane["sidecar"])?
-            && plane["workspaceDigest"] == digest_canonical(&plane["workspace"])?
-            && plane["repositoryGraphHash"]
-                == semctx_index_publication::repository_facts_hash(&rows)?
-            && shape::control(&control)
-            && control["schemaVersion"] == 2
-            && control["planeAIndexSnapshotHash"] == digest_canonical(plane)?
-            && references["schemaVersion"] == 1
-            && references["kind"] == "plane_a_unresolved_reference_index"
-            && references["references"].is_array()
-            && references["indexHash"] == digest_canonical(&json!(ordered_references))?
-            && plane["unresolvedReferenceIndexHash"] == references["indexHash"],
+        seal["indexedPlaneAIndexSnapshotHash"] == digest_canonical(plane)?
+            && seal["indexedRepositoryGraphHash"] == plane["repositoryGraphHash"]
+            && seal["indexedAt"] == plane["capturedAt"],
     )
+}
+
+// This proof is deliberately kept out of the public JSON. Historical
+// diagnostics may be valid even when current verification is inadmissible.
+pub(super) struct Observation {
+    pub(super) report: Value,
+    #[cfg(feature = "native-analysis-preview")]
+    pub(super) reproduced: bool,
+}
+
+impl Observation {
+    fn diagnostic(report: Value) -> Self {
+        Self {
+            report,
+            #[cfg(feature = "native-analysis-preview")]
+            reproduced: false,
+        }
+    }
 }
 
 fn report(
     snapshot: &IndexHealthSnapshot,
-    status: &Value,
+    observed: &status::ObservedStatus,
     config: &Value,
-) -> Result<Value, Failure> {
+    #[cfg(feature = "native-analysis-preview")] allow_working_tree: bool,
+) -> Result<Observation, Failure> {
+    let status = &observed.report;
+    let missing = |plane, binding| Ok(Observation::diagnostic(unavailable(status, plane, binding)));
     let Some(raw) = snapshot.plane_a_index_snapshot.as_deref() else {
-        return Ok(unavailable(status, None, "absent"));
+        return missing(None, "absent");
     };
     let plane = match serde_json::from_str::<Value>(raw) {
-        Ok(plane) if shape::plane(&plane) => plane,
-        _ => return Ok(unavailable(status, None, "invalid")),
+        Ok(plane) => plane,
+        Err(_) => return missing(None, "invalid"),
     };
-    if decode_repository_facts(snapshot.clone()).is_err() {
-        return Ok(unavailable(status, Some(&plane), "invalid"));
-    }
+    let Some(lookup) = shape::plane(&plane) else {
+        return missing(None, "invalid");
+    };
+    let Ok(rows) = decode_repository_facts(snapshot.clone()) else {
+        return missing(Some(&plane), "invalid");
+    };
     if snapshot
         .control_index_snapshot
         .as_deref()
@@ -138,9 +270,70 @@ fn report(
             serde_json::from_str::<Value>(raw).map_or(true, |control| !shape::control(&control))
         })
     {
-        return Ok(unavailable(status, Some(&plane), "invalid"));
+        return missing(Some(&plane), "invalid");
     }
-    let valid = binding(snapshot, &plane).unwrap_or(false);
+    #[cfg(feature = "native-analysis-preview")]
+    if snapshot.control_index_snapshot.is_none() && plane["sidecar"]["partial"] == true {
+        // A navigation index has no control seal. Check its local digests
+        // before projecting any stored diagnostics, without granting authority.
+        if !stored_digests_match(&plane, &rows).unwrap_or(false)
+            || !references_match(snapshot, &plane).unwrap_or(false)
+        {
+            return missing(Some(&plane), "invalid");
+        }
+        let entries = array(&plane["sidecar"], "discoveryLedger")?;
+        let mut result = unavailable(status, Some(&plane), "absent");
+        result["partial"] = json!(true);
+        result["coverage"] = partial_coverage(entries);
+        result["workspace"] = plane["workspace"].clone();
+        let mut codes = vec![
+            json!("BINDING_UNSEALED"),
+            json!("NEGATIVE_COMPLETENESS_MISSING"),
+            json!("POLICY_DENIED"),
+        ];
+        freshness_reasons(status, &mut codes);
+        if !array(&plane["workspace"], "diagnostics")?.is_empty() {
+            codes.push(json!("AMBIGUOUS_LAYOUT"));
+        }
+        for entry in entries {
+            if let Some(code) = evaluation::terminal(&entry["analysisOutcome"]) {
+                codes.push(json!(code));
+            }
+        }
+        result["reasonSummary"] = json!(evaluation::ordered(&codes));
+        result["candidates"] = json!(
+            entries
+                .iter()
+                .map(|e| json!({"candidateIdentity":e["candidateIdentity"],
+            "path":e["scope"]["selectedPaths"][0],"language":e["scope"]["language"],
+            "workspaceUnitId":e["scope"]["workspaceUnitId"],
+            "selectionDecision":e["selectionDecision"],"analysisOutcome":e["analysisOutcome"],
+            "analysisReasons":e["analysisReasons"],"selectionReasons":e["selectionReasons"],
+            "negativeEvidenceEligible":false}))
+                .collect::<Vec<_>>()
+        );
+        return Ok(Observation::diagnostic(result));
+    }
+    let valid = binding(snapshot, &plane, &rows).unwrap_or(false);
+    let evidence = policy::Evidence::for_snapshot(
+        valid,
+        &plane,
+        observed,
+        config,
+        #[cfg(feature = "native-analysis-preview")]
+        allow_working_tree,
+    );
+    #[cfg(feature = "native-analysis-preview")]
+    let replay_missing = !evidence.reproduced();
+    #[cfg(not(feature = "native-analysis-preview"))]
+    let replay_missing = false;
+    #[cfg(feature = "native-analysis-preview")]
+    if matches!(config["version"].as_u64(), Some(1 | 2))
+        && replay_missing
+        && (!valid || !historical_binding(snapshot, &plane, status, config, allow_working_tree)?)
+    {
+        return missing(Some(&plane), "invalid");
+    }
     let profiles = array(&plane["sidecar"], "capabilityProfiles")?;
     let mut candidates = Vec::new();
     let mut entries: Vec<_> = array(&plane["sidecar"], "discoveryLedger")?
@@ -159,23 +352,15 @@ fn report(
             )
     });
     for entry in entries {
-        let matching: Vec<_> = profiles
-            .iter()
-            .filter(|profile| {
-                profile["scope"] == entry["scope"]
-                    && profile["producer"] == entry["selectedProducer"]
-                    && !entry["selectedProducer"].is_null()
-            })
-            .collect();
         candidates.push(json!({
             "candidateIdentity":entry["candidateIdentity"], "path":candidate_path(entry)?, "language":entry["scope"]["language"],
             "workspaceUnitId":entry["scope"]["workspaceUnitId"], "selectionDecision":entry["selectionDecision"],
             "analysisOutcome":entry["analysisOutcome"], "selectionReasons":entry["selectionReasons"],
             "analysisReasons":entry["analysisReasons"], "producer":entry["selectedProducer"],
-            "negativeEvidenceEligible":!matching.is_empty() && matching.iter().all(|profile| profile["negativeEvidenceEligible"] == true),
+            "negativeEvidenceEligible":!replay_missing && lookup.eligible(entry),
         }));
     }
-    let evaluations = evaluation::evaluate_all(&plane, status, config, valid)?;
+    let evaluations = evaluation::evaluate_all(&plane, status, config, &evidence, &lookup)?;
     let mut codes = Vec::new();
     if !valid {
         codes.push(json!("BINDING_INVALID"));
@@ -200,7 +385,8 @@ fn report(
         .iter()
         .filter(|candidate| candidate["selectionDecision"] == "selected")
         .collect();
-    let insufficient = !valid
+    let insufficient = replay_missing
+        || !valid
         || ambiguous
         || selected
             .iter()
@@ -246,9 +432,9 @@ fn report(
     let capabilities: Vec<_> = profiles.iter().map(|profile| json!({
         "profileId":profile["profileId"], "factKind":profile["factKind"], "language":profile["scope"]["language"],
         "producer":profile["producer"], "completenessClaim":profile["completenessClaim"],
-        "negativeEvidenceEligible":profile["negativeEvidenceEligible"], "label":profile["label"],
+        "negativeEvidenceEligible":!replay_missing && profile["negativeEvidenceEligible"] == true, "label":profile["label"],
     })).collect();
-    Ok(json!({
+    let report = json!({
         "schemaVersion":1, "kind":"index_health", "capturedAt":plane["capturedAt"],
         "binding":{"status":if valid { "valid" } else { "invalid" }, "sidecarDigest":plane["sidecarDigest"], "workspaceDigest":plane["workspaceDigest"]},
         "freshness":freshness(status), "coverage":{"status":if insufficient { "insufficient" } else if partial { "partial" } else { "complete" },
@@ -256,17 +442,86 @@ fn report(
             "analyzed":count("analyzed"), "disabled":count("disabled"), "unsupported":count("unsupported"), "failed":count("failed")},
         "candidates":candidates, "capabilities":capabilities, "workspace":plane["workspace"],
         "evaluations":evaluations, "reasonSummary":evaluation::ordered(&codes),
-    }))
+    });
+    Ok(Observation {
+        report,
+        #[cfg(feature = "native-analysis-preview")]
+        reproduced: evidence.reproduced(),
+    })
+}
+
+#[cfg(feature = "native-analysis-preview")]
+pub(crate) struct TaskGraph {
+    pub(crate) facts: Value,
+    pub(crate) analyzed: std::collections::BTreeSet<String>,
+    pub(crate) python_declarations_only: bool,
+}
+
+/// Positive navigation can use a reproduced declaration even if unrelated
+/// files are unsupported. Never grant a task from a prior or partial index.
+#[cfg(feature = "native-analysis-preview")]
+pub(crate) fn task_graph(
+    root: &Path,
+    generation: &semctx_index_write::IndexGeneration,
+) -> Option<TaskGraph> {
+    let mut facts = None;
+    let observed = status::observe_inputs(root, false, |input| facts = Some(input.facts)).ok()?;
+    let status = &observed.report;
+    let seal = &status["freshnessSeal"];
+    let meta = generation.metadata();
+    let plane: Value = serde_json::from_str(meta.get("plane_a_index_snapshot_v1")?).ok()?;
+    if status["verdict"] != "FRESH"
+        || status["canRunHighRiskControl"] != true
+        || plane["sidecar"]["partial"] == true
+        || seal["repositoryGraphHash"] != meta.get("indexed_repository_graph_hash")?.as_str()
+        || seal["planeAIndexSnapshotHash"] != digest_canonical(&plane).ok()?
+    {
+        return None;
+    }
+    observed.semantic_input_hash.as_deref()?;
+    let health = observe_with_status_mode(root, false, Some(&observed), false).ok()?;
+    if !health.reproduced || health.report["binding"]["status"] != "valid" {
+        return None;
+    }
+    let mut analyzed = std::collections::BTreeSet::new();
+    let mut python_only = true;
+    for row in health.report["candidates"].as_array()? {
+        if row["selectionDecision"] != "selected"
+            || row["analysisOutcome"] != "analyzed"
+            || row["producer"].is_null()
+        {
+            continue;
+        }
+        python_only &= row["language"] == "python";
+        if !analyzed.insert(row["path"].as_str()?.to_owned()) {
+            return None;
+        }
+    }
+    let complete_selection = health.report["coverage"]["selected"] == analyzed.len();
+    Some(TaskGraph {
+        facts: facts?,
+        python_declarations_only: python_only && !analyzed.is_empty() && complete_selection,
+        analyzed,
+    })
 }
 
 pub(crate) fn observe(root: &Path) -> Result<Value, Failure> {
-    observe_with_status_mode(root, false)
+    observe_with_status_mode(
+        root,
+        false,
+        None,
+        #[cfg(feature = "native-analysis-preview")]
+        true,
+    )
+    .map(|observation| observation.report)
 }
 
 pub(super) fn observe_with_status_mode(
     root: &Path,
     ignore_stale_baseline: bool,
-) -> Result<Value, Failure> {
+    prior: Option<&status::ObservedStatus>,
+    #[cfg(feature = "native-analysis-preview")] allow_working_tree: bool,
+) -> Result<Observation, Failure> {
     let root = semctx_index_publication::canonical_repository_path(root)?;
     let config = match load_config(&root) {
         Ok(config) => config,
@@ -275,18 +530,41 @@ pub(super) fn observe_with_status_mode(
                 .downcast_ref::<super::CodedFailure>()
                 .is_some_and(|error| error.code == "CONFIG_NOT_FOUND") =>
         {
-            return Ok(unavailable(
+            return Ok(Observation::diagnostic(unavailable(
                 &status::observe_with_stale_gate(&root, ignore_stale_baseline)?,
                 None,
                 "absent",
-            ));
+            )));
         }
         Err(error) => return Err(error),
     };
     let snapshot =
         read_checkpointed_index_health_snapshot(&root).map_err(|error| format!("{error:?}"))?;
-    let status = status::observe_with_stale_gate(&root, ignore_stale_baseline)?;
-    let health = report(&snapshot, &status, &config)?;
+    let observed;
+    let before = match prior {
+        Some(prior) => prior,
+        None => {
+            observed = status::observe_detailed(&root, ignore_stale_baseline)?;
+            &observed
+        }
+    };
+    let health = report(
+        &snapshot,
+        before,
+        &config,
+        #[cfg(feature = "native-analysis-preview")]
+        allow_working_tree,
+    )?;
+    if cfg!(feature = "native-analysis-preview") {
+        // A commit, edit or semantic change during a compiler replay must
+        // invalidate the observation, even if the database did not change.
+        status::require_unchanged(
+            &root,
+            ignore_stale_baseline,
+            &before.report,
+            before.semantic_input_hash.as_deref().unwrap_or_default(),
+        )?;
+    }
     if read_checkpointed_index_health_snapshot(&root).map_err(|error| {
         coded(
             "GIT_ERROR",
@@ -405,4 +683,103 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             ),
         },
     )
+}
+
+#[cfg(all(test, feature = "native-analysis-preview"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn navigation_requires_the_published_reference_index_before_projection() {
+        let rows = json!({"graph":{"nodes":[],"edges":[]},"claims":[],"evidence":[]});
+        let digest = digest_canonical(&rows).unwrap();
+        let scope = json!({"repositoryIdentity":"repo:example","language":"typescript",
+            "sourceStateDigest":digest,"selectedPathSetDigest":digest,"selectedPaths":["api.d.ts"]});
+        let sidecar = json!({"schemaVersion":1,"partial":true,"scope":scope,
+            "producerConfigurationDigest":digest,"factSchemaDigest":digest,"sourceDigest":digest,
+            "capabilityProfiles":[],"producerResults":[],"factBatches":[],
+            "discoveryLedger":[{"candidateIdentity":"typescript:api.d.ts","scope":scope,
+                "selectionDecision":"selected","analysisOutcome":"unsupported",
+                "selectionReasons":[],"analysisReasons":[]}]});
+        let workspace = json!({"schemaVersion":1,"repositoryId":"repo:example","nodes":[],
+            "edges":[],"candidates":[],"diagnostics":[]});
+        let references = json!([{"edgeId":"edge:documents:6ad26b4d","kind":"documents",
+            "from":"doc:README.md","to":"cap:missing","missing":"cap:missing"}]);
+        let metadata = semctx_index_publication::prepare_plane_a_with_head(
+            &rows,
+            &sidecar,
+            &workspace,
+            &references,
+            "2026-01-01T00:00:00.000Z",
+            None,
+        )
+        .unwrap()
+        .metadata;
+        let mut snapshot = IndexHealthSnapshot {
+            plane_a_index_snapshot: metadata.get("plane_a_index_snapshot_v1").cloned(),
+            unresolved_reference_index: metadata
+                .get("plane_a_unresolved_reference_index_v1")
+                .cloned(),
+            control_index_snapshot: None,
+            observed_hunk_index: None,
+            attestation_index: None,
+            schema_version: None,
+            nodes: vec![],
+            edges: vec![],
+            evidence: vec![],
+            claims: vec![],
+        };
+        let status = json!({"verdict":"UNSEALED","canRunHighRiskControl":false,"reasons":["INDEX_SNAPSHOT_MISSING"]});
+        let status = status::ObservedStatus {
+            report: status,
+            semantic_input_hash: None,
+            capture: None,
+        };
+        let inspect = |snapshot: &IndexHealthSnapshot| {
+            let observation = report(snapshot, &status, &json!({"version":2}), true).unwrap();
+            assert!(!observation.reproduced);
+            observation.report
+        };
+        let good = inspect(&snapshot);
+        assert_eq!(good["binding"]["status"], "absent");
+        assert_eq!(good["coverage"]["candidates"], 1);
+        let mut altered: Value =
+            serde_json::from_str(snapshot.unresolved_reference_index.as_deref().unwrap()).unwrap();
+        altered["references"] = json!([]);
+        let stale_hash = altered.to_string();
+        altered["indexHash"] = json!(digest_canonical(&altered["references"]).unwrap());
+        for raw in [
+            None,
+            Some("{".into()),
+            Some(stale_hash),
+            Some(altered.to_string()),
+        ] {
+            snapshot.unresolved_reference_index = raw;
+            let invalid = inspect(&snapshot);
+            assert_eq!(invalid["binding"]["status"], "invalid");
+            assert_eq!(
+                invalid["reasonSummary"],
+                json!(["BINDING_INVALID", "CURRENT_STATE_UNSEALED"])
+            );
+            assert_eq!(invalid["candidates"], json!([]));
+            assert_eq!(invalid["coverage"]["analyzed"], 0);
+            assert!(invalid["workspace"].is_null());
+        }
+    }
+
+    #[test]
+    fn navigation_requires_matching_sidecar_workspace_and_graph_digests() {
+        let rows = json!({"graph":{"nodes":[],"edges":[]},"claims":[],"evidence":[]});
+        let mut plane = json!({"sidecar":{"partial":true},"workspace":{"nodes":[]}});
+        plane["sidecarDigest"] = json!(digest_canonical(&plane["sidecar"]).unwrap());
+        plane["workspaceDigest"] = json!(digest_canonical(&plane["workspace"]).unwrap());
+        plane["repositoryGraphHash"] =
+            json!(semctx_index_publication::repository_facts_hash(&rows).unwrap());
+        assert!(stored_digests_match(&plane, &rows).unwrap());
+        for key in ["sidecar", "workspace", "repositoryGraphHash"] {
+            let mut changed = plane.clone();
+            changed[key] = Value::Null;
+            assert!(!stored_digests_match(&changed, &rows).unwrap(), "{key}");
+        }
+    }
 }

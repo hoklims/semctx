@@ -17,6 +17,76 @@ const ISO_MILLISECONDS: &[time::format_description::BorrowedFormatItem<'static>]
     "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
 );
 
+#[cfg(feature = "native-analysis-preview")]
+pub(crate) fn require_replayed_facts(
+    root: &Path,
+    generation: &semctx_index_write::IndexGeneration,
+    facts: &Value,
+) -> Option<()> {
+    let replay = crate::index_repository::health::task_graph(root, generation)?;
+    (replay.facts == *facts).then_some(())
+}
+
+#[cfg(feature = "native-analysis-preview")]
+pub(crate) fn mixed_facts(
+    root: &Path,
+    generation: &semctx_index_write::IndexGeneration,
+) -> Option<Value> {
+    let rows = crate::index_repository::health::task_graph(root, generation)?.facts;
+    let nodes = rows["graph"]["nodes"].as_array()?;
+    if !nodes.iter().any(|n| n["kind"] == "function")
+        || !nodes
+            .iter()
+            .any(|n| matches!(n["kind"].as_str(), Some("document" | "migration")))
+    {
+        return None;
+    }
+    Some(rows)
+}
+
+#[cfg(feature = "native-analysis-preview")]
+pub(crate) fn v2_context(
+    root: &Path,
+    generation: &semctx_index_write::IndexGeneration,
+    config: &Value,
+    now: &str,
+    frame: impl FnOnce(&[&str]) -> Value,
+) -> Option<(Value, Value)> {
+    if config["version"] != 2
+        || config["semanticProvider"] != "none"
+        || config["selectionMode"] != "globs-v1"
+        || config.get("analysisProfile").is_some()
+    {
+        return None;
+    }
+    let graph = crate::index_repository::health::task_graph(root, generation)?;
+    let facts = &graph.facts;
+    let languages = config["languages"].as_object()?;
+    let allow_implicit_python = graph.python_declarations_only
+        && config["languages"]["python"] == "on"
+        && languages
+            .iter()
+            .all(|(name, state)| name == "python" || state == "off");
+    let names = facts["graph"]["nodes"]
+        .as_array()?
+        .iter()
+        .filter(|n| n["kind"] == "invariant")
+        .filter_map(|n| n["name"].as_str())
+        .collect::<Vec<_>>();
+    let frame = frame(&names);
+    let pack = semctx_context_pack::build_targeted_context_pack(
+        facts,
+        &frame,
+        now,
+        &graph.analyzed,
+        allow_implicit_python,
+    )
+    .ok()?;
+    // Check renderability before either entry point can store a task.
+    render_context_pack(&pack).ok()?;
+    Some((frame, pack))
+}
+
 pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let utf8 = args
         .iter()
@@ -57,7 +127,10 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let config = config.into_json();
     if config["semanticProvider"] != "none"
         || config_version == ConfigVersion::V2
-            && (config["selectionMode"] != "globs-v1" || config["languages"]["python"] != "on")
+            && (config["selectionMode"] != "globs-v1"
+                || config.get("analysisProfile").is_some()
+                || !cfg!(feature = "native-analysis-preview")
+                    && config["languages"]["python"] != "on")
     {
         return None;
     }
@@ -75,29 +148,65 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             None,
         ));
     };
-    let rows = inputs.raw_repository_rows().ok()?;
     let now = time::OffsetDateTime::now_utc()
         .format(ISO_MILLISECONDS)
         .ok()?;
-    let pack = if config_version == ConfigVersion::V2
-        || rows
-            .nodes
-            .iter()
-            .any(|node| node.get("kind").is_some_and(|kind| kind == "function"))
-    {
-        let facts =
-            decode_index_fact_rows(rows.nodes, rows.edges, rows.evidence, rows.claims).ok()?;
-        let build = match config_version {
-            ConfigVersion::V1 => build_typescript_context_pack,
-            ConfigVersion::V2 => build_python_context_pack,
-        };
-        build(&facts, inputs.task_frame(), &now, "none")
+    let existing = || {
+        let rows = inputs.raw_repository_rows().ok()?;
+        let pack = if config_version == ConfigVersion::V2
+            || rows
+                .nodes
+                .iter()
+                .any(|node| node.get("kind").is_some_and(|kind| kind == "function"))
+        {
+            let decoded =
+                decode_index_fact_rows(rows.nodes, rows.edges, rows.evidence, rows.claims);
+            #[cfg(feature = "native-analysis-preview")]
+            let generation = semctx_index_write::capture_index_generation(&database).ok()?;
+            #[cfg(feature = "native-analysis-preview")]
+            if !inputs.matches_generation(&generation) {
+                return None;
+            }
+            match decoded {
+                Ok(facts) => {
+                    #[cfg(feature = "native-analysis-preview")]
+                    require_replayed_facts(&root, &generation, &facts)?;
+                    let build = match config_version {
+                        ConfigVersion::V1 => build_typescript_context_pack,
+                        ConfigVersion::V2 => build_python_context_pack,
+                    };
+                    build(&facts, inputs.task_frame(), &now, "none")
+                }
+                #[cfg(feature = "native-analysis-preview")]
+                Err(_) if config_version == ConfigVersion::V1 => {
+                    let facts = mixed_facts(&root, &generation)?;
+                    semctx_context_pack::build_mixed_context_pack(&facts, inputs.task_frame(), &now)
+                }
+                Err(_) => return None,
+            }
+        } else {
+            let facts =
+                decode_sql_fact_rows(rows.nodes, rows.edges, rows.evidence, rows.claims).ok()?;
+            build_sql_context_pack(&facts, inputs.task_frame(), &now, "none")
+        }
+        .ok()?;
+        Some(pack)
+    };
+    #[cfg(feature = "native-analysis-preview")]
+    let pack = if config_version == ConfigVersion::V2 {
+        let generation = semctx_index_write::capture_index_generation(&database).ok()?;
+        if !inputs.matches_generation(&generation) {
+            return None;
+        }
+        v2_context(&root, &generation, &config, &now, |_| {
+            inputs.task_frame().clone()
+        })?
+        .1
     } else {
-        let facts =
-            decode_sql_fact_rows(rows.nodes, rows.edges, rows.evidence, rows.claims).ok()?;
-        build_sql_context_pack(&facts, inputs.task_frame(), &now, "none")
-    }
-    .ok()?;
+        existing()?
+    };
+    #[cfg(not(feature = "native-analysis-preview"))]
+    let pack = existing()?;
     let output = render_context_pack(&pack).ok()?;
     let console = if args.flag_bool("json") {
         None

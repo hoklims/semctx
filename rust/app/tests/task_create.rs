@@ -12,6 +12,37 @@ fn run(root: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
+// The distributed reader supports historical checkpoints with an empty
+// configuration. The private compiler needs an explicit, replayable profile.
+#[cfg(feature = "native-analysis-preview")]
+fn assert_no_write(root: &Path, args: &[&str]) {
+    let workspace = root.join(".semctx");
+    let snapshot = || {
+        std::fs::read_dir(&workspace)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                (path.clone(), std::fs::read(path).unwrap())
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let before = snapshot();
+    let refused = run(root, args);
+    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+    assert!(refused.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("outside native preview scope"));
+    assert_eq!(snapshot(), before);
+}
+
+#[cfg(feature = "native-analysis-preview")]
+fn configure_preview(root: &Path) {
+    std::fs::write(
+        root.join(".semctx/config.json"),
+        include_bytes!("../../../packages/core/src/config-defaults-v1.json"),
+    )
+    .unwrap();
+}
+
 #[test]
 fn matches_sql_invariant_prefixes_without_changing_task_identity() {
     let temp = tempfile::tempdir().unwrap();
@@ -37,6 +68,11 @@ fn matches_sql_invariant_prefixes_without_changing_task_identity() {
     assert_eq!(std::fs::read(&db).unwrap(), before);
 
     let raw = "Fix notebook imports for accounts 🐙";
+    #[cfg(feature = "native-analysis-preview")]
+    {
+        assert_no_write(root, &["--json", "--text", raw]);
+        configure_preview(root);
+    }
     let output = run(root, &["--json", "--text", raw, "--mode", "invalid"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     let record: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -214,12 +250,24 @@ fn creates_from_checkpointed_code_graph_and_refuses_unknown_marker_graph() {
     });
     write_initial_index(&db, &serde_json::from_value(raw.clone()).unwrap()).unwrap();
 
-    let accepted = run(root, &["--json", "--text", "Fix account consistency"]);
-    assert_eq!(accepted.status.code(), Some(0), "{accepted:?}");
-    let frame: Value = serde_json::from_slice(&accepted.stdout).unwrap();
-    assert_eq!(frame["mode"], "bugfix");
-    assert_eq!(frame["hardInvariants"], json!(["account-unique"]));
-    assert_eq!(frame["capabilities"], json!([]));
+    let args = ["--json", "--text", "Fix account consistency"];
+    #[cfg(not(feature = "native-analysis-preview"))]
+    {
+        let accepted = run(root, &args);
+        assert_eq!(accepted.status.code(), Some(0), "{accepted:?}");
+        let frame: Value = serde_json::from_slice(&accepted.stdout).unwrap();
+        assert_eq!(frame["mode"], "bugfix");
+        assert_eq!(frame["hardInvariants"], json!(["account-unique"]));
+        assert_eq!(frame["capabilities"], json!([]));
+    }
+    #[cfg(feature = "native-analysis-preview")]
+    {
+        // A manually inserted code graph lacks both a compiler capture and
+        // a source binding. The staged CLI's positive case is in simple_v1.
+        assert_no_write(root, &args);
+        configure_preview(root);
+        assert_no_write(root, &args);
+    }
 
     raw["graph"]["nodes"][0]["kind"] = json!("capability");
     let generation = capture_index_generation(&db).unwrap();

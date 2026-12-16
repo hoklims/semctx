@@ -17,7 +17,7 @@ pub(crate) fn run(raw_args: &[OsString]) -> Option<i32> {
         .map(|arg| arg.to_str())
         .collect::<Option<Vec<_>>>()?;
     let args = parse_args(&tokens);
-    if !args.duplicate_flags().is_empty()
+    if !valid_change_options(&args)
         || args.flag_string("json").is_some()
         || args.flag_string("dry-run").is_some()
         || args.flag_string("staged").is_some()
@@ -90,16 +90,44 @@ pub(super) fn resolve_root(args: &ParsedArgs<'_>) -> Result<PathBuf, String> {
     canonical_repository_path(&raw).map_err(|e| e.to_string())
 }
 
-pub(super) fn csv_list(args: &ParsedArgs<'_>, flag: &str) -> Vec<String> {
-    args.flag_string(flag)
-        .map(|raw| {
-            raw.split(',')
-                .map(str::trim)
-                .filter(|item| !item.is_empty())
-                .map(str::to_owned)
-                .collect()
+pub(crate) fn valid_change_options(args: &ParsedArgs<'_>) -> bool {
+    let ["change", verb @ ("open" | "update"), ..] = args.positionals() else {
+        return args.duplicate_flags().is_empty();
+    };
+    let list = |key: &str| {
+        matches!(
+            key,
+            "serves" | "preserves" | "requires" | "unknown" | "link" | "tag"
+        ) || (*verb == "update" && key == "resolve-unknown")
+    };
+    let valid_text = |text: &str| !text.trim().is_empty() && !text.contains(['\n', '\r', '\0']);
+    args.positionals().len() <= 3
+        && args.duplicate_flags().iter().all(|key| list(key))
+        && args.flags().iter().all(|(key, value)| match *key {
+            "json" => args.flag_bool("json"),
+            "draft" if *verb == "open" => args.flag_bool("draft"),
+            "statement" | "root" => value.as_str().is_some_and(valid_text),
+            "status" if *verb == "update" => value.as_str().is_some_and(valid_text),
+            "provenance" => matches!(value.as_str(), Some("author" | "agent" | "derived")),
+            _ if list(key) => args.flag_values(key).all(|value| {
+                value
+                    .as_str()
+                    .is_some_and(|text| valid_text(text) && text.split(',').any(valid_text))
+            }),
+            _ => false,
         })
-        .unwrap_or_default()
+}
+
+pub(crate) fn csv_list(args: &ParsedArgs<'_>, flag: &str) -> Vec<String> {
+    let mut seen = std::collections::BTreeSet::new();
+    let change = args.positionals().first() == Some(&"change");
+    args.flag_values(flag)
+        .filter_map(|value| value.as_str())
+        .flat_map(|raw| raw.split(','))
+        .map(str::trim)
+        .filter(|item| !item.is_empty() && (!change || seen.insert(*item)))
+        .map(str::to_owned)
+        .collect()
 }
 
 pub(super) fn emit_error(code: &str, message: impl AsRef<str>) -> i32 {

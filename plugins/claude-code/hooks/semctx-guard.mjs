@@ -892,6 +892,13 @@ export function isTerminalGitCommand(command) {
   return null;
 }
 
+/** Keep quoted words intact. Only an unquoted && may separate commands in guarded input. */
+function andSegments(command) {
+  const text = String(command ?? "");
+  const segments = shellSegments(text);
+  return segments.join("&&") === text ? segments.map((segment) => segment.trim()) : [];
+}
+
 /**
  * Guarded mode authorizes only one terminal Git operation. Safe cwd prefixes are allowed, but any
  * other compound segment or shell expansion could mutate the repository after the pre-check.
@@ -904,16 +911,25 @@ export function isIsolatedTerminalGitCommand(command) {
     || envSplitStringBody(text) !== null
     || visibleDynamicWrapperBody(text) !== null
   ) return false;
-  if (/\$\(|`|\r|\n|\|\||(?<!\|)\|(?!\|)|;|(?<!&)&(?!&)|[<>]/.test(text)) return false;
+  if (/\$\(|`|\r|\n/.test(text)) return false;
   if (gitScopeRequiresSessionGuard(text)) return false;
 
-  const segments = text.split("&&").map((segment) => segment.trim());
+  const segments = andSegments(text);
   if (segments.some((segment) => segment === "")) return false;
   const terminal = segments.pop();
-  if (terminal === undefined || isTerminalGitCommand(terminal) === null) return false;
-  if (shellWords(terminal).some(shellTokenRequiresExpansion)) return false;
+  if (terminal === undefined) return false;
+  const verb = isTerminalGitCommand(terminal);
+  const words = shellWords(terminal);
+  if (verb === null || words.some(shellTokenRequiresExpansion)) return false;
+  // Only a whole, quoted message value may carry operator characters as text.
+  for (const [index, word] of words.entries()) {
+    if (!/[;&|<>]/.test(word)) continue;
+    if (verb !== "commit" || !["-m", "--message"].includes(words[index - 1])
+      || !/^['"]/.test(word) || literalShellWord(word) === null) return false;
+  }
 
   for (const prefix of segments) {
+    if (/[;&|<>]/.test(prefix)) return false;
     const tokens = shellWords(prefix);
     if (tokens.length !== 2 || stripQuotes(tokens[0]).toLowerCase() !== "cd") return false;
     const target = stripQuotes(tokens[1]);
@@ -945,7 +961,7 @@ function isAbbreviatedCommitOption(option) {
 
 /** Authorize only commit forms that materialize the already-inspected index without restaging or path selection. */
 export function commitUsesWholeIndex(command) {
-  const terminal = String(command ?? "").split("&&").at(-1)?.trim() ?? "";
+  const terminal = andSegments(command).at(-1) ?? "";
   const tokens = shellWords(terminal);
   const gitIndex = gitTokenIndex(tokens);
   if (gitIndex < 0) return false;
@@ -1047,7 +1063,7 @@ function isHookBypassLongOption(option) {
  * isolation, whole-index and push-source checks already fail closed on them.
  */
 export function commandRequestsHookBypass(command) {
-  const terminal = String(command ?? "").split("&&").at(-1)?.trim() ?? "";
+  const terminal = andSegments(command).at(-1) ?? "";
   const tokens = shellWords(terminal);
   const gitIndex = gitTokenIndex(tokens);
   if (gitIndex < 0) return false;
@@ -1132,7 +1148,7 @@ function literalShellWord(token) {
  */
 export function pushSourceMatchesHead(command, cwd, currentHead) {
   try {
-    const terminal = String(command ?? "").split("&&").at(-1)?.trim() ?? "";
+    const terminal = andSegments(command).at(-1) ?? "";
     if (gitScopeRequiresSessionGuard(terminal)) return false;
     const tokens = shellWords(terminal);
     if (tokens.some(shellTokenRequiresExpansion)) return false;
@@ -1208,6 +1224,9 @@ function stripQuotes(token) {
 /** Resolve `p` (a shell token) against `base`; absolute paths win. */
 function resolveUnder(base, p) {
   const clean = stripQuotes(p);
+  // Git Bash mounts drive D at /d, regardless of the session drive.
+  const drive = process.platform === "win32" ? /^\/([a-z])(?:\/|$)/i.exec(clean) : null;
+  if (drive) return resolve(drive[1].toUpperCase() + ":/" + clean.slice(drive[0].length));
   return isAbsolute(clean) ? resolve(clean) : resolve(base, clean);
 }
 
@@ -1284,6 +1303,9 @@ function resolveGitRoot(cwd, confirmedRoots) {
   try {
     const root = execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], {
       encoding: "utf8",
+      // execFileSync otherwise forwards Git's raw fatal message to the host.
+      // Keep diagnostic output unchanged for every other probe failure.
+      ...(guardPathIsKnownAbsent(cwd) ? { stdio: "pipe" } : {}),
     }).trim();
     if (root === "") return cwd;
     const resolved = resolve(root);
@@ -1325,6 +1347,7 @@ function guardInvocationContext({ command, cwd, sessionCwd }) {
   return {
     sessionRoot,
     targetRoot,
+    targetStart,
     scopeRequiresSessionGuard: gitScopeRequiresSessionGuard(command) || !sameGitRoot(sessionRoot, targetRoot),
   };
 }
@@ -1999,13 +2022,20 @@ function evaluateGuardWithinBudget({ command, cwd, sessionCwd, env, overriddenEn
     verifyCommand: recoveryPlaceholder,
   });
   if (!decision.block || !decision.reason.includes(recoveryPlaceholder)) return decision;
-  let repairRoot;
-  try {
-    repairRoot = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: targetCwd, encoding: "utf8" }).trim();
-  } catch {
-    // Git could not establish a repository root; keep recovery diagnostic-only.
+  let recovery;
+  if (guardPathIsKnownAbsent(context.targetStart)) {
+    // A parent found by the fallback walk can establish guard enablement
+    // but is not a suitable path for a recovery command.
+    recovery = "Recovery unavailable: target directory does not exist. Check the command path.";
+  } else {
+    let repairRoot;
+    try {
+      repairRoot = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: targetCwd, encoding: "utf8" }).trim();
+    } catch {
+      // Git could not establish a repository root; keep recovery diagnostic-only.
+    }
+    recovery = verifyRecordCommand(verifierEnvironment(effectiveEnv, overriddenEnvKeys), existsSync, repairRoot);
   }
-  const recovery = verifyRecordCommand(verifierEnvironment(effectiveEnv, overriddenEnvKeys), existsSync, repairRoot);
   const reason = recovery.startsWith("Recovery unavailable:")
     ? decision.reason.replace(/(?:Run|Re-run|re-run):\n {2}__SEMCTX_RECOVERY__/, () => recovery)
     : decision.reason.replace(recoveryPlaceholder, () => recovery);

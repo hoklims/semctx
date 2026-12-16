@@ -266,7 +266,7 @@ fn development_legacy_typesversions_uses_sdk59_without_rewriting_metadata() {
     )
     .unwrap();
     assert!(blocked.resolved_file_name.is_empty());
-    assert_eq!(fs.files, files);
+    assert_eq!(fs.files.as_ref(), &files);
 }
 
 #[test]

@@ -138,6 +138,24 @@ fn replace_index_with_commit_boundary(
 }
 
 fn write_rows(tx: &Transaction<'_>, snapshot: &IndexSnapshot) -> Result<(), Box<dyn Error>> {
+    // Navigation and ordinary control identities are mutually exclusive.
+    // Retire the navigation marker in the same transaction as the new seal.
+    let ordinary = snapshot.metadata.contains_key("control_index_snapshot_v1");
+    if snapshot.metadata.contains_key("native_partial_index_v1")
+        && (ordinary
+            || tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM meta WHERE key='control_index_snapshot_v1')",
+                [],
+                |row| row.get::<_, bool>(0),
+            )?)
+    {
+        return Err(
+            io::Error::other("partial index conflicts with ordinary control metadata").into(),
+        );
+    }
+    if ordinary {
+        tx.execute("DELETE FROM meta WHERE key='native_partial_index_v1'", [])?;
+    }
     tx.execute_batch(
         "DELETE FROM nodes; DELETE FROM edges; DELETE FROM evidence; DELETE FROM claims;",
     )?;
@@ -1012,6 +1030,45 @@ mod tests {
         assert_eq!(
             updated.metadata()["marker"],
             snapshots[1].metadata["marker"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn replacing_navigation_with_an_ordinary_index_is_atomic() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let database = directory.path().join("semctx.db");
+        let mut snapshots = replacement_fixture()?;
+        snapshots[0]
+            .metadata
+            .insert("native_partial_index_v1".into(), "previous".into());
+        snapshots[1]
+            .metadata
+            .insert("control_index_snapshot_v1".into(), "current".into());
+        write_fresh_index(&database, &snapshots[0])?;
+        let previous = capture_index_generation(&database)?;
+        assert!(
+            change_index_generation_if(&database, &previous, Some(&snapshots[1]), || Err(
+                "late input change".into()
+            ))
+            .is_err()
+        );
+        assert_eq!(
+            capture_index_generation(&database)?.metadata()["native_partial_index_v1"],
+            "previous"
+        );
+        replace_index_generation(&database, &previous, &snapshots[1])?;
+        let current = capture_index_generation(&database)?;
+        assert!(!current.metadata().contains_key("native_partial_index_v1"));
+        assert_eq!(current.metadata()["control_index_snapshot_v1"], "current");
+        assert!(replace_index_generation(&database, &current, &snapshots[0]).is_err());
+        snapshots[0]
+            .metadata
+            .insert("control_index_snapshot_v1".into(), "conflict".into());
+        assert!(replace_index_generation(&database, &current, &snapshots[0]).is_err());
+        assert_eq!(
+            capture_index_generation(&database)?.metadata(),
+            current.metadata()
         );
         Ok(())
     }

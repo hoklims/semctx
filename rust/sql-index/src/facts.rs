@@ -102,7 +102,31 @@ pub(crate) fn discover(
     directory: &Path,
     paths: &mut Vec<String>,
 ) -> Result<(), Refusal> {
+    let mut remaining = usize::MAX;
+    if walk_until_typescript(root, directory, paths, &mut remaining)? {
+        return Err(Refusal::Unsupported);
+    }
+    Ok(())
+}
+
+/// A positive observation rules out the legacy SQL reader. A short scan,
+/// an unreadable entry or an unsupported layout cannot establish that.
+pub fn legacy_sql_excluded_by_typescript(root: &Path) -> bool {
+    let mut remaining = 256;
+    matches!(
+        walk_until_typescript(root, root, &mut Vec::new(), &mut remaining),
+        Ok(true)
+    )
+}
+
+fn walk_until_typescript(
+    root: &Path,
+    directory: &Path,
+    paths: &mut Vec<String>,
+    remaining: &mut usize,
+) -> Result<bool, Refusal> {
     for entry in fs::read_dir(directory)? {
+        *remaining = remaining.checked_sub(1).ok_or(Refusal::Unsupported)?;
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_str().ok_or(Refusal::Unsupported)?;
@@ -136,18 +160,20 @@ pub(crate) fn discover(
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error.into()),
             }
-            discover(root, &path, paths)?;
+            if walk_until_typescript(root, &path, paths, remaining)? {
+                return Ok(true);
+            }
         } else if kind.is_file() {
             if [".ts", ".tsx", ".mts", ".cts"]
                 .iter()
                 .any(|suffix| name.ends_with(suffix))
             {
-                return Err(Refusal::Unsupported);
+                return Ok(true);
             }
             paths.push(relative);
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 fn sql_regex(pattern: &str) -> Regex {
@@ -288,4 +314,61 @@ pub(crate) fn extract<'a>(
         }
     }
     Ok(json!({ "facts": facts, "paths": paths }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typescript_hint_requires_a_file_rejected_by_ordinary_sql_discovery() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        for folder in ["src", "node_modules", "dist", "nested", "empty.ts"] {
+            fs::create_dir(root.join(folder))?;
+        }
+        fs::write(root.join("nested/.git"), "gitdir: elsewhere")?;
+        for path in [
+            "node_modules/x.ts",
+            "dist/x.tsx",
+            "nested/x.mts",
+            "src/x.js",
+            "001.sql",
+        ] {
+            fs::write(root.join(path), "")?;
+        }
+        assert!(!legacy_sql_excluded_by_typescript(root));
+        let mut files = Vec::new();
+        assert!(discover(root, root, &mut files).is_ok());
+        files.sort();
+        assert_eq!(files, ["001.sql", "src/x.js"]);
+        for extension in ["ts", "tsx", "mts", "cts"] {
+            let path = root.join(format!("src/value.{extension}"));
+            fs::write(&path, "export const x = 1;")?;
+            assert!(legacy_sql_excluded_by_typescript(root));
+            assert!(matches!(
+                discover(root, root, &mut Vec::new()),
+                Err(Refusal::Unsupported)
+            ));
+            fs::remove_file(path)?;
+            assert!(!legacy_sql_excluded_by_typescript(root));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn incomplete_discovery_is_not_a_typescript_witness() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        assert!(!legacy_sql_excluded_by_typescript(&root.join("missing")));
+        fs::create_dir(root.join("src"))?;
+        fs::write(root.join("src/example.ts"), "")?;
+        let mut remaining = 1;
+        assert!(matches!(
+            walk_until_typescript(root, root, &mut Vec::new(), &mut remaining),
+            Err(Refusal::Unsupported)
+        ));
+        assert!(legacy_sql_excluded_by_typescript(root));
+        Ok(())
+    }
 }

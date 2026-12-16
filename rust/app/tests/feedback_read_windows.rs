@@ -1,7 +1,6 @@
 #![cfg(all(windows, feature = "native-only"))]
 
 use std::fs;
-use std::path::Path;
 use std::process::Command;
 
 use serde_json::{Value, json};

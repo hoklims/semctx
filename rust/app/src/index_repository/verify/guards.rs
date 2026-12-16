@@ -1,8 +1,7 @@
-use super::super::{EXTRACTOR_TIMEOUT, Failure, coded, extractor};
+use super::super::{Failure, backend, coded};
 use semctx_git_observation::{git_object_output, git_object_output_with_stdin};
 use semctx_index_publication::canonical_repository_path;
 use semctx_observed_diff::{DiffStatus, ParsedDiffChanges, UnscopedReason};
-use semctx_typescript_index::{capture_native_analysis_inputs, extract_native_analysis};
 use semctx_verify_diff::compute_range_base;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashSet};
@@ -23,6 +22,7 @@ pub(super) fn apply_lost_guards(
     head_rows: &Value,
     changes: &ParsedDiffChanges,
     report: &mut Value,
+    #[cfg(feature = "native-analysis-preview")] removed: &mut super::history::RemovedPaths,
 ) -> Result<(), Failure> {
     // Even an insertion can detach an authored marker from its declaration.
     // Brand-new files alone cannot remove any existing guards.
@@ -61,21 +61,32 @@ pub(super) fn apply_lost_guards(
     let base_root = canonical_repository_path(temp.path())?;
     let mut base_config = config.clone();
     base_config["repositoryRoot"] = json!(base_root);
+    #[cfg(feature = "native-analysis-preview")]
+    if names_only.is_empty()
+        && let Some(base_rows) = semctx_sql_index::migration_preimage(&base_root, &base_config)
+            .map_err(|error| coded("ANALYSIS_FAILED", error))?
+    {
+        let base_diff = compute_range_base(changes, &base_rows, head_rows, report, config)
+            .map_err(|error| coded("INVALID_TASK_INPUT", error))?;
+        merge_lost_findings(report, &base_diff, &base_rows, head_rows);
+        removed.retain_migrations(&base_rows, head_rows);
+        return Ok(());
+    }
     let request = json!({
         "schemaVersion": 1,
         "operation": "capture",
         "config": base_config,
         "workers": 1,
     });
-    let captured = capture_native_analysis_inputs(&mut extractor()?, &request, EXTRACTOR_TIMEOUT)
-        .map_err(|error| coded("ANALYSIS_FAILED", error))?;
+    let captured = backend::capture(&request).map_err(|error| coded("ANALYSIS_FAILED", error))?;
     check_excluded_assets(&names_only, &captured.request, &captured.manifest)?;
     let extracted =
-        extract_native_analysis(&mut extractor()?, &captured.request, EXTRACTOR_TIMEOUT)
-            .map_err(|error| coded("ANALYSIS_FAILED", error))?;
+        backend::extract(&captured.request).map_err(|error| coded("ANALYSIS_FAILED", error))?;
     let base_diff = compute_range_base(changes, &extracted.rows, head_rows, report, config)
         .map_err(|error| coded("INVALID_TASK_INPUT", error))?;
     merge_lost_findings(report, &base_diff, &extracted.rows, head_rows);
+    #[cfg(feature = "native-analysis-preview")]
+    removed.retain_analyzed(&captured, &extracted, head_rows);
     Ok(())
 }
 

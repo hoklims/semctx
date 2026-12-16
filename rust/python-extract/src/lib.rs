@@ -163,7 +163,10 @@ pub struct ImportName {
 enum ExtractionPolicy {
     Strict,
     ReadOnlyPreview,
+    Ordinary,
 }
+
+mod ordinary;
 
 #[derive(Default)]
 struct ExtractedPython {
@@ -218,7 +221,9 @@ fn extract_with_policy(
         let positions = Positions::new(source);
         let unfinished = match (root.has_error(), policy) {
             (false, _) => None,
-            (true, ExtractionPolicy::Strict) => return Err(ReferenceRequired::Syntax),
+            (true, ExtractionPolicy::Strict | ExtractionPolicy::Ordinary) => {
+                return Err(ReferenceRequired::Syntax);
+            }
             (true, ExtractionPolicy::ReadOnlyPreview) => Some(
                 terminal_open_function(root, &positions, &path).ok_or(ReferenceRequired::Syntax)?,
             ),
@@ -227,6 +232,7 @@ fn extract_with_policy(
             rel_path: path.clone(),
             range: positions.range(0, source.len()),
         });
+        let first_import = extracted.facts.imports.len();
         visit(
             root,
             &path,
@@ -236,6 +242,15 @@ fn extract_with_policy(
             0,
             policy,
         )?;
+        if policy == ExtractionPolicy::Ordinary {
+            ordinary::limitations(
+                root,
+                &path,
+                &positions,
+                &extracted.facts.imports[first_import..],
+                &mut extracted.facts.limitations,
+            )?;
+        }
         if let Some(symbol) = unfinished {
             extracted.facts.symbols.push(symbol);
             let line = positions.range(source.len(), source.len()).start_line;
@@ -350,7 +365,7 @@ fn visit<'a>(
             add_imports(node, path, positions, &mut facts.imports, policy)?;
             None
         }
-        "call" => {
+        "call" if policy != ExtractionPolicy::Ordinary => {
             let target = node
                 .child_by_field_name("function")
                 .ok_or(ReferenceRequired::Syntax)?;
@@ -366,7 +381,7 @@ fn visit<'a>(
         _ => None,
     };
     if let Some(kind) = kind {
-        if policy == ExtractionPolicy::ReadOnlyPreview && !has_nonempty_body(node) {
+        if policy != ExtractionPolicy::Strict && !has_nonempty_body(node) {
             return Err(ReferenceRequired::Syntax);
         }
         let name_node = node
@@ -518,10 +533,12 @@ fn add_imports(
         })
         .collect::<Result<Vec<_>, _>>()?;
     if wildcard {
-        if policy != ExtractionPolicy::ReadOnlyPreview
-            || !plain_top_level_star(node, positions)
-            || !names.is_empty()
-        {
+        let supported = match policy {
+            ExtractionPolicy::Ordinary => node.kind() == "import_from_statement",
+            ExtractionPolicy::ReadOnlyPreview => plain_top_level_star(node, positions),
+            ExtractionPolicy::Strict => false,
+        };
+        if !supported || !names.is_empty() {
             return Err(ReferenceRequired::Import);
         }
         names.push(ImportName {
@@ -533,7 +550,7 @@ fn add_imports(
     }
     if node.kind() == "import_statement" {
         for name in names {
-            if runtime_module(&name.name) {
+            if policy != ExtractionPolicy::Ordinary && runtime_module(&name.name) {
                 return Err(ReferenceRequired::RuntimeImport);
             }
             output.push(Import {
@@ -560,7 +577,7 @@ fn add_imports(
         return Err(ReferenceRequired::Import);
     }
     let name = raw.trim_start_matches('.');
-    if runtime_module(name) {
+    if policy != ExtractionPolicy::Ordinary && runtime_module(name) {
         return Err(ReferenceRequired::RuntimeImport);
     }
     output.push(Import {
@@ -605,7 +622,10 @@ pub use import_resolution::{PythonImportResolution, ResolvedPythonImport, resolv
 
 mod graph;
 
-pub use graph::{PythonGraphFile, PythonGraphInput, PythonGraphRole, python_graph_facts};
+pub use graph::{
+    PythonGraphFile, PythonGraphInput, PythonGraphRole, python_graph_facts,
+    python_ordinary_graph_facts,
+};
 
 #[cfg(any(unix, windows))]
 mod sidecar;

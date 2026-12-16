@@ -427,3 +427,33 @@ fn sdk59_module_none_is_explicitly_unsupported_and_not_a_native_invalid_option()
             .any(|reason| reason.starts_with("SOURCE_CONFIGURATION_INVALID:6046:"))
     );
 }
+
+#[test]
+fn valid_target_preserves_module_and_cycle_diagnostic_order() {
+    // ts.parseJsonConfigFileContent with TypeScript 5.9.3 yields 6046 then
+    // 18000. Only 18003 (no inputs) is outside the producer's contract.
+    let files = BTreeMap::from([
+        ("/repo/src/main.ts".into(), "export const value = 2;".into()),
+        (
+            "/repo/tsconfig.json".into(),
+            r#"{"extends":"./base.json","compilerOptions":{"target":"ES2022"}}"#.into(),
+        ),
+        (
+            "/repo/base.json".into(),
+            r#"{"extends":"./base.json","compilerOptions":{"module":"BadModule"}}"#.into(),
+        ),
+    ]);
+    let result = inspect(
+        Rc::new(CaptureFs::new(files, false)),
+        "/repo/src/main.ts",
+        "/repo",
+    )
+    .unwrap();
+    let codes: Vec<_> = result
+        .reasons
+        .iter()
+        .filter_map(|s| s.strip_prefix("SOURCE_CONFIGURATION_INVALID:"))
+        .map(|s| s.split(':').next().unwrap())
+        .collect();
+    assert_eq!(codes, ["6046", "18000"]);
+}

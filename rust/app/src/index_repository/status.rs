@@ -9,8 +9,11 @@ use semctx_index_snapshot::{
 };
 use serde_json::{Value, json};
 
-use super::{EXTRACTOR_TIMEOUT, Failure, extractor, load_config};
+use super::{Failure, backend, load_config};
 use crate::semantic_slice::indexing::{IndexingSemantics, SemanticReadError};
+
+#[cfg(feature = "native-analysis-preview")]
+mod sql_edit;
 
 pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let tokens = args
@@ -69,9 +72,52 @@ pub(crate) fn mcp_report(root: &Path) -> Value {
     }
 }
 
+#[cfg(feature = "native-analysis-preview")]
+pub(super) enum LiveCapture {
+    Compiler {
+        inputs: Box<semctx_typescript_index::CapturedAnalysisInputs>,
+        model_paths: Vec<String>,
+    },
+    AuthoredSql(super::authored_sql::Replay),
+}
+
+#[cfg(feature = "native-analysis-preview")]
+impl LiveCapture {
+    // Called after the corresponding native replay. Names in the discovery
+    // ledger alone (e.g. legacy exclusions) are never a proof of coverage.
+    pub(super) fn v1_inputs(&self) -> std::collections::BTreeSet<&str> {
+        match self {
+            Self::Compiler {
+                inputs,
+                model_paths,
+            } => inputs.manifest["files"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|file| file["path"].as_str())
+                .chain(model_paths.iter().map(String::as_str))
+                .collect(),
+            Self::AuthoredSql(sql) => sql.input_paths().collect(),
+        }
+    }
+}
+
 pub(super) struct ObservedStatus {
     pub(super) report: Value,
     pub(super) semantic_input_hash: Option<String>,
+    #[cfg(feature = "native-analysis-preview")]
+    pub(super) capture: Option<LiveCapture>,
+}
+
+impl ObservedStatus {
+    fn diagnostic(report: Value, semantic_input_hash: Option<String>) -> Self {
+        Self {
+            report,
+            semantic_input_hash,
+            #[cfg(feature = "native-analysis-preview")]
+            capture: None,
+        }
+    }
 }
 
 pub(crate) fn observe(root: &Path) -> Result<Value, Failure> {
@@ -92,6 +138,24 @@ pub(super) fn observe_detailed(
     observe_inputs(root, ignore_stale_baseline, |_| {})
 }
 
+pub(super) fn require_unchanged(
+    root: &Path,
+    ignore_stale_baseline: bool,
+    before: &Value,
+    semantic: &str,
+) -> Result<(), Failure> {
+    let after = observe_detailed(root, ignore_stale_baseline)?;
+    if after.report != *before
+        || after.semantic_input_hash.as_deref().unwrap_or_default() != semantic
+    {
+        return Err(super::coded(
+            "GIT_ERROR",
+            "repository changed during native verification",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) struct GraphInputs {
     pub(crate) facts: Value,
     pub(crate) model: Value,
@@ -104,7 +168,7 @@ pub(crate) fn observe_graph(root: &Path) -> Result<(Value, Option<GraphInputs>),
     Ok((status.report, inputs))
 }
 
-fn observe_inputs(
+pub(super) fn observe_inputs(
     root: &Path,
     ignore_stale_baseline: bool,
     capture: impl FnOnce(GraphInputs),
@@ -117,14 +181,14 @@ fn observe_inputs(
                 .downcast_ref::<super::CodedFailure>()
                 .is_some_and(|error| error.code == "CONFIG_NOT_FOUND") =>
         {
-            return Ok(ObservedStatus {
-                report: unsealed(
+            return Ok(ObservedStatus::diagnostic(
+                unsealed(
                     "REPOSITORY_NOT_INITIALIZED",
                     "no .semctx/config.json: the repository was never set up",
                     Value::Null,
                 ),
-                semantic_input_hash: None,
-            });
+                None,
+            ));
         }
         Err(error) => return Err(error),
     };
@@ -132,10 +196,10 @@ fn observe_inputs(
         .map_err(|error| super::coded("GIT_ERROR", error))?;
     let (semantics, model) = match IndexingSemantics::read_with_model(&root) {
         Ok((semantics, _)) if semantics.stale_baseline && !ignore_stale_baseline => {
-            return Ok(ObservedStatus {
-                report: crate::index_read::stale_baseline_status(),
-                semantic_input_hash: None,
-            });
+            return Ok(ObservedStatus::diagnostic(
+                crate::index_read::stale_baseline_status(),
+                None,
+            ));
         }
         Ok(semantics) => semantics,
         Err(error) => match error.downcast_ref::<SemanticReadError>() {
@@ -147,10 +211,7 @@ fn observe_inputs(
                         report["explanation"][0]["remedy"] = Value::Null;
                     }
                 }
-                return Ok(ObservedStatus {
-                    report,
-                    semantic_input_hash: None,
-                });
+                return Ok(ObservedStatus::diagnostic(report, None));
             }
             None => return Err(error),
         },
@@ -159,26 +220,26 @@ fn observe_inputs(
     let snapshot =
         read_checkpointed_index_health_snapshot(&root).map_err(|error| format!("{error:?}"))?;
     let Some(raw) = snapshot.control_index_snapshot.as_deref() else {
-        return Ok(ObservedStatus {
-            report: unsealed(
+        return Ok(ObservedStatus::diagnostic(
+            unsealed(
                 "INDEX_SNAPSHOT_MISSING",
                 "the index carries no control snapshot (it predates sealing or was built without one)",
                 Value::Null,
             ),
             semantic_input_hash,
-        });
+        ));
     };
     let (indexed, plane_hash) = match binding(&snapshot, raw) {
         Ok(binding) => binding,
         Err(_) => {
-            return Ok(ObservedStatus {
-                report: unsealed(
+            return Ok(ObservedStatus::diagnostic(
+                unsealed(
                     "INDEX_SNAPSHOT_INVALID",
                     "a persisted index record is malformed or no longer bound to its index",
                     Value::Null,
                 ),
                 semantic_input_hash,
-            });
+            ));
         }
     };
     let Some(schema) = snapshot
@@ -187,36 +248,67 @@ fn observe_inputs(
         .and_then(|schema| schema.parse::<u64>().ok())
         .filter(|schema| *schema < (1 << 53))
     else {
-        return Ok(ObservedStatus {
-            report: unsealed(
+        return Ok(ObservedStatus::diagnostic(
+            unsealed(
                 "STORE_SCHEMA_UNAVAILABLE",
                 "the store schema version could not be read",
                 Value::Null,
             ),
             semantic_input_hash,
-        });
+        ));
     };
     let rows = match decode_repository_facts(snapshot.clone()) {
         Ok(rows) => rows,
         Err(_) => {
-            return Ok(ObservedStatus {
-                report: unsealed(
+            return Ok(ObservedStatus::diagnostic(
+                unsealed(
                     "INDEX_SNAPSHOT_INVALID",
                     "a persisted repository row is malformed",
                     Value::Null,
                 ),
                 semantic_input_hash,
-            });
+            ));
         }
     };
-    let request =
-        json!({"schemaVersion": 1, "operation": "capture", "config": config, "workers": "auto"});
-    let captured = semctx_typescript_index::capture_native_analysis_inputs(
-        &mut extractor()?,
-        &request,
-        EXTRACTOR_TIMEOUT,
-    )
-    .map_err(|error| super::coded("INVALID_TASK_INPUT", error))?;
+    #[cfg(feature = "native-analysis-preview")]
+    let sql = if ignore_stale_baseline {
+        None
+    } else {
+        sql_edit::scope(&root, &config, &git, &snapshot, &indexed)
+    };
+    #[cfg(feature = "native-analysis-preview")]
+    let authored = if config["version"] == 1
+        && sql.is_none()
+        && !ignore_stale_baseline
+        && (semantics.has_versioned_sources()
+            || indexed.inputs.semantic_model_hash != semantics.model_hash)
+        && !semctx_sql_index::legacy_sql_excluded_by_typescript(&root)
+    {
+        semctx_sql_index::observe_migration_inputs(&root, &config).ok()
+    } else {
+        None
+    };
+    let read = |config: Value| {
+        #[cfg(feature = "native-analysis-preview")]
+        if let Some(paths) = &sql {
+            return sql_edit::observe(&root, &config, paths).map(|hash| (hash, None));
+        }
+        #[cfg(feature = "native-analysis-preview")]
+        if let Some(inputs) = &authored {
+            if inputs["config"] != config {
+                return Err("SQL configuration changed during observation".into());
+            }
+            semctx_sql_index::revalidate_ordinary_local(&root, inputs)
+                .map_err(|e| e.to_string())?;
+            return semctx_sql_index::analysis_input_hash(inputs)
+                .map(|hash| (hash, None))
+                .map_err(|e| e.to_string());
+        }
+        let request = json!({"schemaVersion": 1, "operation": "capture", "config": config, "workers": "auto"});
+        backend::capture(&request).map(|capture| (capture.input_hash.clone(), Some(capture)))
+    };
+    let (input_hash, captured) =
+        read(config.clone()).map_err(|error| super::coded("INVALID_TASK_INPUT", error))?;
     let current = ObservedInputs {
         repository_root: root
             .to_str()
@@ -225,7 +317,7 @@ fn observe_inputs(
         head_commit: git.head_commit.clone(),
         repository_graph_hash: semctx_index_publication::repository_facts_hash(&rows)?,
         semantic_model_hash: semantics.model_hash.clone(),
-        analysis_input_hash: captured.input_hash.clone(),
+        analysis_input_hash: input_hash.clone(),
         working_diff_hash: git.working_diff_hash.clone(),
         plane_a_index_snapshot_hash: plane_hash,
         store_schema_version: schema,
@@ -234,19 +326,16 @@ fn observe_inputs(
     let attestation_set_hash = indexed.attestation_set_hash.clone();
     let seal = assemble_seal(&SealInput { current, indexed })
         .map_err(|error| format!("invalid control seal: {error:?}"))?;
-    let mut request_after = request;
-    request_after["config"] = load_config(&root)?;
-    let after = semctx_typescript_index::capture_native_analysis_inputs(
-        &mut extractor()?,
-        &request_after,
-        EXTRACTOR_TIMEOUT,
-    )
-    .map_err(|error| super::coded("GIT_ERROR", error))?;
+    let (after_hash, after) =
+        read(load_config(&root)?).map_err(|error| super::coded("GIT_ERROR", error))?;
     semantics
         .require_current(&root)
         .map_err(|error| super::coded("GIT_ERROR", error))?;
-    if after.input_hash != captured.input_hash
-        || after.request["discovery"]["candidates"] != captured.request["discovery"]["candidates"]
+    fn candidates(capture: &semctx_typescript_index::CapturedAnalysisInputs) -> &Value {
+        &capture.request["discovery"]["candidates"]
+    }
+    if after_hash != input_hash
+        || after.as_ref().map(candidates) != captured.as_ref().map(candidates)
         || semctx_index_publication::capture_index_git_state(&root)
             .map_err(|error| super::coded("GIT_ERROR", error))?
             != git
@@ -271,16 +360,64 @@ fn observe_inputs(
     .iter()
     .any(|key| seal[*key].is_null())
     {
-        return Ok(ObservedStatus {
-            report: unsealed(
+        return Ok(ObservedStatus::diagnostic(
+            unsealed(
                 "GIT_STATE_UNAVAILABLE",
                 "HEAD or the working diff could not be captured, at sealing time or now",
                 seal,
             ),
             semantic_input_hash,
-        });
+        ));
     }
     let report = crate::index_read::status_report(seal)?;
+    // SQL-only edits can explain a stale seal. They supply neither a compiler
+    // capture nor a graph to any decision requiring current evidence.
+    #[cfg(feature = "native-analysis-preview")]
+    if sql.is_some() || authored.is_some() && report["verdict"] != "FRESH" {
+        if report["verdict"] != "STALE" || report["canRunHighRiskControl"] != false {
+            return Err(super::coded(
+                "GIT_ERROR",
+                "expected a stale SQL observation",
+            ));
+        }
+        return Ok(ObservedStatus::diagnostic(report, semantic_input_hash));
+    }
+    #[cfg(feature = "native-analysis-preview")]
+    let live = if let Some(observation) = authored {
+        let verified = semantics
+            .authored_sql_capture(&root, &model, git.head_commit.as_deref())
+            .filter(|s| {
+                s["files"] == observation["files"] && s["candidates"] == observation["candidates"]
+            })
+            .and_then(|sources| {
+                super::authored_sql::Inputs {
+                    root: &root,
+                    config: &config,
+                    git: &git,
+                    semantics: &semantics,
+                    model: &model,
+                    sources: &sources,
+                }
+                .replay(&report["freshnessSeal"])
+                .ok()
+            });
+        let Some(proof) = verified else {
+            return Ok(ObservedStatus::diagnostic(
+                unsealed(
+                    "INDEX_SNAPSHOT_INVALID",
+                    "the authored SQL index could not be reproduced",
+                    Value::Null,
+                ),
+                semantic_input_hash,
+            ));
+        };
+        Some(LiveCapture::AuthoredSql(proof))
+    } else {
+        after.map(|captured| LiveCapture::Compiler {
+            inputs: Box::new(captured),
+            model_paths: semantics.versioned_paths().map(str::to_owned).collect(),
+        })
+    };
     // Keep graph projection bound to the exact inputs checked above, including the
     // versioned model rather than the mutable active-change pointer.
     capture(GraphInputs {
@@ -291,10 +428,17 @@ fn observe_inputs(
     Ok(ObservedStatus {
         report,
         semantic_input_hash,
+        // Move the last live capture into this observation only. The replay
+        // still checks the physical inputs and repeats compiler discovery.
+        #[cfg(feature = "native-analysis-preview")]
+        capture: live,
     })
 }
 
-fn binding(snapshot: &IndexHealthSnapshot, raw: &str) -> Result<(IndexedInputs, String), Failure> {
+pub(super) fn binding(
+    snapshot: &IndexHealthSnapshot,
+    raw: &str,
+) -> Result<(IndexedInputs, String), Failure> {
     let indexed: IndexedInputs = serde_json::from_str(raw)?;
     let plane: Value = serde_json::from_str(
         snapshot

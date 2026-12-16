@@ -1,8 +1,6 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::Duration;
 
 use semctx_cli_args::parse_args;
 use semctx_config_projection::{ConfigProjection, project_config};
@@ -14,12 +12,36 @@ use semctx_index_publication::{
 use semctx_index_write::{
     FirstIndexWorkspace, IndexSnapshot, SCHEMA_VERSION, capture_store_generation,
 };
-use semctx_typescript_index::{capture_native_analysis_inputs, extract_native_analysis};
 use serde_json::{Value, json};
 
 use crate::semantic_slice::indexing::IndexingSemantics;
 
 mod attestations;
+mod backend;
+#[cfg(feature = "native-analysis-preview")]
+mod runtime_files;
+pub(crate) use backend::has_extractor;
+
+#[cfg(feature = "native-analysis-preview")]
+pub(crate) fn inspect_private_analysis() -> Result<(), Failure> {
+    use std::io::{BufWriter, Read, Write};
+    const LIMIT: u64 = 32 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .lock()
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err("preview input exceeds limit".into());
+    }
+    let response = backend::pinned()?.serve(&serde_json::from_slice(&bytes)?)?;
+    let mut target = BufWriter::new(std::io::stdout().lock());
+    serde_json::to_writer(&mut target, &response)?;
+    target.flush()?;
+    Ok(())
+}
+#[cfg(feature = "native-analysis-preview")]
+mod authored_sql;
 pub(crate) mod health;
 mod record;
 pub(crate) mod status;
@@ -65,7 +87,6 @@ fn coded(code: &'static str, error: impl std::fmt::Display) -> Failure {
         message: error.to_string(),
     })
 }
-const EXTRACTOR_TIMEOUT: Duration = Duration::from_secs(300);
 const ISO_MILLISECONDS: &[time::format_description::BorrowedFormatItem<'static>] = time::macros::format_description!(
     "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
 );
@@ -80,12 +101,13 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         return None;
     }
     if !args.duplicate_flags().is_empty()
-        || args
-            .flags()
-            .iter()
-            .any(|(name, _)| !matches!(*name, "root" | "json" | "workers" | "record"))
+        || args.flags().iter().any(|(name, _)| {
+            !(matches!(*name, "root" | "json" | "workers" | "record")
+                || cfg!(feature = "native-analysis-preview") && *name == "allow-partial")
+        })
         || args.flags().iter().any(|(name, value)| {
-            *name == "record" && !matches!(value, semctx_cli_args::FlagValue::Present)
+            matches!(*name, "record" | "allow-partial")
+                && !matches!(value, semctx_cli_args::FlagValue::Present)
         })
     {
         return None;
@@ -106,6 +128,22 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         .flag_string("root")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
+    #[cfg(feature = "native-analysis-preview")]
+    if args.flag_bool("allow-partial") {
+        if args.flag_bool("record") || !args.flag_bool("json") {
+            return Some(failure(
+                "INVALID_TASK_INPUT",
+                "partial indexing requires --json and cannot record verification",
+            ));
+        }
+        return Some(match build_index(&root, workers, IndexMode::Navigation) {
+            Ok((payload, _, _, _)) => {
+                println!("{payload}");
+                0
+            }
+            Err(error) => failure("INVALID_TASK_INPUT", &error.to_string()),
+        });
+    }
     if args.flag_bool("record") {
         return Some(record::recover(&root, workers, args.flag_bool("json")));
     }
@@ -137,6 +175,22 @@ pub(crate) fn load_config_json(root: &Path) -> Option<Value> {
     load_config(root).ok()
 }
 
+// The ordinary SQL and Markdown readers call project_workspace_config,
+// which requires v1. Avoid their full Git observations on ordinary v2 reads.
+// The general reader still obtains its own canonical root, config and seal.
+#[cfg(feature = "native-analysis-preview")]
+pub(crate) fn ordinary_v2_globs(root: &Path) -> bool {
+    !cfg!(any(
+        feature = "python-index-preview",
+        feature = "sql-python-first-record-preview",
+        feature = "windows-python-markdown-read-proof"
+    )) && load_config_json(root).is_some_and(|config| {
+        config["version"] == 2
+            && config["selectionMode"] == "globs-v1"
+            && config.get("analysisProfile").is_none()
+    })
+}
+
 fn load_config(root: &Path) -> Result<Value, Failure> {
     let source =
         crate::cli_readiness_refusal::read_config(&root.join(".semctx")).map_err(|error| {
@@ -158,30 +212,6 @@ fn load_config(root: &Path) -> Result<Value, Failure> {
     let mut config = config.into_json();
     config["repositoryRoot"] = json!(root);
     Ok(config)
-}
-
-pub(crate) fn has_extractor() -> bool {
-    extractor().is_ok_and(|command| Path::new(command.get_program()).is_file())
-}
-
-fn extractor() -> Result<Command, Failure> {
-    let executable = std::env::current_exe()?;
-    let executable = std::fs::canonicalize(&executable).unwrap_or(executable);
-    let directory = executable
-        .parent()
-        .ok_or("cannot locate the TypeScript indexer")?;
-    let mut command = Command::new(directory.join(format!(
-        "semctx-typescript-indexer{}",
-        std::env::consts::EXE_SUFFIX
-    )));
-    command.current_dir(directory);
-    for (name, _) in std::env::vars_os() {
-        let upper = name.to_string_lossy().to_ascii_uppercase();
-        if upper == "NODE_OPTIONS" || upper == "BUN_CONFIG_FILE" || upper.starts_with("BUN_") {
-            command.env_remove(name);
-        }
-    }
-    Ok(command)
 }
 
 fn fallback_language(rel_path: &str) -> &'static str {
@@ -254,6 +284,102 @@ fn index_with_discovery(
     root: &Path,
     workers: Value,
 ) -> Result<(Value, bool, Value, Value), Failure> {
+    build_index(root, workers, IndexMode::Ordinary)
+}
+
+#[derive(PartialEq)]
+enum IndexMode {
+    Ordinary,
+    Navigation,
+    Record,
+}
+
+#[cfg(feature = "native-analysis-preview")]
+fn recordable_compiler_scopes(sidecar: &Value) -> bool {
+    // Successful extraction and an admitted verification capability are
+    // different. Structural JS and NodeNext observations may inform navigation
+    // but cannot establish a verification baseline, even on an empty diff.
+    let Some(profiles) = sidecar["capabilityProfiles"].as_array() else {
+        return false;
+    };
+    let mut admitted = BTreeMap::new();
+    for profile in profiles {
+        let scope = &profile["scope"];
+        let resolution = match scope["language"].as_str() {
+            Some("typescript") => "typescript-static-r0-v1",
+            Some("javascript") => "javascript-static-r0-v1",
+            _ => continue,
+        };
+        let Some(key) = scope["selectedPathSetDigest"].as_str() else {
+            return false;
+        };
+        if profile["completenessClaim"] != "producer-declared"
+            || profile["resolutionSemantics"] != resolution
+            || profile["producer"].is_null()
+        {
+            return false;
+        }
+        let value = (scope, &profile["producer"]);
+        if admitted
+            .insert(key, value)
+            .is_some_and(|prev| prev != value)
+        {
+            return false;
+        }
+    }
+    sidecar["discoveryLedger"]
+        .as_array()
+        .is_some_and(|entries| {
+            entries
+                .iter()
+                .filter(|e| e["selectionDecision"] == "selected")
+                .all(|entry| {
+                    let scope = &entry["scope"];
+                    !matches!(
+                        scope["language"].as_str(),
+                        Some("javascript" | "typescript")
+                    ) || scope["selectedPathSetDigest"]
+                        .as_str()
+                        .and_then(|k| admitted.get(k))
+                        == Some(&(scope, &entry["selectedProducer"]))
+                })
+        })
+}
+
+fn require_recordable_sources(sidecar: &Value, _workspace: &Value) -> Result<(), Failure> {
+    #[cfg(feature = "native-analysis-preview")]
+    if sidecar["ordinaryMixed"] == true
+        && (!recordable_compiler_scopes(sidecar)
+            || _workspace["diagnostics"]
+                .as_array()
+                .is_none_or(|rows| !rows.is_empty()))
+    {
+        return Err(coded(
+            "INVALID_TASK_INPUT",
+            "incomplete ordinary sources cannot record verification",
+        ));
+    }
+    if sidecar["ordinaryMixed"] == true
+        && sidecar["discoveryLedger"].as_array().is_none_or(|entries| {
+            entries
+                .iter()
+                .any(|e| e["selectionDecision"] == "selected" && e["analysisOutcome"] != "analyzed")
+        })
+    {
+        return Err(coded(
+            "INVALID_TASK_INPUT",
+            "incomplete ordinary sources cannot record verification",
+        ));
+    }
+    Ok(())
+}
+
+fn build_index(
+    root: &Path,
+    workers: Value,
+    mode: IndexMode,
+) -> Result<(Value, bool, Value, Value), Failure> {
+    let partial = mode == IndexMode::Navigation;
     let root = canonical_repository_path(root)?;
     let anchor = FirstIndexWorkspace::from_root(&root)?;
     let config = load_config(&root)?;
@@ -264,6 +390,26 @@ fn index_with_discovery(
         Ok(_) => Some(capture_store_generation(&database)?),
     };
     let qualified = config["version"] == 2 && config["selectionMode"] == "qualified-static-v1";
+    if partial
+        && (config["version"] != 2
+            || config["selectionMode"] != "globs-v1"
+            || generation.as_ref().is_some_and(|g| {
+                !g.metadata().contains_key("native_partial_index_v1")
+                    || g.metadata().contains_key("control_index_snapshot_v1")
+            }))
+    {
+        return Err(
+            "partial indexing requires ordinary version 2 and a new or explicitly partial store"
+                .into(),
+        );
+    }
+    #[cfg(feature = "native-analysis-preview")]
+    if qualified {
+        return Err(coded(
+            "INVALID_TASK_INPUT",
+            "qualified analysis is unavailable in the native preview",
+        ));
+    }
     let generation = if qualified {
         if generation.is_none() {
             anchor.publish_pristine_if(|| Ok(()))?;
@@ -274,8 +420,12 @@ fn index_with_discovery(
     } else {
         generation
     };
+    #[cfg(not(feature = "native-analysis-preview"))]
     let semantics =
         IndexingSemantics::read(&root).map_err(|error| coded("CONFIG_INVALID", error))?;
+    #[cfg(feature = "native-analysis-preview")]
+    let (semantics, model) = IndexingSemantics::read_with_model(&root)
+        .map_err(|error| coded("CONFIG_INVALID", error))?;
     let git = capture_index_git_state(&root).map_err(|error| coded("GIT_ERROR", error))?;
     let attestation_hash = attestations::set_hash(
         generation
@@ -283,12 +433,43 @@ fn index_with_discovery(
             .and_then(|generation| generation.metadata().get("control_attestation_index_v1"))
             .map(String::as_str),
     )?;
-    let request =
-        json!({"schemaVersion": 1, "operation": "capture", "config": config, "workers": workers});
-    let captured = capture_native_analysis_inputs(&mut extractor()?, &request, EXTRACTOR_TIMEOUT)
-        .map_err(|error| coded("INVALID_TASK_INPUT", error))?;
-    let analysis = extract_native_analysis(&mut extractor()?, &captured.request, EXTRACTOR_TIMEOUT)
-        .map_err(|error| coded("INVALID_TASK_INPUT", error))?;
+    #[cfg(feature = "native-analysis-preview")]
+    if mode != IndexMode::Navigation
+        && config["version"] == 1
+        && semantics.has_versioned_sources()
+        && !semctx_sql_index::legacy_sql_excluded_by_typescript(&root)
+        && let Ok(selection) = semctx_sql_index::observe_migration_inputs(&root, &config)
+    {
+        if mode == IndexMode::Record {
+            return Err(coded(
+                "INVALID_TASK_INPUT",
+                "the authored SQL preview cannot record verification",
+            ));
+        }
+        let sources = semantics.authored_sql_capture(&root, &model, git.head_commit.as_deref())
+            .filter(|s| s["files"] == selection["files"] && s["candidates"] == selection["candidates"])
+            .ok_or_else(|| coded("INVALID_TASK_INPUT",
+                "SQL v1 requires the default configuration, committed migrations and semantic files, a clean checkout and no verification baseline"))?;
+        let input = authored_sql::Inputs {
+            root: &root,
+            config: &config,
+            git: &git,
+            semantics: &semantics,
+            model: &model,
+            sources: &sources,
+        };
+        let payload = input.publish(&anchor, generation.as_ref(), workers)?;
+        let inventory = json!({"files":sources["files"],"candidates":sources["candidates"]});
+        return Ok((payload, false, config, inventory));
+    }
+    let request = json!({"schemaVersion": 1, "operation": if partial {"capture-partial"}else{"capture"}, "config": config, "workers": workers});
+    let captured =
+        backend::capture(&request).map_err(|error| coded("INVALID_TASK_INPUT", error))?;
+    let analysis =
+        backend::extract(&captured.request).map_err(|error| coded("INVALID_TASK_INPUT", error))?;
+    if mode == IndexMode::Record {
+        require_recordable_sources(&analysis.sidecar, &analysis.workspace)?;
+    }
     let captured_at = time::OffsetDateTime::now_utc().format(ISO_MILLISECONDS)?;
     let plane = prepare_plane_a_with_head(
         &analysis.rows,
@@ -342,7 +523,16 @@ fn index_with_discovery(
     )
     .map_err(|error| format!("invalid control publication: {error:?}"))?;
     let mut metadata = plane.metadata;
-    metadata.extend(control.metadata);
+    if partial {
+        // Never install a control snapshot for a navigation-only index.
+        // In particular, even an older client cannot use it to authorize work.
+        metadata.insert(
+            "native_partial_index_v1".into(),
+            captured.input_hash.clone(),
+        );
+    } else {
+        metadata.extend(control.metadata);
+    }
     if qualified {
         metadata.insert("qualified_analysis_build_v1".into(), "complete".into());
     }
@@ -350,10 +540,9 @@ fn index_with_discovery(
     snapshot["metadata"] = json!(metadata);
     let snapshot: IndexSnapshot = serde_json::from_value(snapshot)?;
     let validate = |stage: Option<&Path>| -> Result<(), Failure> {
-        let current =
-            capture_native_analysis_inputs(&mut extractor()?, &request, EXTRACTOR_TIMEOUT)
-                .map_err(|error| coded("GIT_ERROR", error))?;
+        let current = backend::capture(&request).map_err(|error| coded("GIT_ERROR", error))?;
         if current.input_hash != captured.input_hash
+            || (cfg!(feature = "native-analysis-preview") && current.request != captured.request)
             || current.request["discovery"]["candidates"]
                 != captured.request["discovery"]["candidates"]
         {
@@ -362,10 +551,9 @@ fn index_with_discovery(
                 "analysis inputs changed while the index was being built",
             ));
         }
-        let checked =
-            extract_native_analysis(&mut extractor()?, &current.request, EXTRACTOR_TIMEOUT)
-                .map_err(|error| coded("GIT_ERROR", error))?;
-        if checked.workspace != analysis.workspace {
+        let checked = backend::workspace(&current, &analysis.rows)
+            .map_err(|error| coded("GIT_ERROR", error))?;
+        if checked != analysis.workspace {
             return Err(coded(
                 "GIT_ERROR",
                 "workspace projection changed while the index was being built",
@@ -397,14 +585,48 @@ fn index_with_discovery(
         Some(generation) => {
             anchor.replace_existing_if(&generation, &snapshot, || validate(None))?
         }
-        None => anchor.publish_first_if(&snapshot, |stage| validate(Some(stage)))?,
+        None => {
+            anchor.publish_first_if(&snapshot, |stage| validate(Some(stage)))?;
+            #[cfg(feature = "native-analysis-preview")]
+            if mode == IndexMode::Ordinary
+                && config["version"] == 2
+                && config["selectionMode"] == "globs-v1"
+            {
+                runtime_files::initialize(&anchor);
+            }
+        }
     }
-    let payload = payload(
+    let mut payload = payload(
         &analysis.rows,
         &analysis.references,
         &control.seal,
         &analysis.parallelism,
     )?;
+    if partial {
+        payload["freshnessSeal"] = Value::Null;
+        payload["partial"] = json!(true);
+        payload["canRunHighRiskControl"] = json!(false);
+    }
+    if partial || analysis.sidecar["ordinaryMixed"] == true {
+        let mut counts = health::partial_coverage(&analysis.discovery_ledger);
+        if partial {
+            payload["coverage"] = counts;
+        } else {
+            // Health also evaluates capabilities and provenance. Do not copy
+            // the navigation-only verdict into an ordinary index.
+            counts
+                .as_object_mut()
+                .ok_or("missing source counts")?
+                .remove("status");
+            payload["sourceOutcomes"] = counts;
+        }
+        payload["limitations"]=json!(analysis.discovery_ledger.iter().filter(|row|
+            row["selectionDecision"]=="selected" && (row["analysisOutcome"]!="analyzed" ||
+            row["analysisReasons"].as_array().is_some_and(|reasons| !reasons.is_empty())))
+            .map(|r|json!({"subject":r["candidateIdentity"],"outcome":r["analysisOutcome"],"reasons":r["analysisReasons"]})).collect::<Vec<_>>());
+        payload["workspaceDiagnostics"] = analysis.workspace["diagnostics"].clone();
+        payload["analysisInputHash"] = json!(captured.input_hash);
+    }
     let discovery = captured.request["discovery"].clone();
     Ok((payload, semantics.stale_baseline, config, discovery))
 }

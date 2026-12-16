@@ -1,0 +1,149 @@
+name: Native analysis comparison
+
+on:
+  workflow_call:
+
+permissions: {}
+
+concurrency:
+  group: native-analysis-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    name: Compare ordinary analysis (${{ matrix.target }})
+    permissions:
+      contents: read
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x64
+            extension: tar.gz
+            sha: 77b42e59755c9817e323e50f6d6ff82e351707141e0cc1a0d8c1141ab58cdcda
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+            extension: tar.gz
+            sha: 95feedbba4542b804856d3cc24d595bba3a4293906f586e5e9d2765e52da1f90
+          - os: windows-latest
+            target: win32-x64
+            extension: zip
+            sha: e1caeb4bb3864fe6a52e6f07a623c867d1541518965727c36d4970612ae0dc50
+    runs-on: ${{ matrix.os }}
+    env:
+      GOPORT_LIB_PARSE_SNAPSHOT: "0"
+      GOPORT_LIB_SNAPSHOT: "0"
+      TARGET: ${{ matrix.target }}
+      EXTENSION: ${{ matrix.extension }}
+      EXPECTED_SHA: ${{ matrix.sha }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: "3.13"
+      - name: Fetch and check the frozen 0.5.3 reference
+        run: |
+          set -euo pipefail
+          archive="semctx-v0.5.3-$TARGET.$EXTENSION"
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 "https://github.com/hoklims/semctx/releases/download/v0.5.3/$archive" -o "$archive"
+          python -c 'import hashlib, os, pathlib, sys
+          if hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest() != os.environ["EXPECTED_SHA"]:
+              raise SystemExit("reference digest mismatch")' "$archive"
+          mkdir reference
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            "$SYSTEMROOT/System32/tar.exe" -xf "$archive" -C reference
+          else
+            /usr/bin/tar -xzf "$archive" -C reference
+          fi
+      - name: Build the Rust compiler and pin its bytes into the private CLI
+        id: preview
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.95.0 --profile minimal
+          app_features="native-analysis-preview"
+          compiler_features=""
+          case "$TARGET" in
+            linux-arm64)
+              test "$(uname -m)" = aarch64 || test "$(uname -m)" = arm64
+              app_features="native-analysis-arm-sha2"
+              compiler_features="native-analysis-arm-sha2"
+              ;;
+          esac
+          cargo +1.95.0 build --release --locked --manifest-path tools/rust-ts-r0/Cargo.toml --bin semctx-r0-probe --features="$compiler_features"
+          ext=""
+          distribution="distribution-unix"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            ext=".exe"
+            distribution="distribution-windows"
+          fi
+          app_features="$distribution,$app_features"
+          SEMCTX_NATIVE_COMPILER_SHA256="$(python -c 'import hashlib,pathlib,sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "tools/rust-ts-r0/target/release/semctx-r0-probe$ext")"
+          export SEMCTX_NATIVE_COMPILER_SHA256
+          SEMCTX_PINNED_RUST_BUILD_INPUT="$(python -c 'import pathlib; print(pathlib.Path("packages/rust-analyzer/vendor").resolve(strict=True))')"
+          export SEMCTX_PINNED_RUST_BUILD_INPUT
+          printf 'features=%s\ncompiler=%s\ngrammar=%s\n' "$app_features" "$SEMCTX_NATIVE_COMPILER_SHA256" "$SEMCTX_PINNED_RUST_BUILD_INPUT" >> "$GITHUB_OUTPUT"
+          cargo +1.95.0 build --release --locked --manifest-path rust/app/Cargo.toml --features "$app_features" --bin semctx
+          # Reuse the CLI target directory to avoid rebuilding Wasmtime for each test binary.
+          cargo +1.95.0 test --release --locked --manifest-path rust/app/Cargo.toml --features "$app_features" --bin semctx --test task_create --test change_lists --test change_inspect -- --test-threads=3
+          cargo +1.95.0 test --release --locked --manifest-path rust/typescript-index/Cargo.toml --target-dir rust/app/target --features partial-rust --lib --test preview_protocol -- --test-threads=3
+          cargo +1.95.0 test --release --locked --manifest-path rust/rust-extract/Cargo.toml --target-dir rust/app/target --package semctx-rust-extract --features pinned-wasm --lib --test frozen_input --test recorded_extraction -- --test-threads=3
+          cargo +1.95.0 test --release --locked --manifest-path rust/context-pack/Cargo.toml --target-dir rust/app/target --lib
+      - name: Exercise CLI and MCP in a new Rust-only bundle
+        run: |
+          set -euo pipefail
+          cargo +1.95.0 build --release --locked --manifest-path tools/qualification/Cargo.toml --target-dir rust/app/target --bin semctx-qualification
+          python -B rust/typescript-index/examples/qualify_bundle.py "$TARGET" "$RUNNER_TEMP/rehearsal"
+      - name: Check the preview index against the rehearsed bundle
+        env:
+          APP_FEATURES: ${{ steps.preview.outputs.features }}
+          SEMCTX_NATIVE_COMPILER_SHA256: ${{ steps.preview.outputs.compiler }}
+          SEMCTX_PINNED_RUST_BUILD_INPUT: ${{ steps.preview.outputs.grammar }}
+        run: |
+          set -euo pipefail
+          export SEMCTX_PREVIEW_TEST_BUNDLE="$RUNNER_TEMP/rehearsal/bin"
+          cargo +1.95.0 test --release --locked --manifest-path rust/app/Cargo.toml --features "$APP_FEATURES" --test index_repository -- --list > "$RUNNER_TEMP/rehearsal/index-repository.list"
+          cargo +1.95.0 test --release --locked --manifest-path rust/app/Cargo.toml --features "$APP_FEATURES" --test index_repository verify::native_preview:: -- --test-threads=3 | tee "$RUNNER_TEMP/rehearsal/index-repository.log"
+          python -B rust/typescript-index/examples/qualify_bundle.py "$TARGET" "$RUNNER_TEMP/rehearsal" --check-index-tests
+          git diff --exit-code HEAD
+      - name: Compare ordinary inputs, syntax errors, changed assets and 150-file workloads
+        run: |
+          set -euo pipefail
+          ext=""
+          if [[ "$RUNNER_OS" == Windows ]]; then ext=".exe"; fi
+          python -B rust/typescript-index/examples/check_ordinary.py --volume \
+            --native-cli "rust/app/target/release/semctx$ext" \
+            "$RUNNER_TEMP/reference/bin/semctx$ext" "$RUNNER_TEMP/observations"
+      - name: Compare both SQLite stores on the complete checked-out Semctx revision
+        run: |
+          set -euo pipefail
+          ext=""
+          if [[ "$RUNNER_OS" == Windows ]]; then ext=".exe"; fi
+          python -B rust/typescript-index/examples/check_self.py \
+            "$RUNNER_TEMP/reference/bin/semctx$ext" "rust/app/target/release/semctx$ext" \
+            "$RUNNER_TEMP/observations/self"
+      - name: Summarize navigation, refusals and end-to-end timings
+        run: |
+          set -euo pipefail
+          python -B rust/typescript-index/examples/test_usage_report.py
+          python -B rust/typescript-index/examples/usage_report.py "$RUNNER_TEMP/observations" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Preserve the measured differences
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-comparison-${{ matrix.target }}
+          path: |
+            ${{ runner.temp }}/rehearsal/observations/
+            ${{ runner.temp }}/rehearsal/index-repository.list
+            ${{ runner.temp }}/rehearsal/index-repository.log
+            ${{ runner.temp }}/observations/*.json
+            ${{ runner.temp }}/observations/self/self.json
+          if-no-files-found: error

@@ -35,6 +35,21 @@ pub(super) fn publish_baseline(
     verdict: &str,
     seal_before: &Value,
 ) -> Result<String, Failure> {
+    #[cfg(feature = "native-analysis-preview")]
+    {
+        let snapshot = semctx_index_snapshot::read_checkpointed_index_health_snapshot(root)
+            .map_err(|e| coded("STORE_ERROR", format!("{e:?}")))?;
+        if let Some(raw) = snapshot.plane_a_index_snapshot.as_deref() {
+            let plane: Value = serde_json::from_str(raw)?;
+            if plane["sidecar"]["partial"] == true {
+                return Err(coded(
+                    "INVALID_TASK_INPUT",
+                    "navigation indexes cannot record verification",
+                ));
+            }
+            super::super::require_recordable_sources(&plane["sidecar"], &plane["workspace"])?;
+        }
+    }
     let analyzed_source_hash = fingerprint_verification_source(resolved_head, resolved_diff);
     let after_git =
         capture_recordable_verification_git_state(root).map_err(map_recordable_error)?;
@@ -46,7 +61,18 @@ pub(super) fn publish_baseline(
             "working tree changed while verifying; retry semctx verify diff --record",
         ));
     }
-    let current_status = status::observe(root)?;
+    let observation = status::observe_detailed(root, false)?;
+    #[cfg(feature = "native-analysis-preview")]
+    if !matches!(
+        observation.capture,
+        Some(status::LiveCapture::Compiler { .. })
+    ) {
+        return Err(coded(
+            "INVALID_TASK_INPUT",
+            "native verification recording requires a current compiler capture",
+        ));
+    }
+    let current_status = observation.report;
     if &current_status["freshnessSeal"] != seal_before {
         return Err(coded(
             "STORE_ERROR",

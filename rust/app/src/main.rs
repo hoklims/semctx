@@ -112,6 +112,14 @@ use std::process;
 fn main() {
     let started = std::time::Instant::now();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    #[cfg(feature = "native-analysis-preview")]
+    if matches!(args.as_slice(), [name] if name == "--inspect-native-analysis-request") {
+        if let Err(error) = index_repository::inspect_private_analysis() {
+            eprintln!("{error}");
+            process::exit(1);
+        }
+        return;
+    }
     if let Some(code) = status_budget::worker(&args) {
         process::exit(code);
     }

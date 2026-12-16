@@ -311,9 +311,18 @@ Each rule maps a **condition** to a **severity** and a **tier**:
 | `contract_changed_without_test` | warn / advisory |
 | `contradiction_unresolved` | warn / advisory |
 
-`analysis_scope_incomplete` and `index_binding_stale` are raised by verification preflights over the
-whole analysis rather than by a rule over impacted nodes; they are not configurable here and always
-report as `block` / `strict`.
+Verification also checks whether the index and its analysis cover the change.
+These checks run independently of `blockingRules`. Their findings depend on
+what Semctx can establish about the selected paths.
+
+| Finding | Condition | Severity / tier |
+| --- | --- | --- |
+| `index_binding_stale` | The index cannot be tied to the source state under review. | block / strict |
+| `analysis_scope_incomplete` | A selected changed path lacks usable analysis, for example because analysis failed or the language is unsupported. | block / strict |
+| `analysis_scope_incomplete` | The path was analyzed, but the analyzer cannot establish that all relevant relationships were found. | warn / advisory |
+
+Check the severity and affected paths on each finding. A warning about partial
+coverage can coexist with a blocking finding elsewhere in the same report.
 
 - **strict** tier → `BLOCK` (fails a `--fail-on block` gate). Meant to be rare and actionable.
 - **advisory** tier → `WARN` (never fails by default).

@@ -119,9 +119,8 @@ fn windows_verified_close_cutoff_and_identified_pointer_clear() -> io::Result<()
     let stored = fs::read(&database)?;
     let before_entries = fs::read_dir(&workspace)?.count();
 
-    let model = super::super::ObservedModel::read(&root)
-        .ok()
-        .expect("fixture semantic model is readable");
+    let model =
+        super::super::ObservedModel::read(&root).expect("fixture semantic model is readable");
     let reached = Cell::new(false);
     let result = publish_closing_contract(
         &root,

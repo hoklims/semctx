@@ -378,7 +378,7 @@ fn counted_oracle_step_is_wired_and_required_in_ci() {
         .split_once("\n  tools-ts7-oracles:\n")
         .unwrap()
         .1
-        .split_once("\n  semctx-required:\n")
+        .split_once("\n  native-preview:\n")
         .unwrap()
         .0;
     let required = ci.split_once("\n  semctx-required:\n").unwrap().1;
@@ -394,6 +394,8 @@ fn counted_oracle_step_is_wired_and_required_in_ci() {
     assert!(required.contains(
         "require_if_enabled \"tools-ts7-oracles\" \"$RUN_TOOLS_TS7\" \"$TOOLS_TS7_ORACLES_RESULT\""
     ));
+    assert!(required.contains("- native-preview\n"));
+    assert!(required.contains("PREVIEW_RESULT: ${{ needs.native-preview.result }}"));
 }
 
 #[path = "rust_product/oracle_receipts.rs"]

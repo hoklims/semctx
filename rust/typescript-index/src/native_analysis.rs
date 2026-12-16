@@ -1,9 +1,9 @@
-use crate::build_claims;
+use crate::claims::projected_claims;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs::File;
-use std::io::{Read, Seek};
+use std::io::{BufWriter, Read, Seek, Write};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
@@ -67,10 +67,14 @@ pub fn extract_native_analysis(
     let output = invoke(command, request, timeout)?;
     let response: Response = serde_json::from_slice(&output)
         .map_err(|error| format!("invalid extractor response: {error}"))?;
+    decoded_analysis(response, false)
+}
+
+fn decoded_analysis(response: Response, bound_sources: bool) -> Result<ExtractedAnalysis, String> {
     if response.schema_version != 1 {
         return Err("invalid extractor response: schema version".into());
     }
-    let claims = build_claims(&response.analysis.graph)?;
+    let claims = projected_claims(&response.analysis.graph, bound_sources)?;
     Ok(ExtractedAnalysis {
         rows: json!({
             "graph": response.analysis.graph,
@@ -93,6 +97,13 @@ pub fn capture_native_analysis_inputs(
     let output = invoke(command, request, timeout)?;
     let response: CaptureResponse = serde_json::from_slice(&output)
         .map_err(|error| format!("invalid input capture response: {error}"))?;
+    decoded_capture(response, request)
+}
+
+fn decoded_capture(
+    response: CaptureResponse,
+    request: &Value,
+) -> Result<CapturedAnalysisInputs, String> {
     let inputs = response.analysis_inputs;
     let expected_domain = if request["config"]["version"] == 2
         && request["config"]["selectionMode"] == "qualified-static-v1"
@@ -127,9 +138,87 @@ pub fn capture_native_analysis_inputs(
     })
 }
 
+/// Private in-process adapter. The caller supplies the compiler identity
+/// embedded in its own build, never a value read from the index.
+pub struct PinnedPreview {
+    bundle: std::path::PathBuf,
+    compiler: String,
+}
+
+impl PinnedPreview {
+    pub fn new(bundle: std::path::PathBuf, sha256: &str) -> Result<Self, String> {
+        if sha256.len() != 64 || !sha256.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err("expected a build-time native compiler SHA-256".into());
+        }
+        Ok(Self {
+            bundle,
+            compiler: format!("sha256:{}", sha256.to_ascii_lowercase()),
+        })
+    }
+
+    pub fn identity(&self) -> &str {
+        &self.compiler
+    }
+
+    pub fn available(&self) -> bool {
+        crate::preview::preview_assets(&self.bundle)
+            .and_then(|assets| crate::preview::compiler_digest(&assets.compiler))
+            .is_ok_and(|digest| digest == self.compiler)
+    }
+
+    pub fn serve(&self, request: &Value) -> Result<Value, String> {
+        crate::protocol::process(request, &self.bundle, Some(self.identity()))
+    }
+
+    pub fn capture(&self, request: &Value) -> Result<CapturedAnalysisInputs, String> {
+        let response = serde_json::from_value(self.serve(request)?).map_err(|e| e.to_string())?;
+        decoded_capture(response, request)
+    }
+
+    pub fn extract(&self, request: &Value) -> Result<ExtractedAnalysis, String> {
+        let response = serde_json::from_value(self.serve(request)?).map_err(|e| e.to_string())?;
+        decoded_analysis(response, true)
+    }
+
+    pub fn reproject_workspace(
+        &self,
+        current: &CapturedAnalysisInputs,
+        rows: &Value,
+    ) -> Result<Value, String> {
+        let binding = &current.manifest["nativePreview"];
+        if binding["compiler"] != self.compiler || current.request["nativePreview"] != *binding {
+            return Err("native workspace binding changed".into());
+        }
+        let package = match binding.get("package") {
+            Some(Value::Null) => None,
+            Some(Value::String(name)) => Some(name.as_str()),
+            _ => return Err("missing native package identity".into()),
+        };
+        let nodes = rows["graph"]["nodes"]
+            .as_array()
+            .ok_or("missing native graph")?;
+        let mut repos = nodes.iter().filter(|n| n["kind"] == "repository");
+        let id = repos
+            .next()
+            .and_then(|n| n["id"].as_str())
+            .ok_or("missing repository identity")?;
+        if repos.next().is_some() {
+            return Err("ambiguous repository identity".into());
+        }
+        if binding["partial"] == true || binding["mixed"] == true {
+            return crate::protocol::workspace::project(id, &binding["layout"], rows);
+        }
+        crate::preview::workspace_projection(id, package, rows)
+    }
+}
+
 fn invoke(command: &mut Command, request: &Value, timeout: Duration) -> Result<Vec<u8>, String> {
     let mut input = tempfile::tempfile().map_err(|error| error.to_string())?;
-    serde_json::to_writer(&input, request).map_err(|error| error.to_string())?;
+    {
+        let mut writer = BufWriter::new(&input);
+        serde_json::to_writer(&mut writer, request).map_err(|error| error.to_string())?;
+        writer.flush().map_err(|error| error.to_string())?;
+    }
     input.rewind().map_err(|error| error.to_string())?;
     let mut output = tempfile::tempfile().map_err(|error| error.to_string())?;
     let mut diagnostic = tempfile::tempfile().map_err(|error| error.to_string())?;

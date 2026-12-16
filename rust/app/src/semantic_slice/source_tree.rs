@@ -1,6 +1,9 @@
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
+#[cfg(feature = "native-only")]
+pub(crate) mod changes;
+
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
