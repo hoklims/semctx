@@ -574,16 +574,17 @@ pub(super) fn observe_with_status_mode(
         (health.compiler_reproduced, before.capture.as_ref())
     {
         // The compiler replay just completed a full live post-extraction
-        // discovery and compiler digest check matching `inputs`. Re-verify
-        // config, Git state, semantic inputs, snapshot, and seal equality
-        // without repeating two more compiler discovery spawns.
+        // discovery and compiler digest check matching `inputs`. Revalidate
+        // the physical inputs (including Git-ignored sources), config, Git
+        // state, semantic inputs, snapshot, and seal equality without
+        // repeating two more compiler discovery spawns.
         status::require_unchanged_after_compiler_replay(
             &root,
             ignore_stale_baseline,
             &before.report,
             before.semantic_input_hash.as_deref().unwrap_or_default(),
             &config,
-            &inputs.input_hash,
+            inputs,
         )?;
     } else {
         // A commit, edit or semantic change during a compiler replay must

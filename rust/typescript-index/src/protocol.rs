@@ -2,7 +2,7 @@
 //! This is an ordinary observation, not an admission for qualified-static-v1.
 use crate::{
     CapturedSources,
-    acquire::{normal_root, retain_discovery},
+    acquire::{normal_root, retain_discovery, verify_physical_inventory},
     analyze::run_compiler,
     preview::{PreviewAssets, compiler_digest, preview_assets, workspace_projection},
     project_batch,
@@ -134,6 +134,76 @@ fn nested_workspace_capture_requires_a_selected_typescript_descendant() {
             "{manifest} {path}"
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn revalidate_captured_catches_gitignored_edits_additions_and_deletions_without_compiler() {
+    let bundle = tempfile::tempdir().unwrap();
+    std::fs::write(bundle.path().join("case-mode"), "case-sensitive").unwrap();
+
+    let repo = tempfile::tempdir().unwrap();
+    let root = normal_root(repo.path().canonicalize().unwrap()).unwrap();
+    std::fs::write(root.join(".gitignore"), "ignored.ts\nextra.py\n").unwrap();
+    std::fs::write(root.join("README.txt"), "notes\n").unwrap();
+    let source = "export const value = 1;\n";
+    std::fs::write(root.join("ignored.ts"), source).unwrap();
+
+    let mut config: Value = serde_json::from_str(include_str!(
+        "../../../packages/core/src/config-defaults-v1.json"
+    ))
+    .unwrap();
+    config["repositoryRoot"] = json!(root);
+    let pin = format!("sha256:{}", "a".repeat(64));
+    // In v1, `.gitignore` matches the default `".git"` exclude substring and is
+    // omitted from `candidates` by `repository_discovery`, while `README.txt`
+    // and `ignored.ts` are in `candidates`.
+    let discovery = json!({
+        "files": [{
+            "relPath": "ignored.ts",
+            "absPath": root.join("ignored.ts"),
+            "role": "source",
+            "content": source,
+        }],
+        "candidates": [
+            {
+                "relPath": "README.txt",
+                "language": "unknown",
+                "selectionDecision": "excluded",
+                "analysisOutcome": "not_applicable",
+                "reason": "LEGACY_UNSUPPORTED_EXTENSION",
+            },
+            {
+                "relPath": "ignored.ts",
+                "language": "typescript",
+                "selectionDecision": "selected",
+                "reason": "SELECTED",
+            },
+        ],
+    });
+    let seed = json!({"schemaVersion": 1, "config": config, "workers": 1, "discovery": discovery});
+    let (_, observed) = capture(&seed, Path::new(""), &pin, true, Some(&discovery), true).unwrap();
+    let captured_request = &observed["request"];
+    let manifest = &observed["analysisInputs"]["manifest"];
+
+    // Unchanged physical tree succeeds with zero compiler binary present in bundle.
+    revalidate_captured(captured_request, manifest, bundle.path(), &pin).unwrap();
+
+    // Editing a Git-ignored selected source must fail closed.
+    std::fs::write(root.join("ignored.ts"), "export const value = 2;\n").unwrap();
+    assert!(revalidate_captured(captured_request, manifest, bundle.path(), &pin).is_err());
+    std::fs::write(root.join("ignored.ts"), source).unwrap();
+    revalidate_captured(captured_request, manifest, bundle.path(), &pin).unwrap();
+
+    // Adding a brand-new Git-ignored file must fail closed.
+    std::fs::write(root.join("extra.py"), "x = 1\n").unwrap();
+    assert!(revalidate_captured(captured_request, manifest, bundle.path(), &pin).is_err());
+    std::fs::remove_file(root.join("extra.py")).unwrap();
+    revalidate_captured(captured_request, manifest, bundle.path(), &pin).unwrap();
+
+    // Deleting a captured candidate must fail closed.
+    std::fs::remove_file(root.join("README.txt")).unwrap();
+    assert!(revalidate_captured(captured_request, manifest, bundle.path(), &pin).is_err());
 }
 
 fn validate_request(input: &Value) -> Result<bool> {
@@ -569,4 +639,46 @@ pub(crate) fn process_immutable_extract(
         return Err("CAPTURE_CHANGED_DURING_ANALYSIS".into());
     }
     Ok((observed, result))
+}
+
+/// Re-read every captured source/configuration file and verify the complete
+/// physical inventory outside `EXCLUDED` (independent of `.gitignore`) against
+/// an already-bound ordinary pinned capture, without spawning the compiler.
+pub(crate) fn revalidate_captured(
+    captured_request: &Value,
+    expected_manifest: &Value,
+    bundle: &Path,
+    pin: &str,
+) -> Result<()> {
+    let capturing = validate_request(captured_request)?;
+    if capturing || captured_request["nativePreview"]["partial"] == true {
+        return Err("revalidation requires an ordinary pinned capture".into());
+    }
+    if captured_request["nativePreview"]["compiler"] != pin
+        || expected_manifest["nativePreview"] != captured_request["nativePreview"]
+    {
+        return Err("native capture binding changed".into());
+    }
+    let sensitive = read_case_mode(bundle)?;
+    let discovery = captured_request
+        .get("discovery")
+        .ok_or("missing discovery in captured request")?;
+    let (_, observed) = capture(
+        captured_request,
+        Path::new(""),
+        pin,
+        sensitive,
+        Some(discovery),
+        true,
+    )?;
+    if observed["request"] != *captured_request
+        || observed["analysisInputs"]["manifest"] != *expected_manifest
+    {
+        return Err("CAPTURE_CHANGED_DURING_ANALYSIS".into());
+    }
+    let root = Path::new(text(&captured_request["config"], "repositoryRoot")?);
+    let candidates = discovery["candidates"]
+        .as_array()
+        .ok_or("missing discovery candidates")?;
+    verify_physical_inventory(root, &captured_request["config"], candidates)
 }

@@ -138,7 +138,7 @@ enum CaptureMode<'a> {
     SingleForReplay,
     VerifiedReplay {
         verified_config: &'a Value,
-        verified_input_hash: &'a str,
+        verified_capture: &'a semctx_typescript_index::CapturedAnalysisInputs,
     },
 }
 
@@ -189,7 +189,7 @@ pub(super) fn require_unchanged_after_compiler_replay(
     before: &Value,
     semantic: &str,
     verified_config: &Value,
-    verified_input_hash: &str,
+    verified_capture: &semctx_typescript_index::CapturedAnalysisInputs,
 ) -> Result<(), Failure> {
     let after = observe_inputs_with_mode(
         root,
@@ -197,7 +197,7 @@ pub(super) fn require_unchanged_after_compiler_replay(
         |_| {},
         CaptureMode::VerifiedReplay {
             verified_config,
-            verified_input_hash,
+            verified_capture,
         },
     )?;
     if after.report != *before
@@ -398,9 +398,13 @@ fn observe_inputs_with_mode(
     #[cfg(feature = "native-analysis-preview")]
     let (input_hash, captured) = match mode {
         CaptureMode::VerifiedReplay {
-            verified_input_hash,
-            ..
-        } => (verified_input_hash.to_owned(), None),
+            verified_capture, ..
+        } => {
+            backend::pinned()
+                .and_then(|engine| engine.revalidate_capture(verified_capture))
+                .map_err(|error| super::coded("GIT_ERROR", error))?;
+            (verified_capture.input_hash.clone(), None)
+        }
         CaptureMode::Bracketed | CaptureMode::SingleForReplay => {
             read(config.clone()).map_err(|error| super::coded("INVALID_TASK_INPUT", error))?
         }
@@ -430,12 +434,22 @@ fn observe_inputs_with_mode(
     }
     #[cfg(feature = "native-analysis-preview")]
     let (after_hash, after, capture_mismatch) = match mode {
-        CaptureMode::VerifiedReplay { .. } => {
+        CaptureMode::VerifiedReplay {
+            verified_capture, ..
+        } => {
             let current_config = load_config(&root)?;
+            backend::pinned()
+                .and_then(|engine| engine.revalidate_capture(verified_capture))
+                .map_err(|error| super::coded("GIT_ERROR", error))?;
             (input_hash.clone(), None, current_config != config)
         }
         CaptureMode::SingleForReplay if captured.is_some() => {
             let current_config = load_config(&root)?;
+            if let Some(cap) = captured.as_ref() {
+                backend::pinned()
+                    .and_then(|engine| engine.revalidate_capture(cap))
+                    .map_err(|error| super::coded("GIT_ERROR", error))?;
+            }
             (input_hash.clone(), captured, current_config != config)
         }
         CaptureMode::Bracketed | CaptureMode::SingleForReplay => {

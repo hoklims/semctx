@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::Command;
 
 mod retained;
-pub(crate) use retained::retain_discovery;
+pub(crate) use retained::{retain_discovery, verify_physical_inventory};
 mod partial;
 pub(crate) use partial::retain_mixed;
 

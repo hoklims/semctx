@@ -209,6 +209,18 @@ impl PinnedPreview {
         Ok((captured, decoded_analysis(response, true)?))
     }
 
+    /// Revalidate a previously captured ordinary pinned snapshot directly from
+    /// physical files on disk (including Git-ignored sources) without spawning
+    /// the compiler or re-hashing the compiler binary.
+    pub fn revalidate_capture(&self, captured: &CapturedAnalysisInputs) -> Result<(), String> {
+        crate::protocol::revalidate_captured(
+            &captured.request,
+            &captured.manifest,
+            &self.bundle,
+            self.identity(),
+        )
+    }
+
     pub fn reproject_workspace(
         &self,
         current: &CapturedAnalysisInputs,
