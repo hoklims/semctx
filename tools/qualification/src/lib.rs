@@ -30,12 +30,14 @@ pub const CASES: &[&str] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostLane {
     Ubuntu,
+    UbuntuArm,
     Windows,
 }
 impl HostLane {
     pub fn parse(value: &str) -> Result<Self, String> {
         match value {
             "ubuntu-latest" => Ok(Self::Ubuntu),
+            "ubuntu-24.04-arm" => Ok(Self::UbuntuArm),
             "windows-latest" => Ok(Self::Windows),
             _ => Err(format!("unknown qualification OS {value}")),
         }
@@ -43,23 +45,34 @@ impl HostLane {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Ubuntu => "ubuntu-latest",
+            Self::UbuntuArm => "ubuntu-24.04-arm",
             Self::Windows => "windows-latest",
         }
     }
     pub fn host_os(self) -> &'static str {
         match self {
-            Self::Ubuntu => "linux",
+            Self::Ubuntu | Self::UbuntuArm => "linux",
             Self::Windows => "windows",
+        }
+    }
+    pub fn host_arch(self) -> &'static str {
+        match self {
+            Self::Ubuntu | Self::Windows => "x86_64",
+            Self::UbuntuArm => "aarch64",
         }
     }
 }
 pub fn lane_host_os(lane: &str) -> Option<&'static str> {
     HostLane::parse(lane).ok().map(HostLane::host_os)
 }
+pub fn lane_host_arch(lane: &str) -> Option<&'static str> {
+    HostLane::parse(lane).ok().map(HostLane::host_arch)
+}
 pub fn observed_lane(requested: Option<&str>) -> Result<HostLane, String> {
-    let default = match std::env::consts::OS {
-        "linux" => HostLane::Ubuntu,
-        "windows" => HostLane::Windows,
+    let default = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "aarch64") => HostLane::UbuntuArm,
+        ("linux", "x86_64") => HostLane::Ubuntu,
+        ("windows", "x86_64") => HostLane::Windows,
         _ => return Err("host OS has no qualification lane".into()),
     };
     let lane = requested
@@ -68,9 +81,10 @@ pub fn observed_lane(requested: Option<&str>) -> Result<HostLane, String> {
         .unwrap_or(default);
     if lane != default {
         return Err(format!(
-            "qualification lane {} does not match observed host OS {}",
+            "qualification lane {} does not match observed host OS {} ({})",
             lane.as_str(),
-            std::env::consts::OS
+            std::env::consts::OS,
+            std::env::consts::ARCH
         ));
     }
     Ok(lane)
@@ -276,6 +290,7 @@ pub fn validate_report(report: &Report) -> Result<(), String> {
     let actual: BTreeSet<_> = report.cases.iter().map(|c| c.id.as_str()).collect();
     if report.schema_version != 1
         || lane_host_os(&report.os) != Some(report.host_os.as_str())
+        || lane_host_arch(&report.os) != Some(report.host_arch.as_str())
         || report.host_arch != report.arch
         || report.host_arch.is_empty()
         || report.adapter != report.runtime.adapter()

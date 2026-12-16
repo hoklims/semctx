@@ -10,9 +10,9 @@ import subprocess
 from compare_native import ROOT, SUFFIX, digest, environment, stage
 
 TARGETS = {
-    "linux-x64": ("linux", "x86_64"),
-    "linux-arm64": ("linux", "aarch64"),
-    "win32-x64": ("windows", "x86_64"),
+    "linux-x64": ("linux", "x86_64", "ubuntu-latest"),
+    "linux-arm64": ("linux", "aarch64", "ubuntu-24.04-arm"),
+    "win32-x64": ("windows", "x86_64", "windows-latest"),
 }
 FILES = {"semctx" + SUFFIX, "semctx-mcp" + SUFFIX, "semctx-r0-probe" + SUFFIX,
          "case-mode", "typescript-sdk/sdk-input.json"}
@@ -28,7 +28,7 @@ def inventory(directory):
 def check_report(target, directory, expected, report):
     if (report["status"] != "qualified" or report["runtime"]["kind"] != "native"
             or report["host_activation"] != "not_observed" or len(report["cases"]) != 13
-            or (report["host_os"], report["host_arch"]) != TARGETS[target]):
+            or (report["host_os"], report["host_arch"], report["os"]) != TARGETS[target]):
         raise ValueError("unexpected private runtime result or platform")
     if inventory(directory) != expected or len(report["artifacts"]) != len(expected):
         raise ValueError("private runtime inventory changed during rehearsal")
@@ -102,7 +102,7 @@ def rehearse(target, output):
         raise ValueError("Python may run the experiment but must be absent from the product path")
     reports = output / "observations"
     subprocess.run([release / ("semctx-qualification" + SUFFIX), "--cli", cli, "--mcp", mcp,
-                    "--runtime", "native", "--out", reports],
+                    "--runtime", "native", "--os", TARGETS[target][2], "--out", reports],
                    env=env, cwd=output, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                    check=True, timeout=2700)
     report = json.loads((reports / "report.json").read_bytes())

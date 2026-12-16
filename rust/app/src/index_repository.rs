@@ -588,8 +588,10 @@ fn build_index(
         None => {
             anchor.publish_first_if(&snapshot, |stage| validate(Some(stage)))?;
             #[cfg(feature = "native-analysis-preview")]
-            if mode == IndexMode::Ordinary
-                && config["version"] == 2
+            if matches!(
+                mode,
+                IndexMode::Ordinary | IndexMode::Navigation | IndexMode::Record
+            ) && config["version"] == 2
                 && config["selectionMode"] == "globs-v1"
             {
                 runtime_files::initialize(&anchor);
