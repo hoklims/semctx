@@ -3,6 +3,9 @@ use semctx_cli_args::parse_args;
 use std::ffi::OsString;
 use std::io::{self, IsTerminal};
 
+#[cfg(all(any(unix, windows), feature = "mcp-verify-authorization-proof"))]
+mod verify_authorization;
+
 const HELP: &str = include_str!(concat!(env!("OUT_DIR"), "/cli-help.txt"));
 const VERSION: &str = env!("SEMCTX_CLI_VERSION");
 
@@ -42,6 +45,12 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         if !matches!(parsed.positionals(), [_, _, request] if !request.is_empty()) {
             return fail(&format!("Error: usage: {usage}"));
         }
+        #[cfg(all(any(unix, windows), feature = "mcp-verify-authorization-proof"))]
+        return match verify_authorization::run(&parsed, parsed.positionals()[2]) {
+            Ok(code) => Some(code),
+            Err(error) => fail(&format!("Error: {error}")),
+        };
+        #[cfg(not(all(any(unix, windows), feature = "mcp-verify-authorization-proof")))]
         return None;
     }
     if command == "help" || parsed.flag_bool("help") {

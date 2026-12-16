@@ -26,6 +26,7 @@ const UNIVERSE_DOMAIN: &[u8] = b"SEMCTX_CHANGE_AUTHORIZATION_EVIDENCE_UNIVERSE_V
 enum Assembly {
     Report(Value),
     RequestError,
+    Backdated,
 }
 
 fn canonical(value: &Value) -> Result<Vec<u8>, serde_json::Error> {
@@ -177,17 +178,19 @@ pub(super) enum Recovery {
 }
 
 pub(super) fn call_recovered(arguments: Recovery) -> Value {
+    tool_result(evaluate_recovered(arguments))
+}
+
+fn evaluate_recovered(arguments: Recovery) -> Result<Assembly, rules::Failure> {
     match arguments {
-        Recovery::Decoded(arguments) => call(&arguments),
-        Recovery::InvalidArguments => super::invalid_arguments(),
-        Recovery::InvalidCapsule { pin, verified_at } => report_for(
+        Recovery::Decoded(arguments) => evaluate(&arguments),
+        Recovery::InvalidArguments => Ok(Assembly::RequestError),
+        Recovery::InvalidCapsule { pin, verified_at } => Ok(Assembly::Report(report_for(
             pin.as_deref(),
             &verified_at,
             &["CAPSULE_SCHEMA_INVALID"],
             Value::Null,
-        )
-        .map(render_result)
-        .unwrap_or_else(|_| super::internal_error()),
+        )?)),
     }
 }
 
@@ -275,7 +278,7 @@ fn assemble(input: &[u8]) -> Result<Assembly, rules::Failure> {
         .as_str()
         .ok_or("missing admitted evaluation time")?;
     if instant::compare(&request.verified_at, recorded_at, 0).ok_or("invalid admitted time")? < 0 {
-        return Ok(Assembly::RequestError);
+        return Ok(Assembly::Backdated);
     }
     let replayed = replay_graph(&capsule, &request)?;
     let historical = &replayed["historical"];
@@ -321,23 +324,55 @@ fn assemble(input: &[u8]) -> Result<Assembly, rules::Failure> {
 const MCP_RESULT_MAX_BYTES: usize = 8 * 1024 * 1024;
 
 pub(super) fn call(arguments: &Value) -> Value {
+    tool_result(evaluate(arguments))
+}
+
+fn evaluate(arguments: &Value) -> Result<Assembly, rules::Failure> {
     if !super::input_within_public_budget(arguments)
         || !primitives::strict(arguments, &["request"], &[])
     {
-        return super::invalid_arguments();
+        return Ok(Assembly::RequestError);
     }
-    let Ok(input) = serde_json::to_vec(&arguments["request"]) else {
-        return super::internal_error();
-    };
-    match assemble(&input) {
+    assemble(&serde_json::to_vec(&arguments["request"])?)
+}
+
+fn tool_result(result: Result<Assembly, rules::Failure>) -> Value {
+    match result {
         Ok(Assembly::Report(report)) => render_result(report),
-        Ok(Assembly::RequestError) => super::invalid_arguments(),
+        Ok(Assembly::RequestError | Assembly::Backdated) => super::invalid_arguments(),
         Err(_) => super::internal_error(),
     }
 }
 
+fn report_text(report: &Value) -> Result<String, serde_json::Error> {
+    serde_json_canonicalizer::to_string(report)
+}
+
+/// The boolean describes a successful advisory replay only. It never grants
+/// execution authority and a negative result still carries the complete report.
+#[cfg(any(unix, windows))]
+pub(crate) fn verify_offline(bytes: &[u8]) -> Result<(String, bool), &'static str> {
+    const JSON: &str = "change authorization verification request file is not valid JSON";
+    const SCHEMA: &str = "change authorization verification request failed its public schema";
+    const INTERNAL: &str = "cannot produce a change authorization verification report";
+    let input = std::str::from_utf8(bytes).map_err(|_| JSON)?;
+    let raw = serde_json::from_str::<&serde_json::value::RawValue>(input).map_err(|_| JSON)?;
+    let decoded = raw_ingress::decode_request(raw).ok_or(SCHEMA)?;
+    let report = match evaluate_recovered(decoded).map_err(|_| INTERNAL)? {
+        Assembly::Report(report) => report,
+        Assembly::RequestError => return Err(SCHEMA),
+        Assembly::Backdated => return Err("verifiedAt must not precede capsule.evaluatedAt"),
+    };
+    let passed = match report["result"].as_str() {
+        Some("PASSED") => true,
+        Some("FAILED" | "REQUIRE_EVIDENCE") => false,
+        _ => return Err(INTERNAL),
+    };
+    Ok((report_text(&report).map_err(|_| INTERNAL)?, passed))
+}
+
 fn render_result(report: Value) -> Value {
-    let Ok(text) = serde_json_canonicalizer::to_string(&report) else {
+    let Ok(text) = report_text(&report) else {
         return super::internal_error();
     };
     let result = super::successful_result(report, text);

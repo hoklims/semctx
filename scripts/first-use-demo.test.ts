@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import type { VerifyReport } from "@semantic-context/core";
@@ -126,9 +126,14 @@ function gitRevParseWrapper(mode: "fail" | "malformed"): string {
   return folder;
 }
 
+let packageBuild: Promise<string> | undefined;
+function packagedCli(): Promise<string> {
+  packageBuild ??= buildCliPackage(repoRoot, fresh("golden-runtime"));
+  return packageBuild;
+}
+
 test("three controlled changes produce the actual packaged warning and no fabricated per-file verdict", async () => {
-  const runtime = fresh("golden-runtime");
-  const cliPath = await buildCliPackage(repoRoot, runtime);
+  const cliPath = await packagedCli();
   const outDir = fresh("golden");
   const outcome = runFirstUseDemo({ cliPath, outDir });
   expect(outcome.status, outcome.detail ?? "").toBe("COMPLETED");
@@ -148,6 +153,38 @@ test("three controlled changes produce the actual packaged warning and no fabric
   expect(markdown).not.toContain("that PASS");
   expect(JSON.parse(readFileSync(join(outDir, MANIFEST_FILENAME), "utf8")).status).toBe("COMPLETED");
   for (const command of outcome.commands) expect(existsSync(join(outDir, command.stdoutFile))).toBe(true);
+}, 120_000);
+
+test("the packaged offline verifier replays the public request without a checkout or execution authority", async () => {
+  const launcher = await packagedCli();
+  const cli = join(dirname(launcher), "bin", process.platform === "win32" ? "semctx.exe" : "semctx");
+  const fixtures = join(repoRoot, "packages/change-authorization-verifier/test/fixtures");
+  const request = JSON.parse(readFileSync(join(fixtures, "frozen-request.json"), "utf8")) as Record<string, unknown>;
+  const expected = readFileSync(join(fixtures, "frozen-report.jcs.txt"), "utf8").trimEnd();
+  const cwd = fresh("offline-verification");
+  mkdirSync(cwd);
+  const check = (body: Record<string, unknown>, code: number): string => {
+    const bytes = JSON.stringify(body);
+    const file = join(cwd, "request.json");
+    writeFileSync(file, bytes);
+    const child = runChild([cli, "control", "verify-authorization", "request.json"], {
+      cwd, env: { PATH: "", NO_COLOR: "1", SystemRoot: process.env.SystemRoot },
+    });
+    expect(child.code, child.stderr).toBe(code);
+    expect(readFileSync(file, "utf8")).toBe(bytes);
+    expect(readdirSync(cwd)).toEqual(["request.json"]);
+    if (code === 1) expect(child.stderr).toContain("failed its public schema");
+    else expect(child.stderr).toBe("");
+    return child.stdout;
+  };
+  expect(check(request, 0)).toBe(expected + "\n");
+  expect(JSON.parse(check({ ...request, expectedAuthorityDescriptorDigest: null }, 3))).toMatchObject({
+    result: "REQUIRE_EVIDENCE", executionAuthority: "none", blockingEnabled: false,
+  });
+  expect(JSON.parse(check({ ...request, capsule: null }, 3))).toMatchObject({
+    result: "FAILED", executionAuthority: "none", blockingEnabled: false,
+  });
+  expect(check({}, 1)).toBe("");
 }, 120_000);
 
 test("existing output is preserved even with forged ownership, or when empty", () => {

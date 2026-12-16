@@ -647,6 +647,36 @@ MCP tools or the hooks — reindexes or seals.
 | `REPOSITORY_NOT_INITIALIZED` | no `.semctx/config.json` | `semctx setup` |
 | `STATUS_BUDGET_EXCEEDED` (`TIMEOUT`) | the preflight did not finish in its budget | rerun `semctx status --json` without a budget |
 
+## `control verify-authorization`
+
+Replay a sealed change authorization request offline with the packaged Rust CLI.
+
+```text
+semctx control verify-authorization <request.json> [--root <directory>] [--json]
+```
+
+The file contains a `ChangeAuthorizationVerificationRequestV1` with `schemaVersion: 1`,
+`capsule`, `verifiedAt` (UTC, including seconds and ending in `Z`) and
+`expectedAuthorityDescriptorDigest`. Supply a SHA-256 digest pinned independently of the
+capsule or `null` when none is available. The verification time must not precede the recorded
+evaluation time. The public [sample request](../../packages/change-authorization-verifier/test/fixtures/frozen-request.json)
+and [expected canonical report](../../packages/change-authorization-verifier/test/fixtures/frozen-report.jcs.txt)
+can be used without a repository.
+
+Relative paths start at `--root` or the current directory. Use an ordinary local UTF-8 JSON
+file up to 1 MiB, without links or parent traversal. On Windows, use an ordinary fixed
+drive and ASCII path components. The command reads no Git or Semctx state
+and writes no files. Both output modes emit the same canonical JSON report and a newline.
+
+| Exit | Meaning |
+| --- | --- |
+| `0` | `PASSED` for the supplied evidence and verification time |
+| `3` | `FAILED` or `REQUIRE_EVIDENCE`, including an untrusted or invalid capsule |
+| `1` | No report, for example an unreadable file, invalid request or backward verification time |
+
+This is an advisory replay. It never grants execution authority, consults a live provider or
+verifies a signature. See [ADR 0017](../adr/0017-change-authorization-offline-verifier-v1.md).
+
 ## `control target-propose`
 
 Create one immutable, agent-authored target architecture proposal:
