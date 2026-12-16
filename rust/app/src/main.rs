@@ -12,7 +12,7 @@ mod change_open;
 mod change_open;
 mod cli_prelude;
 mod cli_readiness_refusal;
-#[cfg(all(unix, feature = "native-only"))]
+#[cfg(all(any(unix, windows), feature = "native-only"))]
 mod config_migration_cli;
 #[cfg(any(unix, windows))]
 mod context_artifacts;
@@ -265,7 +265,7 @@ fn main() {
         return;
     }
 
-    #[cfg(all(unix, feature = "native-only"))]
+    #[cfg(all(any(unix, windows), feature = "native-only"))]
     if let Some(code) = config_migration_cli::run(&args) {
         process::exit(code);
     }

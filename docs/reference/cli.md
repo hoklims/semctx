@@ -257,6 +257,23 @@ semctx migrate config --proposal <repository-relative-json> --apply --plan <sha2
 semctx migrate config --restore <run-id> [--format text|json]
 ```
 
+**Native planning preview on Windows and Linux.** To compare a v1 file with an
+explicit SQL proposal, run `semctx migrate config --proposal inputs/proposal.json --format json`.
+The optional `--dry-run` flag has the same effect. The preview reads both configurations,
+the selection inventory, authored `.sem` files and the verification baseline twice.
+It checks for drift without opening the index or creating a lock. The plan digest
+includes the canonical repository root. Identical selections can have different
+digests when the proposed configurations differ after canonicalization.
+
+Use ordinary local paths, a complete v2 `globs-v1` proposal with only the SQL language
+setting, and literal paths or simple patterns such as `*.sql` and `src/*.sql`.
+The preview accepts a limited repository inventory (up to 4,096 discovery files,
+64 directory levels and 1 MiB per file read). On Windows it requires a fixed local
+drive and rejects junctions, hard-linked input files and reserved path aliases.
+Unsupported inputs or patterns can exit 2 without a report. A structured `REFUSED`
+report exits 1 and has no trusted plan. The native preview also exits 2 for text
+output, `--apply`, `--plan` and `--restore`. A successful preview never applies a change.
+
 `--proposal` and `--restore` are mutually exclusive. `--plan` is required with `--apply` and
 invalid without it; `--dry-run` (the default) cannot be combined with `--apply` or `--restore`.
 Ambiguous input exits 2 before any service call: a repeated option (the shared parser would keep
