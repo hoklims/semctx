@@ -81,6 +81,23 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             }
         }
     }
+    for (group, expected) in [
+        ("task", "create"),
+        ("context", "prepare"),
+        ("impact", "diff"),
+    ] {
+        if let [head, rest @ ..] = parsed.positionals()
+            && *head == group
+            && rest.first().copied() != Some(expected)
+        {
+            let subcommand = rest.first().copied().unwrap_or("(none)");
+            eprintln!(
+                "{} unknown '{group}' subcommand: {subcommand} (expected: {expected})",
+                paint("ERROR", 31)
+            );
+            return Some(2);
+        }
+    }
     if let Some(path) = readiness::malformed_workspace(args) {
         let details = serde_json::json!({"path": path, "expected": "directory"});
         eprintln!(

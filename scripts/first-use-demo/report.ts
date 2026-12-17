@@ -1,6 +1,6 @@
 /** Render the concise Markdown report from a completed or blocked demo outcome. Real data only. */
 
-import type { DemoOutcome } from "./runner";
+import type { DemoOutcome } from "./types";
 
 function verdictLine(outcome: DemoOutcome): string {
   if (outcome.verdict === null) return "_no verdict — the run did not complete a verification._";

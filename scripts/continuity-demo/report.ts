@@ -1,6 +1,6 @@
 /** Render the concise Markdown report from a completed or blocked continuity demo run. */
 
-import type { ContinuityDemoOutcome } from "./runner";
+import type { ContinuityDemoOutcome } from "./types";
 
 export function renderContinuityReport(outcome: ContinuityDemoOutcome): string {
   const lines: string[] = [];

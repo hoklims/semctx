@@ -200,6 +200,38 @@ pub(crate) fn worktree_co_changes(
     .map_err(|error| format!("cannot observe co-change history: {error:?}").into())
 }
 
+pub(crate) fn strict_co_changes(
+    root: &Path,
+    files: &[String],
+    head: &str,
+) -> Option<Vec<semctx_co_change::CoChange>> {
+    historical_co_changes(files, head, || -> std::io::Result<GitCapture> {
+        let output = semctx_git_observation::git_object_output(
+            root,
+            &[
+                "-c",
+                "core.fsmonitor=false",
+                "log",
+                "--no-merges",
+                "--name-status",
+                "--find-renames",
+                "--format=%x1e",
+                "-n",
+                "400",
+                head,
+                "--",
+            ],
+            256 * 1024 * 1024,
+        )?;
+        Ok(GitCapture {
+            success: output.status.success() && output.stderr.is_empty(),
+            stdout: output.stdout,
+            stderr: output.stderr,
+        })
+    })
+    .ok()
+}
+
 pub(crate) fn recording_input(
     before: &Value,
     after: &Value,
