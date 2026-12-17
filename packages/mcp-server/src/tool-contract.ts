@@ -23,49 +23,8 @@ import {
 import { TOOL_OUTPUT_SCHEMAS } from "./tool-output-schemas";
 import { requestTrace, type RequestTrace } from "./trace-context";
 
-const TOOL_NAMES = [
-  "semctx_verify_change",
-  "semctx_inspect",
-  "semctx_prepare_task",
-  "semctx_setup",
-  "semctx_semantic_check",
-  "semctx_semantic_slice",
-  "semctx_change_open",
-  "semctx_change_update",
-  "semctx_change_verify",
-  "semctx_change_close",
-  "semctx_semantic_inspect",
-  "semctx_handoff",
-  "semctx_resume",
-  "semctx_index_health",
-  "semctx_cli_compatibility",
-  "semctx_control_status",
-  "semctx_control_agent_lifecycle",
-  "semctx_control_authority",
-  "semctx_control_trace",
-  "semctx_control_graph",
-  "semctx_control_traversal",
-  "semctx_control_refinement_coverage",
-  "semctx_control_impact",
-  "semctx_control_explain_why",
-  "semctx_control_compare_architecture",
-  "control_authorize_transition",
-  "control_authorize_step",
-  "control_authorize_deletion",
-  "semctx_control_plan",
-  "semctx_control_bind_scope",
-  "semctx_control_frame_task",
-  "semctx_control_plan_change",
-  "semctx_control_reconcile_diff",
-  "semctx_control_handoff",
-  "semctx_control_resume",
-  "semctx_control_handoff_explain",
-  "semctx_control_target_propose",
-  "semctx_control_explorer",
-  "semctx_control_verify_authorization",
-] as const;
-
-export type SemctxToolName = (typeof TOOL_NAMES)[number];
+import { TOOL_NAMES, type SemctxToolName } from "./tool-names";
+export type { SemctxToolName } from "./tool-names";
 
 type ToolAnnotations = {
   readOnlyHint: boolean;

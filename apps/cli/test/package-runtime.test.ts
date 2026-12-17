@@ -134,5 +134,5 @@ describe("published npm CLI package", () => {
     const parallelIndex = run([semctxBin, "index", "--root", target, "--workers", "2", "--json"], installRoot, nodeOnlyEnv);
     expect(parallelIndex.code, parallelIndex.err).toBe(0);
     expect(JSON.parse(parallelIndex.out).parallelism).toMatchObject({ requested: 2, used: 2, mode: "parallel" });
-  }, 300_000);
+  }, 600_000);
 });

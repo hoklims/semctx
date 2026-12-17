@@ -1,14 +1,12 @@
 import ts from "typescript";
 import { dirname, relative, isAbsolute, join, resolve } from "node:path";
 import { builtinModules } from "node:module";
-import { resolveTypeScriptModule, retainedCompilerSystem, isModeledCallCallee, type CompilerInputSnapshot } from "./ts-symbols";
+import { resolveTypeScriptModule, retainedCompilerSystem, isModeledCallCallee, isOrdinaryNativeProcessMember, type CompilerInputSnapshot } from "./ts-symbols";
 import { inspectSemanticDependencies } from "./semantic-dependency-diagnostics";
 import { workspaceLinkedSystem, type WorkspaceLinkResolver } from "./workspace-links";
 
 const BUILTIN_MODULES = new Set(builtinModules.map(name => name.replace(/^node:/, "")));
-const ordinaryProcessMembers = new Set(["argv", "cwd", "env", "execPath", "exit", "exitCode", "platform", "stderr", "stdout", "versions"]);
-/** Internal shared policy; not exported by the package entrypoint. */
-export function isOrdinaryNativeProcessMember(name: string): boolean { return ordinaryProcessMembers.has(name); }
+export { isOrdinaryNativeProcessMember };
 
 /** Closed native-module eligibility, without inventing dependencies loaded at runtime. */
 export function inspectNativeModuleBindings(source: ts.SourceFile): { commonJsUnsupported: boolean; unmodeledMembers: string[]; runtimeEvaluationUnsupported?: true } {

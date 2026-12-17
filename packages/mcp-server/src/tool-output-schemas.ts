@@ -53,7 +53,7 @@ import { isExactSetupScopeInclude, isSetupScopeDisplayPath, SETUP_POLYGLOT_V1_RE
 import { ControlExplorerOutputSchema } from "./control-explorer";
 import { HandoffCapsuleSchema } from "@semantic-context/semantic-engine";
 import { mcpSchema } from "./schema-boundary";
-import type { SemctxToolName } from "./tool-contract";
+import type { SemctxToolName } from "./tool-names";
 
 const described = <T extends z.ZodType>(schema: T, description: string): T =>
   schema.describe(description) as T;

@@ -15,6 +15,10 @@ const MAX_WAITING_CALLS: usize = 4;
 pub struct Cancellation(Mutex<bool>);
 
 impl Cancellation {
+    pub fn active() -> Self {
+        Self(Mutex::new(false))
+    }
+
     pub fn is_cancelled(&self) -> bool {
         *self.0.lock().unwrap_or_else(|error| error.into_inner())
     }

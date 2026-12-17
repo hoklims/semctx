@@ -2,8 +2,7 @@ import ts from "typescript";
 import { dirname, relative, resolve } from "node:path";
 import type { RepositoryGraph, RepositoryNode } from "@semantic-context/core";
 import { isBuiltin } from "node:module";
-import { extractionContext, unwrapStaticExpression, retainedCallableCoordinate, retainedFunctionOwnerCoordinate, isModeledCallCallee, type CompilerInputSnapshot } from "./ts-symbols";
-import { isOrdinaryNativeProcessMember } from "./javascript-diagnostics";
+import { extractionContext, unwrapStaticExpression, retainedCallableCoordinate, retainedFunctionOwnerCoordinate, isModeledCallCallee, isOrdinaryNativeProcessMember, type CompilerInputSnapshot } from "./ts-symbols";
 
 type Context = { program: ts.Program; retained: Set<string> };
 const contexts = new WeakMap<CompilerInputSnapshot, Context>();

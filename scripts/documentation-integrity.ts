@@ -45,13 +45,13 @@ const CANONICAL_PAGES_PUBLISH_RUN = [
 ].join("\n");
 
 function registeredToolCount(root: string): number {
-  const path = resolve(root, "packages/mcp-server/src/tool-contract.ts");
+  const path = resolve(root, "packages/mcp-server/src/tool-names.ts");
   const source = readFileSync(path, "utf8");
-  const body = source.match(/const TOOL_NAMES = \[([\s\S]*?)\] as const;/)?.[1];
-  if (body === undefined) throw new Error("packages/mcp-server/src/tool-contract.ts: TOOL_NAMES contract not found");
+  const body = source.match(/export const TOOL_NAMES = \[([\s\S]*?)\] as const;/)?.[1];
+  if (body === undefined) throw new Error("packages/mcp-server/src/tool-names.ts: TOOL_NAMES contract not found");
   const names = Array.from(body.matchAll(/^\s*"([^"]+)",\s*$/gm), (match) => match[1]);
   if (names.length === 0 || new Set(names).size !== names.length) {
-    throw new Error("packages/mcp-server/src/tool-contract.ts: TOOL_NAMES must be a non-empty unique literal list");
+    throw new Error("packages/mcp-server/src/tool-names.ts: TOOL_NAMES must be a non-empty unique literal list");
   }
   return names.length;
 }

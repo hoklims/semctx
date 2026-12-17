@@ -1,5 +1,5 @@
 import type { z } from "zod";
-import type { NodeKindSchema, EdgeKindSchema, EvidenceSourceKindSchema } from "../repository-schemas";
+import type { NodeKindSchema, EdgeKindSchema, EvidenceSourceKindSchema } from "../repository-kind-schemas";
 
 /** Repository graph: nodes, edges, evidence and paths. All structurally derived. */
 

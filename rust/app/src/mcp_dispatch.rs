@@ -77,7 +77,7 @@ pub(crate) mod control_traversal;
         feature = "windows-mcp-target-propose-proof"
     )
 ))]
-mod target_propose;
+pub(crate) mod target_propose;
 
 use semctx_mcp_root::{RepositoryRootResolver, RootError, optional_process_root};
 use semctx_mcp_stdio::Cancellation;
