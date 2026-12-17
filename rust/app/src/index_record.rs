@@ -11,7 +11,10 @@ pub(crate) use deprecated_repeat::{
 #[cfg(all(unix, feature = "native-only"))]
 mod two_decisions;
 
-use semctx_co_change::{GitCapture, historical_co_changes};
+pub(crate) use crate::index_v2_shared::{
+    missing, recording_input, require_sql_journals_absent, validate_change_scope,
+    validate_sql_v2_generation, verify_worktree, worktree_co_changes,
+};
 use semctx_index_snapshot::{decode_index_facts, read_checkpointed_index_health_snapshot};
 use semctx_index_write::{
     SCHEMA_VERSION, capture_index_generation, replace_index_generation, write_initial_index,
@@ -25,7 +28,7 @@ use semctx_verify_diff::{LegacyVerification, compute_legacy_diff, legacy_changed
 use serde_json::{Map, Value, json};
 use std::error::Error;
 use std::ffi::OsString;
-use std::io::{ErrorKind, IsTerminal};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 #[cfg(all(windows, feature = "sql-v2-windows-first-record-proof"))]
@@ -939,18 +942,6 @@ fn revalidate_recorded_contradiction(
         .map_err(|error| std::io::Error::other(error.to_string()))
 }
 
-pub(crate) fn require_sql_journals_absent(root: &Path) -> std::io::Result<()> {
-    ["semctx.db-wal", "semctx.db-shm", "semctx.db-journal"]
-        .iter()
-        .all(|name| missing(&root.join(".semctx").join(name)))
-        .then_some(())
-        .ok_or_else(|| std::io::Error::other("SQL journal sidecar is present"))
-}
-
-fn missing(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == ErrorKind::NotFound)
-}
-
 pub(crate) fn check_rebuilt_index(
     root: &Path,
     prepared: &PreparedIndex,
@@ -1008,86 +999,6 @@ fn check_complete_sql_generation(
     Ok(rows)
 }
 
-fn projected_generation_metadata(
-    prepared: &PreparedIndex,
-) -> Result<std::collections::BTreeMap<String, String>, Box<dyn Error>> {
-    let mut expected = prepared.metadata.clone();
-    expected.insert("schema_version".into(), SCHEMA_VERSION.into());
-    for (field, key) in [("nodes", "node_count"), ("edges", "edge_count")] {
-        let count = prepared.rows["graph"][field]
-            .as_array()
-            .ok_or("prepared index graph is missing rows")?
-            .len();
-        expected.insert(key.into(), count.to_string());
-    }
-    Ok(expected)
-}
-
-pub(crate) fn validate_sql_v2_generation(
-    metadata: &std::collections::BTreeMap<String, String>,
-    raw: semctx_index_write::IndexRows,
-    prepared: &PreparedIndex,
-) -> Result<Value, Box<dyn Error>> {
-    let expected = projected_generation_metadata(prepared)?;
-    if expected.len() != 10 || metadata != &expected {
-        return Err(
-            "the analyzed SQL index metadata changed before verification state publication".into(),
-        );
-    }
-    let rows = semctx_index_snapshot::decode_sql_fact_rows(
-        raw.nodes,
-        raw.edges,
-        raw.evidence,
-        raw.claims,
-    )?;
-    if semctx_index_publication::repository_facts_hash(&rows)?
-        != prepared.seal["repositoryGraphHash"]
-    {
-        return Err(
-            "the analyzed SQL index facts changed before verification state publication".into(),
-        );
-    }
-    Ok(rows)
-}
-
-pub(crate) fn validate_change_scope(
-    diff: &[u8],
-    capture: &Value,
-) -> Result<Vec<String>, Box<dyn Error>> {
-    let changed = legacy_changed_files(diff)?;
-    let tracked_patch: Vec<u8> = serde_json::from_value(capture["trackedPatch"].clone())?;
-    let files = capture["files"]
-        .as_array()
-        .ok_or("missing selected SQL source files")?;
-    if changed != legacy_changed_files(&tracked_patch)? {
-        return Err("Git verification and indexed SQL change scopes disagree".into());
-    }
-    if capture["legacyExcludedPythonEdit"] == true {
-        let [path] = changed.as_slice() else {
-            return Err("expected exactly one excluded Python edit".into());
-        };
-        let observed = capture["candidates"].as_array().is_some_and(|candidates| {
-            candidates.iter().any(|candidate| {
-                candidate["relPath"] == path.as_str()
-                    && candidate["language"] == "python"
-                    && candidate["selectionDecision"] == "excluded"
-                    && candidate["reason"] == "LEGACY_UNSUPPORTED_EXTENSION"
-            })
-        });
-        if !observed {
-            return Err("edited Python path must be excluded from v1 analysis".into());
-        }
-        return Ok(changed);
-    }
-    if changed
-        .iter()
-        .any(|path| !files.iter().any(|file| file["relPath"] == *path))
-    {
-        return Err("Git verification and indexed SQL change scopes disagree".into());
-    }
-    Ok(changed)
-}
-
 pub(crate) fn block_provided_sql(underlying: &mut Value) -> Option<()> {
     if underlying["verdict"] != "PASS" || !underlying["findings"].as_array()?.is_empty() {
         return None;
@@ -1122,54 +1033,6 @@ pub(crate) fn verify_provided_sql(
         return Err("supplied path is outside the selected SQL scope".into());
     }
     Ok(compute_legacy_diff(diff, rows, &capture["config"], &[])?)
-}
-
-pub(crate) fn verify_worktree(
-    root: &Path,
-    observation: &(Value, Vec<u8>),
-    captured: &Value,
-    rows: &Value,
-) -> Result<LegacyVerification, Box<dyn Error>> {
-    let changed = validate_change_scope(&observation.1, captured)?;
-    let head = observation.0["headCommit"]
-        .as_str()
-        .ok_or("missing verified HEAD")?;
-    let changes = worktree_co_changes(root, &changed, head)?;
-    Ok(compute_legacy_diff(
-        &observation.1,
-        rows,
-        &captured["config"],
-        &changes,
-    )?)
-}
-pub(crate) fn worktree_co_changes(
-    root: &Path,
-    changed: &[String],
-    head: &str,
-) -> Result<Vec<semctx_co_change::CoChange>, Box<dyn Error>> {
-    historical_co_changes(changed, head, || -> std::io::Result<GitCapture> {
-        let output = semctx_git_observation::git_object_output(
-            root,
-            &[
-                "log",
-                "--no-merges",
-                "--name-status",
-                "--find-renames",
-                "--format=%x1e",
-                "-n",
-                "400",
-                head,
-                "--",
-            ],
-            256 * 1024 * 1024,
-        )?;
-        Ok(GitCapture {
-            success: output.status.success(),
-            stdout: output.stdout,
-            stderr: output.stderr,
-        })
-    })
-    .map_err(|error| format!("cannot observe co-change history: {error:?}").into())
 }
 
 fn two_decision_record_scope(capture: &Value, prepared: &PreparedIndex) -> bool {
@@ -1417,20 +1280,6 @@ pub(crate) fn validate_markdown_record_baseline(
         return Err("unsupported Markdown relation baseline".into());
     }
     Ok(())
-}
-
-pub(crate) fn recording_input(
-    before: &Value,
-    after: &Value,
-    analyzed: &Value,
-    report: &Value,
-    recorded_at: &str,
-) -> String {
-    json!({
-        "before": before, "after": after, "analyzedSourceHash": analyzed["analyzedSourceHash"],
-        "verdict": report["verdict"], "recordedAt": recorded_at,
-    })
-    .to_string()
 }
 
 fn verify_rebuilt_index(

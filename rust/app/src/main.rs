@@ -10,6 +10,8 @@ mod change_open;
 #[cfg(all(windows, feature = "windows-change-open-preview"))]
 #[path = "change_open/windows.rs"]
 mod change_open;
+mod cli_control;
+mod cli_lifecycle;
 mod cli_prelude;
 mod cli_readiness_refusal;
 #[cfg(all(any(unix, windows), feature = "native-only"))]
@@ -18,21 +20,7 @@ mod config_migration_cli;
 mod context_artifacts;
 #[cfg(any(unix, windows))]
 mod context_prepare;
-#[cfg(all(
-    feature = "native-only",
-    any(unix, all(windows, feature = "windows-control-architecture-preview"))
-))]
-mod control_architecture_cli;
-mod control_authority_cli;
-#[cfg(all(unix, feature = "native-only"))]
-mod control_bind_scope_cli;
-#[cfg(all(windows, feature = "native-only"))]
-#[path = "control_bind_scope_windows.rs"]
-mod control_bind_scope_cli;
-#[cfg(all(any(unix, windows), feature = "native-only"))]
-mod control_coverage_cli;
 mod control_explain_cli;
-mod control_graph_cli;
 #[cfg(any(
     all(unix, feature = "control-handoff-capture-cli-preview"),
     all(
@@ -42,14 +30,6 @@ mod control_graph_cli;
     )
 ))]
 mod control_handoff_capture_cli;
-mod control_impact_cli;
-#[cfg(all(
-    feature = "native-only",
-    any(unix, all(windows, feature = "windows-control-plan-preview"))
-))]
-mod control_plan_cli;
-mod control_trace_cli;
-mod control_traversal_cli;
 #[cfg(all(feature = "native-only", any(unix, windows)))]
 mod doctor;
 #[cfg(all(any(unix, windows), feature = "native-only"))]
@@ -69,6 +49,7 @@ mod index_repository;
     feature = "rust-index-preview"
 ))]
 mod index_rust_first;
+mod index_v2_shared;
 #[cfg(any(unix, windows))]
 mod init;
 mod inspect_sql;
@@ -79,10 +60,6 @@ mod mcp_prepare_task;
 mod mcp_read_only;
 #[cfg(all(any(unix, windows), feature = "native-only"))]
 mod plugin_status;
-#[cfg(all(feature = "native-only", any(unix, windows)))]
-mod pre_commit;
-#[cfg(any(unix, windows))]
-mod pre_push;
 mod readiness;
 mod report_output;
 mod semantic_check;
@@ -96,12 +73,6 @@ mod semantic_inspect;
 mod semantic_resume;
 mod semantic_slice;
 mod setup_native;
-mod status_budget;
-#[cfg(all(
-    feature = "native-only",
-    any(unix, all(windows, feature = "windows-support-preview"))
-))]
-mod support_native;
 mod task_create;
 mod verify_clean;
 mod verify_preflight;
@@ -120,7 +91,7 @@ fn main() {
         }
         return;
     }
-    if let Some(code) = status_budget::worker(&args) {
+    if let Some(code) = cli_lifecycle::worker(&args) {
         process::exit(code);
     }
     if matches!(args.as_slice(), [name] if name == "--semctx-mcp-native-preview")
@@ -165,17 +136,7 @@ fn main() {
         process::exit(code);
     }
 
-    if let Some(code) = status_budget::run(&args, started) {
-        process::exit(code);
-    }
-
-    #[cfg(all(feature = "native-only", any(unix, windows)))]
-    if let Some(code) = pre_commit::run(&args) {
-        process::exit(code);
-    }
-
-    #[cfg(any(unix, windows))]
-    if let Some(code) = pre_push::run(&args) {
+    if let Some(code) = cli_lifecycle::run_early(&args, started) {
         process::exit(code);
     }
 
@@ -184,11 +145,7 @@ fn main() {
         process::exit(code);
     }
 
-    #[cfg(all(
-        feature = "native-only",
-        any(unix, all(windows, feature = "windows-support-preview"))
-    ))]
-    if let Some(code) = support_native::run(&args) {
+    if let Some(code) = cli_lifecycle::run_support(&args) {
         process::exit(code);
     }
     if let Some(report) = readiness::unavailable_report(&args) {
@@ -220,27 +177,7 @@ fn main() {
         process::exit(code);
     }
 
-    if let Some(code) = control_impact_cli::run(&args) {
-        process::exit(code);
-    }
-
-    if let Some(code) = control_trace_cli::run(&args) {
-        process::exit(code);
-    }
-
-    if let Some(code) = control_traversal_cli::run(&args) {
-        process::exit(code);
-    }
-
-    #[cfg(all(any(unix, windows), feature = "native-only"))]
-    if let Some(code) = control_coverage_cli::run(&args) {
-        process::exit(code);
-    }
-    #[cfg(all(
-        feature = "native-only",
-        any(unix, all(windows, feature = "windows-control-architecture-preview"))
-    ))]
-    if let Some(code) = control_architecture_cli::run(&args) {
+    if let Some(code) = cli_control::run_before_handoff(&args) {
         process::exit(code);
     }
     #[cfg(any(
@@ -254,23 +191,8 @@ fn main() {
     if let Some(code) = control_handoff_capture_cli::run(&args) {
         process::exit(code);
     }
-    #[cfg(all(
-        feature = "native-only",
-        any(unix, all(windows, feature = "windows-control-plan-preview"))
-    ))]
-    if let Some(code) = control_plan_cli::run(&args) {
+    if let Some(code) = cli_control::run_after_handoff(&args) {
         process::exit(code);
-    }
-    #[cfg(all(any(unix, windows), feature = "native-only"))]
-    if let Some(code) = control_bind_scope_cli::run(&args) {
-        process::exit(code);
-    }
-    if let Some(code) = control_authority_cli::run(&args) {
-        process::exit(code);
-    }
-    if let Some(report) = control_graph_cli::run(&args) {
-        println!("{report}");
-        return;
     }
 
     #[cfg(all(any(unix, windows), feature = "native-only"))]

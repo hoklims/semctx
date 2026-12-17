@@ -1,5 +1,7 @@
-use crate::index_read::{STALE_BASELINE_UNKNOWN, canonical_recorded_time};
-use crate::index_record::{recording_input, validate_sql_v2_generation, worktree_co_changes};
+use crate::index_v2_shared::{
+    STALE_BASELINE_UNKNOWN, canonical_recorded_time, recording_input, validate_sql_v2_generation,
+    worktree_co_changes,
+};
 use semctx_index_publication::EmptySemanticRead;
 use semctx_index_snapshot::read_immutable_checkpointed_index;
 use semctx_index_write::{FirstIndexWorkspace, read_checkpointed_generation};
@@ -49,9 +51,9 @@ pub(super) fn observe_tracked_edit(root: &Path, version: &str) -> Result<Value, 
 
 #[cfg(feature = "sql-v2-ordinary-record-preview")]
 pub(crate) fn stale_status(root: &Path) -> Option<Value> {
-    let version = crate::index_read::tool_version()?;
+    let version = crate::index_v2_shared::tool_version()?;
     observe_tracked_edit(root, &version).ok()?;
-    Some(crate::index_read::stale_baseline_status())
+    Some(crate::index_v2_shared::stale_baseline_status())
 }
 
 fn observe_tracked_edit_with_readback_hooks(

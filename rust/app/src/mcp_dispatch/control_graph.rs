@@ -41,11 +41,8 @@ fn report_with_general(root: &Path, allow_general_refinements: bool) -> Option<V
                             project_specialized_repository(root, &status)?
                         }
                     }
-                    #[cfg(unix)]
                     "DIRTY_KNOWN" => dirty_sql_graph(root, &status)
                         .or_else(|| project_specialized_repository(root, &status))?,
-                    #[cfg(not(unix))]
-                    "DIRTY_KNOWN" => project_specialized_repository(root, &status)?,
                     _ => return None,
                 };
                 (freshness, graph)
@@ -132,7 +129,6 @@ fn general_control_graph_inner(root: &Path, allow_refinements: bool) -> Option<V
     }
 }
 
-#[cfg(unix)]
 fn dirty_sql_graph(root: &Path, status: &Value) -> Option<Value> {
     let (rows, hunk_index) = crate::index_read::sealed_dirty_sql_graph_inputs(root, status)?;
     let [hunk] = hunk_index["hunks"].as_array()?.as_slice() else {

@@ -159,7 +159,7 @@ fn checkpoint(root: &Path) -> Result<HeldRegular, Box<dyn Error>> {
 ))]
 mod repeat {
     use super::*;
-    use crate::index_record::{missing, recording_input};
+    use crate::index_v2_shared::{missing, recording_input};
     use semctx_index_write::{
         FirstIndexWorkspace, IndexGeneration, IndexSnapshot, capture_index_generation,
     };
@@ -252,7 +252,7 @@ mod repeat {
             let indexed_at = generation
                 .metadata()
                 .get("indexed_at")
-                .filter(|time| crate::index_read::canonical_recorded_time(time))
+                .filter(|time| crate::index_v2_shared::canonical_recorded_time(time))
                 .ok_or("missing prior SQL v2 indexed time")?;
             let expected = prepare_index(
                 root,

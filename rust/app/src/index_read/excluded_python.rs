@@ -1,5 +1,5 @@
 use crate::anchored_local_read::same_snapshot;
-use crate::index_record::{recording_input, validate_sql_v2_generation, verify_worktree};
+use crate::index_v2_shared::{recording_input, validate_sql_v2_generation, verify_worktree};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, openat, statat};
 use semctx_index_publication::EmptySemanticRead;
 use semctx_index_snapshot::read_immutable_checkpointed_index;
