@@ -964,7 +964,14 @@ fn call(
             Ok(report) if report.is_null() => {
                 error_result("UNSUPPORTED", "Operation is unsupported")
             }
-            #[cfg(all(unix, feature = "native-only", feature = "reconcile-diff-preview"))]
+            #[cfg(any(
+                all(unix, feature = "native-only", feature = "reconcile-diff-preview"),
+                all(
+                    windows,
+                    feature = "native-only",
+                    feature = "windows-reconcile-diff-preview"
+                )
+            ))]
             Ok(report)
                 if tool == Tool::ControlReconcileDiff
                     && report["readinessError"] == "CONFIG_NOT_FOUND" =>

@@ -28,9 +28,11 @@ use std::fs;
 use std::io::{self, IsTerminal};
 use std::path::Path;
 
+pub(crate) use crate::index_v2_shared::{
+    REMEDY, STALE_BASELINE_UNKNOWN, canonical_recorded_time, stale_baseline_status, tool_version,
+};
 pub(crate) const CLEAN_WORKING_DIFF: &str =
     "sha256:21dba70935f8f14f59199087ee440e16bec5dc567d8449b2cedf0c59c592abb1";
-const REMEDY: &str = "semctx index --record";
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -557,16 +559,6 @@ pub(crate) fn render_health_text(report: &Value, color: bool) -> Option<String> 
     ))
 }
 
-pub(crate) fn tool_version() -> Option<String> {
-    let package: Value =
-        serde_json::from_str(include_str!("../../../packages/app-services/package.json")).ok()?;
-    Some(format!(
-        "{}@{}",
-        package["name"].as_str()?,
-        package["version"].as_str()?
-    ))
-}
-
 pub(crate) fn mcp_status(root: &Path) -> Option<Value> {
     status_at(root, &tool_version()?).ok()
 }
@@ -949,31 +941,6 @@ fn check_baseline(baseline: Option<&[u8]>, current: &Value) -> Result<(), Failur
     Ok(())
 }
 
-pub(crate) fn canonical_recorded_time(stamp: &str) -> bool {
-    let bytes = stamp.as_bytes();
-    if bytes.len() != 24
-        || !bytes.iter().enumerate().all(|(index, byte)| match index {
-            4 | 7 => *byte == b'-',
-            10 => *byte == b'T',
-            13 | 16 => *byte == b':',
-            19 => *byte == b'.',
-            23 => *byte == b'Z',
-            _ => byte.is_ascii_digit(),
-        })
-    {
-        return false;
-    }
-    let part = |start, end| {
-        bytes[start..end]
-            .iter()
-            .fold(0_u8, |number, digit| number * 10 + (digit - b'0'))
-    };
-    let year = i32::from(part(0, 2)) * 100 + i32::from(part(2, 4));
-    time::Month::try_from(part(5, 7))
-        .is_ok_and(|month| time::Date::from_calendar_date(year, month, part(8, 10)).is_ok())
-        && time::Time::from_hms(part(11, 13), part(14, 16), part(17, 19)).is_ok()
-}
-
 fn lowercase_hex(value: &str) -> bool {
     value
         .bytes()
@@ -985,8 +952,6 @@ fn status_at(root: &Path, tool_version: &str) -> Result<Value, Failure> {
         .map(|result| result.0)
         .or_else(|_| observe_stale_status(root, tool_version))
 }
-
-pub(crate) const STALE_BASELINE_UNKNOWN: &str = "Could not confirm index binding (UNSEALED: SEMANTIC_LIFECYCLE_INVALID); impact is reported without a freshness proof. Run semctx semantic check; for EVIDENCE_BASELINE_STALE, recover with semctx index --record.";
 
 #[derive(PartialEq)]
 pub(crate) struct StaleSqlIndex {
@@ -1175,19 +1140,6 @@ pub(crate) fn doctor_staged_sql_health(root: &Path, mut config: Value) -> Option
     index_health(&stale_baseline_status(), &plane).ok()
 }
 
-pub(crate) fn stale_baseline_status() -> Value {
-    json!({
-        "schemaVersion": 1, "kind": "control_freshness_status", "basis": "control_index_snapshot_v1",
-        "verdict": "UNSEALED", "canRunHighRiskControl": false,
-        "reasons": ["SEMANTIC_LIFECYCLE_INVALID"], "freshnessSeal": null,
-        "explanation": [{
-            "reason": "SEMANTIC_LIFECYCLE_INVALID", "code": "EVIDENCE_BASELINE_STALE",
-            "detail": "The recorded verification baseline does not match the current analyzed content state. Run semctx index --record to rebuild, verify and record current evidence.",
-            "remedy": REMEDY,
-        }],
-    })
-}
-
 fn assess_index(root: &Path, version: &str) -> Result<(Value, Value), Failure> {
     let assessment = assess_sql(root, version).map(|sql| (sql.status, sql.plane));
     #[cfg(feature = "native-only")]
@@ -1304,11 +1256,9 @@ fn prepare_observed_sql(
 struct SqlAssessment {
     status: Value,
     plane: Value,
-    #[cfg(unix)]
     prepared: semctx_sql_index::PreparedIndex,
 }
 
-#[cfg(unix)]
 pub(crate) fn sealed_dirty_sql_graph_inputs(root: &Path, status: &Value) -> Option<(Value, Value)> {
     let observed = assess_sql(root, &tool_version()?).ok()?;
     if &observed.status != status
@@ -1369,7 +1319,6 @@ fn assess_sql(root: &Path, tool_version: &str) -> Result<SqlAssessment, Failure>
     Ok(SqlAssessment {
         status: status_report(seal)?,
         plane,
-        #[cfg(unix)]
         prepared: expected,
     })
 }

@@ -1,5 +1,5 @@
 use crate::anchored_local_read::RetainedInput;
-use crate::index_record::{recording_input, validate_sql_v2_generation};
+use crate::index_v2_shared::{recording_input, validate_sql_v2_generation};
 use semctx_index_publication::EmptySemanticRead;
 use semctx_index_snapshot::read_immutable_checkpointed_index;
 use semctx_index_write::{FirstIndexWorkspace, read_checkpointed_generation};
@@ -100,9 +100,9 @@ fn assess_rebuilt_before_final_local_checks(
 ) -> Result<Assessment, Failure> {
     use crate::anchored_local_read::same_snapshot;
     use crate::index_record::{
-        open_sql_v2_database, read_sql_v2_generation, require_sql_journals_absent,
-        require_sql_v2_database_identity,
+        open_sql_v2_database, read_sql_v2_generation, require_sql_v2_database_identity,
     };
+    use crate::index_v2_shared::require_sql_journals_absent;
     use crate::verify_clean::sql_v2::TrackedEditInputs;
 
     let anchor = FirstIndexWorkspace::from_root(root)?;

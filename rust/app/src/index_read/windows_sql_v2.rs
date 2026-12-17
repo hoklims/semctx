@@ -9,9 +9,9 @@ use semctx_verification_state_native::{
 use serde_json::Value;
 
 use crate::anchored_local_read::windows::{HeldRegular, Refusal, read_bounded};
-use crate::index_record::{
+use crate::index_record::windows_sql_v2::PublishedFirst;
+use crate::index_v2_shared::{
     recording_input, require_sql_journals_absent, validate_sql_v2_generation,
-    windows_sql_v2::PublishedFirst,
 };
 
 use super::{Failure, canonical_recorded_time, render_status, status_report};

@@ -72,7 +72,7 @@ impl<'a> Repeat<'a> {
         let timestamp = generation
             .metadata()
             .get("indexed_at")
-            .filter(|time| crate::index_read::canonical_recorded_time(time))
+            .filter(|time| crate::index_v2_shared::canonical_recorded_time(time))
             .ok_or("missing prior SQL v2 indexed time")?;
         let prior = prepare_index(
             anchor.root_path(),
@@ -436,7 +436,7 @@ mod tests {
         let at = time::OffsetDateTime::now_utc()
             .format(super::super::ISO_MILLISECONDS)
             .unwrap();
-        let version = crate::index_read::tool_version().unwrap();
+        let version = crate::index_v2_shared::tool_version().unwrap();
 
         let refused = record_dirty_with(
             &anchor,
