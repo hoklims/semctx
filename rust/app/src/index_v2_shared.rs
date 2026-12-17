@@ -71,7 +71,7 @@ pub(crate) fn require_sql_journals_absent(root: &Path) -> std::io::Result<()> {
         .ok_or_else(|| std::io::Error::other("SQL journal sidecar is present"))
 }
 
-fn projected_generation_metadata(
+pub(crate) fn projected_generation_metadata(
     prepared: &PreparedIndex,
 ) -> Result<BTreeMap<String, String>, Box<dyn Error>> {
     let mut expected = prepared.metadata.clone();

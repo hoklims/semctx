@@ -1,5 +1,6 @@
-use super::{projected_generation_metadata, validate_markdown_record_baseline};
+use super::validate_markdown_record_baseline;
 use crate::anchored_local_read::same_snapshot;
+use crate::index_v2_shared::projected_generation_metadata;
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, openat, statat};
 use rustix::io::Errno;
 use semctx_index_snapshot::{decode_markdown_relation_rows, read_immutable_checkpointed_index};
