@@ -1,6 +1,8 @@
 use std::ffi::OsString;
 use std::time::Instant;
 
+#[cfg(all(any(unix, windows), feature = "python-index-preview"))]
+mod index_python_cli;
 #[cfg(all(feature = "native-only", any(unix, windows)))]
 mod pre_commit;
 #[cfg(any(unix, windows))]
@@ -43,6 +45,16 @@ pub(crate) fn run_support(args: &[OsString]) -> Option<i32> {
         feature = "native-only",
         any(unix, all(windows, feature = "windows-support-preview"))
     )))]
+    let _ = args;
+    None
+}
+
+pub(crate) fn run_index_python(args: &[OsString]) -> Option<i32> {
+    #[cfg(all(any(unix, windows), feature = "python-index-preview"))]
+    if let Some(code) = index_python_cli::run(args) {
+        return Some(code);
+    }
+    #[cfg(not(all(any(unix, windows), feature = "python-index-preview")))]
     let _ = args;
     None
 }

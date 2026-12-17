@@ -1,6 +1,5 @@
 use super::{Binding, Format, Outcome, VerificationInputs, render_github, render_text};
 use crate::index_read;
-use semctx_co_change::{GitCapture, historical_co_changes};
 use semctx_git_observation::{git_object_output, require_no_replacement_refs};
 use semctx_verify_diff::{compute_legacy_additive_range, legacy_changed_files};
 use serde_json::{Value, json};
@@ -202,28 +201,7 @@ pub(crate) fn co_changes(
     files: &[String],
     head: &str,
 ) -> Option<Vec<semctx_co_change::CoChange>> {
-    historical_co_changes(files, head, || -> io::Result<GitCapture> {
-        let output = git(
-            root,
-            &[
-                "log",
-                "--no-merges",
-                "--name-status",
-                "--find-renames",
-                "--format=%x1e",
-                "-n",
-                "400",
-                head,
-                "--",
-            ],
-        )?;
-        Ok(GitCapture {
-            success: output.status.success() && output.stderr.is_empty(),
-            stdout: output.stdout,
-            stderr: output.stderr,
-        })
-    })
-    .ok()
+    crate::index_v2_shared::strict_co_changes(root, files, head)
 }
 
 pub(crate) fn require_local_history(root: &Path) -> Option<()> {

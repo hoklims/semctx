@@ -137,3 +137,36 @@ fn rejects_unknown_verify_commands_before_reading_workspace_or_hook_input() -> i
     assert_eq!(fs::read_dir(root.path())?.count(), 1);
     Ok(())
 }
+
+#[test]
+fn rejects_unknown_task_context_and_impact_subcommands_before_reading_workspace() -> io::Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join(".semctx");
+    fs::write(&workspace, b"preserve")?;
+    for (group, expected) in [
+        ("task", "create"),
+        ("context", "prepare"),
+        ("impact", "diff"),
+    ] {
+        for (args, subcommand) in [(vec![group], "(none)"), (vec![group, "unknown"], "unknown")] {
+            let output = Command::new(env!("CARGO_BIN_EXE_semctx"))
+                .args(&args)
+                .current_dir(root.path())
+                .env("PATH", root.path())
+                .output()?;
+            assert_eq!(output.status.code(), Some(2), "{args:?} {output:?}");
+            assert!(output.stdout.is_empty());
+            assert_eq!(
+                output.stderr,
+                format!(
+                    "ERROR unknown '{group}' subcommand: {subcommand} (expected: {expected})\n"
+                )
+                .as_bytes()
+            );
+        }
+    }
+    assert_eq!(fs::read(&workspace)?, b"preserve");
+    assert_eq!(fs::read_dir(root.path())?.count(), 1);
+    Ok(())
+}

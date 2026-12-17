@@ -342,8 +342,7 @@ fn main() {
         process::exit(code);
     }
 
-    #[cfg(all(any(unix, windows), feature = "python-index-preview"))]
-    if let Some(code) = index_python::run(&args) {
+    if let Some(code) = cli_lifecycle::run_index_python(&args) {
         process::exit(code);
     }
     if let Some(outcome) = index_record::run(&args) {
