@@ -1,6 +1,6 @@
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { extractRust } from "./index";
+import { extractRust } from "./extract";
 import { RustRequestSchema } from "./model";
 import { resolveRustNavigation } from "./navigation";
 import { runProcessWithinBudget } from "../../../plugins/shared/hooks/process-budget.mjs";

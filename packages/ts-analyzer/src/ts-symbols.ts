@@ -8,6 +8,9 @@ import { createWorkspaceLinkResolver, workspaceLinkedSystem, type WorkspaceLinkR
 
 /** Exact TypeScript runtime version bound into Plane A capability scopes. */
 export const TYPESCRIPT_DIALECT_VERSION = ts.version;
+const ordinaryProcessMembers = new Set(["argv", "cwd", "env", "execPath", "exit", "exitCode", "platform", "stderr", "stdout", "versions"]);
+/** Internal shared policy; not exported by the package entrypoint. */
+export function isOrdinaryNativeProcessMember(name: string): boolean { return ordinaryProcessMembers.has(name); }
 /** The exact SDK library directory used by retained compiler hosts. */
 export function typeScriptLibraryDirectory(): string { return dirname(ts.getDefaultLibFilePath(COMPILER_OPTIONS)); }
 export type CompilerInputSnapshot = ReadonlyMap<string, string>;

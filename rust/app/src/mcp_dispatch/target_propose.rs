@@ -19,6 +19,59 @@ use super::{
 use crate::index_read::target_sql::TargetSqlObservation;
 use model::{Refusal, ValidatedCommand};
 
+pub(crate) enum CliOutcome {
+    Proposed(String),
+    Error {
+        code: &'static str,
+        message: &'static str,
+    },
+    Unsupported,
+}
+
+pub(crate) fn propose_cli(root: &Path, command: Value) -> CliOutcome {
+    if !root.is_absolute() || !input_within_public_budget(&command) {
+        return CliOutcome::Unsupported;
+    }
+    let Ok(command) = ValidatedCommand::parse(command) else {
+        return CliOutcome::Unsupported;
+    };
+    let Ok(mut resolver) = RepositoryRootResolver::new(None) else {
+        return CliOutcome::Unsupported;
+    };
+    let Some(requested_root) = root.to_str() else {
+        return CliOutcome::Unsupported;
+    };
+    let resolved = match resolver.resolve(requested_root) {
+        Ok(resolved) => resolved,
+        Err(_) => return CliOutcome::Unsupported,
+    };
+    #[cfg(windows)]
+    if Path::new(requested_root) != resolved || !crate::readiness::ordinary_path(resolved) {
+        crate::index_read::target_sql::trace_target_refusal("root-spelling");
+        return CliOutcome::Unsupported;
+    }
+    let cancellation = Cancellation::active();
+    match propose_text(resolved, command, &cancellation) {
+        Ok((_, text)) => CliOutcome::Proposed(text),
+        Err(Failure::ControlInputsUnsafe) => CliOutcome::Error {
+            code: "CONTROL_INPUTS_UNSAFE",
+            message: "Control inputs are unsafe",
+        },
+        #[cfg(windows)]
+        Err(Failure::ConfigInvalid) => CliOutcome::Error {
+            code: "CONFIG_INVALID",
+            message: "Semctx configuration is invalid",
+        },
+        Err(Failure::Io) => CliOutcome::Error {
+            code: "IO_ERROR",
+            message: "Repository data could not be read or written",
+        },
+        Err(Failure::Unsupported | Failure::TooLarge | Failure::Cancelled | Failure::Internal) => {
+            CliOutcome::Unsupported
+        }
+    }
+}
+
 pub(super) fn call(
     resolver: &mut RepositoryRootResolver,
     arguments: &Value,
@@ -80,6 +133,15 @@ fn propose(
     command: ValidatedCommand,
     cancellation: &Cancellation,
 ) -> Result<Value, Failure> {
+    let (result, _) = propose_text(root, command, cancellation)?;
+    Ok(result)
+}
+
+fn propose_text(
+    root: &Path,
+    command: ValidatedCommand,
+    cancellation: &Cancellation,
+) -> Result<(Value, String), Failure> {
     if cancellation.is_cancelled() {
         return Err(Failure::Cancelled);
     }
@@ -116,7 +178,8 @@ fn propose(
         .ok_or(Failure::Internal)?
         .to_owned();
     let revision = artifact["revision"].as_u64().ok_or(Failure::Internal)?;
-    let result = successful_result(report, projection.text);
+    let text = projection.text;
+    let result = successful_result(report, text.clone());
     if result.to_string().len() > MCP_RESULT_MAX_BYTES {
         return Err(Failure::TooLarge);
     }
@@ -153,5 +216,5 @@ fn propose(
             store::Refusal::Unavailable | store::Refusal::CleanupIncomplete => Failure::Io,
         }
     })?;
-    Ok(result)
+    Ok((result, text))
 }

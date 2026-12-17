@@ -47,5 +47,6 @@
 /packages/mcp-server/src/public-tool-error.ts @hoklims
 /packages/mcp-server/src/repository-root.ts @hoklims
 /packages/mcp-server/src/tool-contract.ts @hoklims
+/packages/mcp-server/src/tool-names.ts @hoklims
 /packages/mcp-server/src/tool-output-schemas.ts @hoklims
 /plugins/shared/skills/semctx-control/SKILL.md @hoklims

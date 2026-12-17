@@ -16,11 +16,13 @@ mod bind_scope;
 mod coverage;
 mod graph;
 mod impact;
+mod input_file;
 #[cfg(all(
     feature = "native-only",
     any(unix, all(windows, feature = "windows-control-plan-preview"))
 ))]
 mod plan;
+mod target_propose;
 mod trace;
 mod traversal;
 
@@ -64,6 +66,9 @@ pub(crate) fn run_after_handoff(args: &[OsString]) -> Option<i32> {
         return Some(code);
     }
     if let Some(code) = authorize::run(args) {
+        return Some(code);
+    }
+    if let Some(code) = target_propose::run(args) {
         return Some(code);
     }
     if let Some(report) = graph::run(args) {

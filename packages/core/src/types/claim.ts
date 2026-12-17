@@ -1,5 +1,5 @@
 import type { z } from "zod";
-import type { ClaimKindSchema, VerificationStatusSchema, QuestionKindSchema } from "../repository-schemas";
+import type { ClaimKindSchema, VerificationStatusSchema, QuestionKindSchema } from "../repository-kind-schemas";
 
 /** Verifiable claims and the task-relative authority policies that rank them. */
 
