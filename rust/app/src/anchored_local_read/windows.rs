@@ -1218,7 +1218,7 @@ impl FeedbackExport {
 ///
 /// Admits an absolute ordinary disk path (`Disk` / `VerbatimDisk`) — including
 /// case-variant or 8.3 short-name spellings of the same directory — only when:
-/// 1. The path has no `.` or `..` components and no `FILE_ATTRIBUTE_REPARSE_POINT`
+/// 1. The path is absolute with no `..` traversal components and no `FILE_ATTRIBUTE_REPARSE_POINT`
 ///    (junction or directory symlink) on the root or any ancestor.
 /// 2. Opening both the supplied path and its canonical path without following
 ///    reparse points confirms the exact same `(dwVolumeSerialNumber, nFileIndex)`
@@ -1261,10 +1261,10 @@ fn ordinary_directory(root: &Path) -> Option<bool> {
     if root
         .components()
         .any(|component| matches!(component, Component::ParentDir | Component::CurDir))
-        || root.as_os_str().to_str().is_some_and(|raw| {
-            raw.split(['\\', '/'])
-                .any(|segment| segment == "." || segment == "..")
-        })
+        || root
+            .as_os_str()
+            .to_str()
+            .is_some_and(|raw| raw.split(['\\', '/']).any(|segment| segment == ".."))
     {
         return Some(false);
     }
@@ -1439,9 +1439,13 @@ fn repository_root_policy_matrix_refuses_ancestors_traversal_and_relative_paths(
 
     // Child directory reached through a junction ancestor must be refused.
     assert!(admitted_repository_root(&junction.join("repo")).is_none());
-    // Parent/current directory segments must be refused.
+    // Parent traversal segments must be refused.
     assert!(admitted_repository_root(&nested.join("..").join("repo")).is_none());
-    assert!(admitted_repository_root(&nested.join(".")).is_none());
+    // Trailing `.` from `cwd.join(".")` / `std::path::absolute(".")` resolves cleanly to canonical.
+    assert_eq!(
+        admitted_repository_root(&nested.join(".")),
+        Some(nested.clone())
+    );
     // Relative paths must be refused.
     assert!(admitted_repository_root(Path::new(".")).is_none());
     assert!(admitted_repository_root(Path::new("repo")).is_none());
