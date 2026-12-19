@@ -1213,7 +1213,23 @@ impl FeedbackExport {
     }
 }
 
+/// Unified Windows repository-root admission policy (shared by `control handoff`,
+/// `control plan`, and `control target-propose`).
+///
+/// Admits an absolute ordinary disk path (`Disk` / `VerbatimDisk`) — including
+/// case-variant or 8.3 short-name spellings of the same directory — only when:
+/// 1. The path has no `.` or `..` components and no `FILE_ATTRIBUTE_REPARSE_POINT`
+///    (junction or directory symlink) on the root or any ancestor.
+/// 2. Opening both the supplied path and its canonical path without following
+///    reparse points confirms the exact same `(dwVolumeSerialNumber, nFileIndex)`
+///    directory identity with a non-zero file index.
+///
+/// Always returns the canonical spelling so downstream observations and writes
+/// operate on one deterministic repository root.
 pub(crate) fn admitted_repository_root(root: &Path) -> Option<std::path::PathBuf> {
+    if !root.is_absolute() || !crate::readiness::ordinary_path(root) {
+        return None;
+    }
     let canonical = semctx_index_publication::canonical_repository_path(root).ok()?;
     if !ordinary_directory(root)? {
         return None;
@@ -1245,6 +1261,10 @@ fn ordinary_directory(root: &Path) -> Option<bool> {
     if root
         .components()
         .any(|component| matches!(component, Component::ParentDir | Component::CurDir))
+        || root.as_os_str().to_str().is_some_and(|raw| {
+            raw.split(['\\', '/'])
+                .any(|segment| segment == "." || segment == "..")
+        })
     {
         return Some(false);
     }
@@ -1397,4 +1417,34 @@ fn repository_root_refuses_a_junction() {
     assert!(admitted_repository_root(&link).is_none());
     let canonical = semctx_index_publication::canonical_repository_path(&target).unwrap();
     assert_eq!(admitted_repository_root(&canonical), Some(canonical));
+}
+
+#[cfg(all(test, target_arch = "x86_64", feature = "native-only"))]
+#[test]
+fn repository_root_policy_matrix_refuses_ancestors_traversal_and_relative_paths() {
+    let scratch = tempfile::tempdir().unwrap();
+    let canonical_scratch =
+        semctx_index_publication::canonical_repository_path(scratch.path()).unwrap();
+    let target = canonical_scratch.join("target");
+    let nested = target.join("repo");
+    let junction = canonical_scratch.join("junction");
+    std::fs::create_dir_all(&nested).unwrap();
+    let created = std::process::Command::new("cmd.exe")
+        .args(["/d", "/c", "mklink", "/J"])
+        .arg(&junction)
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(created.status.success(), "{created:?}");
+
+    // Child directory reached through a junction ancestor must be refused.
+    assert!(admitted_repository_root(&junction.join("repo")).is_none());
+    // Parent/current directory segments must be refused.
+    assert!(admitted_repository_root(&nested.join("..").join("repo")).is_none());
+    assert!(admitted_repository_root(&nested.join(".")).is_none());
+    // Relative paths must be refused.
+    assert!(admitted_repository_root(Path::new(".")).is_none());
+    assert!(admitted_repository_root(Path::new("repo")).is_none());
+    // Direct canonical path is admitted.
+    assert_eq!(admitted_repository_root(&nested), Some(nested));
 }

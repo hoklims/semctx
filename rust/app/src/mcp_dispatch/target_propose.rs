@@ -46,7 +46,7 @@ pub(crate) fn propose_cli(root: &Path, command: Value) -> CliOutcome {
         Err(_) => return CliOutcome::Unsupported,
     };
     #[cfg(windows)]
-    if Path::new(requested_root) != resolved || !crate::readiness::ordinary_path(resolved) {
+    if !admit_windows_root(requested_root, resolved) {
         crate::index_read::target_sql::trace_target_refusal("root-spelling");
         return CliOutcome::Unsupported;
     }
@@ -94,7 +94,7 @@ pub(super) fn call(
         Err(error) => return root_error(error),
     };
     #[cfg(windows)]
-    if Path::new(requested_root) != root || !crate::readiness::ordinary_path(root) {
+    if !admit_windows_root(requested_root, root) {
         crate::index_read::target_sql::trace_target_refusal("root-spelling");
         return error_result("UNSUPPORTED", "Operation is unsupported");
     }
@@ -115,6 +115,24 @@ pub(super) fn call(
         Err(Failure::Cancelled) => Value::Null,
         Err(Failure::Internal) => internal_error(),
     }
+}
+
+/// Harmonized Windows repository-root admission policy, delegated to
+/// `anchored_local_read::windows::admitted_repository_root`.
+///
+/// Accepts alternate spellings of the exact same ordinary directory (such as
+/// case variants or 8.3 runner short names like `RUNNER~1`) when verified by
+/// `GetFileInformationByHandle` identity with zero reparse points in the path
+/// or any ancestor, while continuing to refuse junctions, directory symlinks,
+/// `.`/`..` traversal segments, and non-disk/UNC roots. Downstream reads and
+/// publications always use the canonical `resolved` path.
+#[cfg(windows)]
+fn admit_windows_root(requested_root: &str, resolved: &Path) -> bool {
+    if !crate::readiness::ordinary_path(resolved) {
+        return false;
+    }
+    crate::anchored_local_read::windows::admitted_repository_root(Path::new(requested_root))
+        .is_some_and(|admitted| admitted == resolved)
 }
 
 enum Failure {
@@ -217,4 +235,53 @@ fn propose_text(
         }
     })?;
     Ok((result, text))
+}
+
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+mod windows_root_policy_tests {
+    use super::admit_windows_root;
+    use std::path::Path;
+
+    #[test]
+    fn target_propose_root_policy_matches_admitted_repository_root_matrix() {
+        let scratch = tempfile::tempdir().unwrap();
+        let canonical =
+            semctx_index_publication::canonical_repository_path(scratch.path()).unwrap();
+        let target = canonical.join("target");
+        let nested = target.join("repo");
+        let junction = canonical.join("junction");
+        std::fs::create_dir_all(&nested).unwrap();
+        let created = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&target)
+            .output()
+            .unwrap();
+        assert!(created.status.success(), "{created:?}");
+
+        // Canonical path is admitted.
+        assert!(admit_windows_root(nested.to_str().unwrap(), &nested));
+
+        // Case-variant spelling of the exact same ordinary directory is admitted.
+        let case_variant = target.join("REPO");
+        assert_ne!(case_variant, nested);
+        assert!(admit_windows_root(case_variant.to_str().unwrap(), &nested));
+
+        // Junction itself and any child reached through a junction ancestor are refused.
+        assert!(!admit_windows_root(junction.to_str().unwrap(), &target));
+        assert!(!admit_windows_root(
+            junction.join("repo").to_str().unwrap(),
+            &nested
+        ));
+
+        // Traversal segments and relative paths are refused.
+        assert!(!admit_windows_root(
+            nested.join("..").join("repo").to_str().unwrap(),
+            &nested
+        ));
+        assert!(!admit_windows_root(
+            Path::new("repo").to_str().unwrap(),
+            &nested
+        ));
+    }
 }

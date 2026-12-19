@@ -3,27 +3,10 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
 use rustix::fs::fstat;
-use semctx_canonical::canonical_json;
-use semctx_cli_args::parse_args;
-use serde_json::{Value, json};
 
-use crate::{
-    anchored_local_read::{
-        RetainedInput, locate_current_dir, open_nofollow_directory_chain, same_node,
-    },
-    index_read::{color_enabled, paint},
-    mcp_dispatch::{
-        control_frame_task::{FrameCommand, project_command},
-        planning_input,
-        reconciliation_input::{self, Admission},
-    },
-    plugin_status::metadata::unique_json_object_keys,
-    readiness,
-    semantic_slice::verify::reconciliation::{
-        bind_scope::{self, BindingOutcome},
-        plan_change::{self, PlanningOutcome},
-        reconcile_clean, reconcile_dirty,
-    },
+use super::bind_scope_shared::{ParsedInvocation, execute_invocation, parse_invocation};
+use crate::anchored_local_read::{
+    RetainedInput, locate_current_dir, open_nofollow_directory_chain, same_node,
 };
 
 pub(crate) fn run(args: &[OsString]) -> Option<i32> {
@@ -31,188 +14,27 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         .iter()
         .map(|arg| arg.to_str())
         .collect::<Option<Vec<_>>>()?;
-    let args = parse_args(&utf8);
-    let [
-        "control",
-        verb @ ("bind-scope" | "frame-task" | "plan-change" | "reconcile-diff"),
-        rest @ ..,
-    ] = args.positionals()
-    else {
-        return None;
+    let invocation = match parse_invocation(&utf8)? {
+        ParsedInvocation::Immediate(code) => return Some(code),
+        ParsedInvocation::Ready(invocation) => invocation,
     };
-    if std::env::var_os("SEMCTX_DEBUG").is_some_and(|value| value == "1") {
-        return None;
-    }
-    let reconcile = *verb == "reconcile-diff";
-    let has = |flag: &str| args.flags().iter().any(|(name, _)| *name == flag);
-    let forbidden = ["base", "head", "base-ref", "head-ref", "baseRef", "headRef"]
-        .into_iter()
-        .filter(|flag| has(flag))
-        .map(|flag| format!("--{flag}"))
-        .collect::<Vec<_>>();
-    if !forbidden.is_empty() {
-        return Some(error(&format!(
-            "Error: semctx control {verb} does not accept caller-selected Git refs: {}",
-            forbidden.join(", ")
-        )));
-    }
-    if (reconcile && (has("task-id") || has("input")))
-        || !args.duplicate_flags().is_empty()
-        || args
-            .flags()
-            .iter()
-            .any(|(name, _)| !matches!(*name, "root" | "json" | "task-id" | "input"))
-    {
-        return None;
-    }
-    let (label, usage) = match *verb {
-        "frame-task" => (
-            "framing input",
-            "<change-id> --task-id <task-id> [--input <framing.json>]",
-        ),
-        "plan-change" => (
-            "planner input",
-            "<change-id> --task-id <task-id> --input <planner.json>",
-        ),
-        "reconcile-diff" => ("reconciliation input", "<input.json>"),
-        _ => (
-            "scope binding input",
-            "<change-id> --task-id <task-id> [--input <bindings.json>]",
-        ),
-    };
-    let positional = match rest {
-        [value] if !value.is_empty() => *value,
-        _ => {
-            return Some(error(&format!(
-                "Error: usage: semctx control {verb} {usage}"
-            )));
-        }
-    };
-    let task = args.flag_string("task-id").filter(|task| !task.is_empty());
-    if !reconcile && task.is_none() {
-        return Some(error("Error: --task-id is required"));
-    }
-    let raw = if reconcile {
-        Some(positional)
-    } else {
-        args.flag_string("input")
-    };
-    if *verb == "plan-change" && raw.is_none_or(str::is_empty) {
-        return Some(error("Error: --input is required"));
-    }
-    let root = match args.flag_string("root") {
-        Some(root) if !root.is_empty() && !root.starts_with('-') => Path::new(root),
-        None if !has("root") => Path::new("."),
-        _ => return None,
-    };
-    if !readiness::ordinary_path(root) {
-        return None;
-    }
-    let (root, root_chain) = if root.is_absolute() {
-        (root.to_owned(), open_nofollow_directory_chain(root).ok()?)
+    let (root, root_chain) = if invocation.raw_root.is_absolute() {
+        (
+            invocation.raw_root.to_owned(),
+            open_nofollow_directory_chain(invocation.raw_root).ok()?,
+        )
     } else {
         let (cwd, held) = locate_current_dir(Path::new("."), std::env::current_dir).ok()?;
-        root_from_cwd(&cwd, &held, root)?
+        root_from_cwd(&cwd, &held, invocation.raw_root)?
     };
-    let raw = Path::new(raw?);
-    if raw.as_os_str().is_empty() || !readiness::ordinary_path(raw) {
-        return None;
-    }
-    let path = root.join(raw);
+    let path = root.join(invocation.raw_input);
     let parent = path.parent()?;
     let filename = path.file_name()?;
     let chain = input_chain(&root, &root_chain, parent)?;
     let input = RetainedInput::open(chain.last()?.as_fd(), filename).ok()?;
-    let revalidate = || revalidate_inputs(&root, &root_chain, &path, &chain, &input);
-    let value: Value = serde_json::from_slice(&input.bytes).ok()?;
-    if unique_json_object_keys(&input.bytes) != Some(true) {
-        return None;
-    }
-    let Some(fields) = value.as_object() else {
-        revalidate()?;
-        return Some(error(&format!("Error: {label} must be a JSON object")));
-    };
-    if reconcile {
-        if !matches!(reconciliation_input::admit(&value), Admission::CleanSql) {
-            return None;
-        }
-        revalidate()?;
-        let bundle = &value["planningBundle"];
-        let report = reconcile_clean::clean_report(&root, bundle)
-            .or_else(|| reconcile_dirty::report(&root, bundle))?;
-        revalidate()?;
-        println!("{}", canonical_json(&report).ok()?);
-        return Some(if report["terminalStatus"] == "REALIZED" {
-            0
-        } else {
-            3
-        });
-    }
-    let reserved = ["schemaVersion", "taskFrameId", "changeId"]
-        .into_iter()
-        .filter(|key| fields.contains_key(*key))
-        .collect::<Vec<_>>();
-    if !reserved.is_empty() {
-        revalidate()?;
-        return Some(error(&format!(
-            "Error: planner input must not redefine CLI-bound fields: {}",
-            reserved.join(", ")
-        )));
-    }
-    if *verb == "bind-scope" && (fields.len() != 1 || !fields.contains_key("explicitDiscoveries")) {
-        return None;
-    }
-    let mut fields = fields.clone();
-    fields.extend([
-        ("schemaVersion".to_owned(), json!(1)),
-        ("changeId".to_owned(), json!(positional)),
-        ("taskFrameId".to_owned(), json!(task?)),
-    ]);
-    let command = Value::Object(fields);
-    let command = if *verb == "frame-task" {
-        let FrameCommand::Binding(command) = project_command(&command) else {
-            return None;
-        };
-        command
-    } else {
-        command
-    };
-    revalidate()?;
-    let unknown_coordinate = || {
-        Some(format!(
-            "TaskEnvelopeCompilationError: explicit discovery coordinate {} is absent from the sealed graph",
-            command["explicitDiscoveries"][0]["coordinateId"].as_str()?
-        ))
-    };
-    let outcome = if *verb == "plan-change" {
-        if !planning_input::valid(&command) {
-            return None;
-        }
-        match plan_change::outcome(&root, &command)? {
-            PlanningOutcome::Bundle(bundle) => Ok(bundle),
-            PlanningOutcome::UnknownCoordinate => Err(unknown_coordinate()?),
-            PlanningOutcome::MissingRequiredEdit => Err(
-                "Error: local_patch requires at least one required repository edit expectation"
-                    .to_owned(),
-            ),
-            PlanningOutcome::SealedCoordinateMismatch(id) => Err(format!(
-                "Error: repository edit {id} path does not match its sealed coordinate"
-            )),
-        }
-    } else {
-        match bind_scope::report(&root, &command)? {
-            BindingOutcome::Report(report) => Ok(report),
-            BindingOutcome::UnknownCoordinate => Err(unknown_coordinate()?),
-        }
-    };
-    revalidate()?;
-    match outcome {
-        Ok(report) => {
-            println!("{}", canonical_json(&report).ok()?);
-            Some(0)
-        }
-        Err(message) => Some(error(&message)),
-    }
+    execute_invocation(&invocation, &root, &input.bytes, || {
+        revalidate_inputs(&root, &root_chain, &path, &chain, &input)
+    })
 }
 
 fn same_directory(left: &OwnedFd, right: &OwnedFd) -> bool {
@@ -264,11 +86,6 @@ fn revalidate_inputs(
         .matches(RetainedInput::open(current_input.last()?.as_fd(), path.file_name()?).ok()?)
         .ok()?
         .then_some(())
-}
-
-fn error(message: &str) -> i32 {
-    eprintln!("{} {message}", paint("ERROR", 31, color_enabled()));
-    1
 }
 
 #[cfg(test)]

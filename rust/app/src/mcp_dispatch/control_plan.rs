@@ -12,32 +12,46 @@ pub(crate) fn valid_arguments(arguments: &Value) -> bool {
         && arguments
             .get("target")
             .is_none_or(|value| super::control_architecture::target(value).is_some())
-        && arguments.get("delta").is_none_or(Value::is_object)
+        && arguments
+            .get("delta")
+            .is_none_or(|value| super::control_architecture::validate_delta(value).is_some())
+}
+
+pub(crate) fn validate_target(value: &Value) -> Option<Value> {
+    super::control_architecture::target(value)
+}
+
+pub(crate) fn validate_delta(value: &Value) -> Option<Value> {
+    super::control_architecture::validate_delta(value)
 }
 
 pub(crate) fn report(root: &Path, arguments: &Value) -> Option<Value> {
     if !valid_arguments(arguments) {
         return None;
     }
-    if let Some(delta) = arguments.get("delta") {
-        return (arguments.get("target").is_none() && empty_delta(delta))
-            .then(|| json!({"readinessError":"INVALID_TASK_INPUT"}));
-    }
-    let target = arguments
-        .get("target")
-        .map(super::control_architecture::target)
-        .unwrap_or(Some(Value::Null))?;
-    if !target.is_null() && (target["elements"] != json!([]) || target["relations"] != json!([])) {
-        return None;
+    let target = match arguments.get("target") {
+        Some(value) => Some(super::control_architecture::target(value)?),
+        None => None,
+    };
+    let delta = match arguments.get("delta") {
+        Some(value) => Some(super::control_architecture::validate_delta(value)?),
+        None => None,
+    };
+    if delta.is_some() && target.is_none() {
+        return Some(json!({
+            "readinessError": "INVALID_TASK_INPUT",
+            "message": "delta requires an explicit target architecture",
+        }));
     }
     let observed = crate::semantic_slice::verify::planning_observation(root)?;
-    project_observed_plan(observed, arguments["changeId"].as_str()?, target)
+    project_observed_plan(observed, arguments["changeId"].as_str()?, target, delta)
 }
 
 fn project_observed_plan(
     observed: crate::semantic_slice::verify::PlanningObservation,
     change_id: &str,
-    target: Value,
+    target: Option<Value>,
+    supplied_delta: Option<Value>,
 ) -> Option<Value> {
     let id = observed.change_id;
     if change_id != id {
@@ -65,8 +79,12 @@ fn project_observed_plan(
     let graph_hash = Sha256::digest(canonical_json(&graph).ok()?.as_bytes());
     let current_id = format!("current:{graph_hash:x}");
     let head = format!("git:{}", seal["indexedHeadCommit"].as_str()?);
-    let current = json!({"id":current_id,"commit":head,"capturedAt":seal["indexedAt"],
-        "elements":[],"relations":[]});
+    let current = super::control_architecture::snapshot_from_graph(
+        &graph,
+        &current_id,
+        &head,
+        seal["indexedAt"].as_str()?,
+    )?;
     let context = json!({
         "id":id,"serves":[],"preserves":[],
         "requiredEvidence":[{"id":evidence_id,"status":if satisfied {"satisfied"} else {"unsatisfied"},
@@ -87,50 +105,111 @@ fn project_observed_plan(
             "freshnessSeal":seal,"freshnessStatus":status,
         }));
     }
-    let target_id = target["id"].as_str().unwrap_or("missing").to_owned();
-    let mut plan = json!({
-        "id":format!("migration:{id}:{current_id}->{target_id}"),"changeId":id,
-        "planningCommit":head,"status":if satisfied && !target.is_null() {"READY"} else {"BLOCKED"},
-    });
-    if satisfied && !target.is_null() {
-        plan["blockedDetails"] = json!([]);
-        plan["planningContext"] = context;
-        plan["current"] = current;
-        plan["target"] = target;
-        plan["delta"] = json!({
-            "currentSnapshotId":current_id,"targetSnapshotId":target_id,"added":[],"removed":[],"changed":[],
-            "addedRelations":[],"removedRelations":[],"changedRelations":[],"changedInvariantIds":[],
+    let target_id = target
+        .as_ref()
+        .and_then(|value| value["id"].as_str())
+        .unwrap_or("missing")
+        .to_owned();
+    let plan_id = format!("migration:{id}:{current_id}->{target_id}");
+
+    if !satisfied {
+        let mut plan = json!({
+            "id": plan_id,
+            "changeId": id,
+            "planningCommit": head,
+            "status": "BLOCKED",
+            "blockedReason": "required_evidence_unsatisfied",
+            "blockedDetails": [{
+                "schemaVersion": 1,
+                "reason": "required_evidence_unsatisfied",
+                "subjectIds": [evidence_id],
+                "message": "All required Plane B evidence must be satisfied or explicitly waived.",
+            }],
+            "planningContext": context,
+            "current": current,
         });
-        let (steps, obligations) = steps(&id);
-        plan["steps"] = json!(steps);
-        plan["outstandingObligations"] = json!(obligations);
-    } else {
-        let (reason, subject, message, obligations) = if satisfied {
-            (
-                "target_architecture_missing",
-                vec![],
-                "A target architecture snapshot is required.",
-                vec!["target_reviewed"],
-            )
-        } else {
-            (
-                "required_evidence_unsatisfied",
-                vec![evidence_id],
-                "All required Plane B evidence must be satisfied or explicitly waived.",
-                vec![],
-            )
-        };
-        plan["blockedReason"] = json!(reason);
-        plan["blockedDetails"] =
-            json!([{"schemaVersion":1,"reason":reason,"subjectIds":subject,"message":message}]);
-        plan["planningContext"] = context;
-        plan["current"] = current;
-        if !target.is_null() {
+        if let Some(target) = target {
             plan["target"] = target;
         }
+        if let Some(delta) = supplied_delta {
+            plan["delta"] = delta;
+        }
         plan["steps"] = json!([]);
-        plan["outstandingObligations"] = json!(obligations);
+        plan["outstandingObligations"] = json!([]);
+        return Some(
+            json!({"schemaVersion":1,"plan":plan,"freshnessSeal":seal,"freshnessStatus":status}),
+        );
     }
+
+    let Some(target) = target else {
+        let plan = json!({
+            "id": plan_id,
+            "changeId": id,
+            "planningCommit": head,
+            "status": "BLOCKED",
+            "blockedReason": "target_architecture_missing",
+            "blockedDetails": [{
+                "schemaVersion": 1,
+                "reason": "target_architecture_missing",
+                "subjectIds": [],
+                "message": "A target architecture snapshot is required.",
+            }],
+            "planningContext": context,
+            "current": current,
+            "steps": [],
+            "outstandingObligations": ["target_reviewed"],
+        });
+        return Some(
+            json!({"schemaVersion":1,"plan":plan,"freshnessSeal":seal,"freshnessStatus":status}),
+        );
+    };
+
+    let computed_delta = super::control_architecture::compare_snapshots(&current, &target)?;
+    if let Some(delta) = &supplied_delta
+        && !super::control_architecture::deltas_equal(delta, &computed_delta)?
+    {
+        let plan = json!({
+            "id": plan_id,
+            "changeId": id,
+            "planningCommit": head,
+            "status": "BLOCKED",
+            "blockedReason": "architecture_delta_inconsistent",
+            "blockedDetails": [{
+                "schemaVersion": 1,
+                "reason": "architecture_delta_inconsistent",
+                "subjectIds": [delta["currentSnapshotId"], delta["targetSnapshotId"]],
+                "message": "The supplied delta does not match the current and target snapshots.",
+            }],
+            "planningContext": context,
+            "current": current,
+            "target": target,
+            "delta": computed_delta,
+            "steps": [],
+            "outstandingObligations": [],
+        });
+        return Some(
+            json!({"schemaVersion":1,"plan":plan,"freshnessSeal":seal,"freshnessStatus":status}),
+        );
+    }
+
+    let delta = supplied_delta.unwrap_or(computed_delta);
+    let affected = affected_coordinate_ids(&delta, &context)?;
+    let changes_l4_invariant = !delta["changedInvariantIds"].as_array()?.is_empty()
+        || !context["preserves"].as_array()?.is_empty();
+    let (steps, obligations) = steps(&id, &affected, changes_l4_invariant);
+    let plan = json!({
+        "id": plan_id,
+        "changeId": id,
+        "planningCommit": head,
+        "status": "READY",
+        "blockedDetails": [],
+        "planningContext": context,
+        "current": current,
+        "target": target,
+        "delta": delta,
+        "steps": steps,
+        "outstandingObligations": obligations,
+    });
     Some(json!({"schemaVersion":1,"plan":plan,"freshnessSeal":seal,"freshnessStatus":status}))
 }
 
@@ -152,7 +231,8 @@ pub(super) fn observe_attested_plan(
         "git:{}",
         attestation.status["freshnessSeal"]["indexedHeadCommit"].as_str()?
     );
-    let canonical = project_observed_plan(observed, plan["changeId"].as_str()?, target)?;
+    let canonical =
+        project_observed_plan(observed, plan["changeId"].as_str()?, Some(target), None)?;
     if canonical["plan"] != *plan || canonical["plan"]["planningCommit"] != commit {
         return None;
     }
@@ -180,25 +260,29 @@ fn a_plan_claim_without_an_observed_authored_repository_does_not_compose() {
     assert!(observe_attested_plan(root.path(), &plan).is_none());
 }
 
-fn empty_delta(delta: &Value) -> bool {
-    let sections = [
-        "added",
-        "removed",
-        "changed",
-        "addedRelations",
-        "removedRelations",
-        "changedRelations",
-        "changedInvariantIds",
-    ];
-    delta
-        .as_object()
-        .is_some_and(|object| object.len() == sections.len() + 2)
-        && ["currentSnapshotId", "targetSnapshotId"]
-            .iter()
-            .all(|key| delta[*key].as_str().is_some_and(|id| !id.is_empty()))
-        && sections
-            .iter()
-            .all(|key| delta[*key].as_array().is_some_and(Vec::is_empty))
+fn affected_coordinate_ids(delta: &Value, context: &Value) -> Option<Vec<String>> {
+    let mut ids = Vec::new();
+    for key in ["added", "removed", "changed"] {
+        for item in delta[key].as_array()? {
+            ids.push(item["id"].as_str()?.to_owned());
+        }
+    }
+    for item in delta["changedInvariantIds"].as_array()? {
+        ids.push(item.as_str()?.to_owned());
+    }
+    for key in ["serves", "preserves"] {
+        for item in context[key].as_array()? {
+            let value = item.as_str()?;
+            if value.starts_with("repo:") || value.starts_with("semantic:") {
+                ids.push(value.to_owned());
+            } else {
+                ids.push(format!("semantic:{value}"));
+            }
+        }
+    }
+    ids.sort_by(|left, right| left.encode_utf16().cmp(right.encode_utf16()));
+    ids.dedup();
+    Some(ids)
 }
 
 type Profile = (
@@ -301,20 +385,24 @@ const PROFILES: [Profile; 8] = [
     ),
 ];
 
-fn steps(change: &str) -> (Vec<Value>, BTreeSet<&'static str>) {
+fn steps(
+    change: &str,
+    affected: &[String],
+    changes_l4_invariant: bool,
+) -> (Vec<Value>, BTreeSet<&'static str>) {
     let mut prior = Vec::new();
     let mut obligations = BTreeSet::new();
     let steps = PROFILES.into_iter().enumerate().map(|(index,(profile,kind,title,from,to,risk,proofs))| {
         let identifier = format!("migration:{change}:{:02}:{kind}",index+1);
         let mut step = json!({
             "id":identifier,"profile":profile,"kind":kind,"title":title,"fromState":from,"toState":to,
-            "risk":risk,"dependsOn":prior,"affectedCoordinateIds":[],"proofObligations":proofs,
+            "risk":risk,"dependsOn":prior,"affectedCoordinateIds":affected,"proofObligations":proofs,
         });
         if matches!(risk,"R2" | "R3") {
             step["rollback"] = json!({"description":format!("Restore the pre-{profile} routing and data path"),
                 "testReference":format!("proof:rollback:{profile}")});
         }
-        step["changesL4Invariant"] = json!(false);
+        step["changesL4Invariant"] = json!(changes_l4_invariant);
         prior = vec![identifier];
         obligations.extend(proofs);
         step
