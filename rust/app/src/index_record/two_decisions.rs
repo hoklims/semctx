@@ -1,7 +1,7 @@
-use super::{
-    Outcome, PreparedIndex, STATE_PATH, capture_recordable_git_observation, deprecated_repeat,
-    index_snapshot, recorded_outcome, verify_rebuilt_index,
-};
+use super::deprecated_repeat;
+use super::graph_predicates::two_decision_paths as paths;
+use super::types::{Baseline, Outcome, STATE_PATH, index_snapshot, recorded_outcome};
+use super::verify::verify_rebuilt_index;
 use crate::anchored_local_read::{
     RetainedInput, open_nofollow_directory_chain, same_node, same_snapshot,
 };
@@ -14,8 +14,9 @@ use semctx_index_snapshot::read_immutable_staged_index;
 use semctx_index_write::{
     FirstIndexWorkspace, IndexSnapshot, read_checkpointed_generation_for_replace,
 };
+use semctx_sql_index::PreparedIndex;
+use semctx_verification_state_native::capture_recordable_git_observation;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
 use std::error::Error;
 use std::ffi::OsStr;
 use std::io;
@@ -23,103 +24,6 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
 
 type Failure = Box<dyn Error>;
-
-fn paths(capture: &Value) -> Option<[&str; 2]> {
-    let [first, second] = capture["files"].as_array()?.as_slice() else {
-        return None;
-    };
-    let names = [first["relPath"].as_str()?, second["relPath"].as_str()?];
-    (names[0] != names[1]
-        && names.iter().all(|path| {
-            path.strip_suffix(".md").is_some_and(|stem| {
-                !stem.is_empty()
-                    && stem
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-            })
-        }))
-    .then_some(names)
-}
-
-fn unique_ids(rows: &[Value]) -> bool {
-    let mut ids = BTreeSet::new();
-    rows.iter()
-        .all(|row| row["id"].as_str().is_some_and(|id| ids.insert(id)))
-}
-
-pub(super) fn matches(capture: &Value, prepared: &PreparedIndex) -> bool {
-    let Some(paths) = paths(capture) else {
-        return false;
-    };
-    let rows = &prepared.rows;
-    let (Some(nodes), Some(edges), Some(evidence), Some(claims)) = (
-        rows["graph"]["nodes"].as_array(),
-        rows["graph"]["edges"].as_array(),
-        rows["evidence"].as_array(),
-        rows["claims"].as_array(),
-    ) else {
-        return false;
-    };
-    let mut repositories = nodes.iter().filter(|node| node["kind"] == "repository");
-    let Some(repository) = repositories.next() else {
-        return false;
-    };
-    if repositories.next().is_some()
-        || nodes.len() != 5
-        || edges.len() != 4
-        || claims.len() != 2
-        || evidence.len() != 2
-        || [nodes, edges, evidence, claims]
-            .into_iter()
-            .any(|rows| !unique_ids(rows))
-        || rows["unresolvedReferences"] != json!([])
-    {
-        return false;
-    }
-    paths.into_iter().all(|path| {
-        let find_node = |kind: &str| {
-            nodes
-                .iter()
-                .find(|node| node["kind"] == kind && node["filePath"] == path)
-        };
-        let (Some(document), Some(decision)) = (find_node("document"), find_node("decision"))
-        else {
-            return false;
-        };
-        let source = json!({"filePath": path, "startLine": 1, "sourceKind": "document"});
-        let sources = json!([source]);
-        let Some(reference) = evidence.iter().find(|reference| {
-            reference["filePath"] == path
-                && reference["startLine"] == 1
-                && reference["sourceKind"] == "document"
-                && reference["id"].is_string()
-        }) else {
-            return false;
-        };
-        let statement = &decision["metadata"]["statement"];
-        let has_edge = |kind: &str, from: &Value, to: &Value| {
-            edges.iter().any(|edge| {
-                edge["kind"] == kind
-                    && &edge["from"] == from
-                    && &edge["to"] == to
-                    && edge["evidence"] == sources
-            })
-        };
-        statement.as_str().is_some_and(|text| !text.is_empty())
-            && document["evidence"] == sources
-            && decision["evidence"] == sources
-            && document["metadata"]["type"] == "adr"
-            && has_edge("belongs_to", &document["id"], &repository["id"])
-            && has_edge("decides", &document["id"], &decision["id"])
-            && claims.iter().any(|claim| {
-                claim["kind"] == "decision"
-                    && claim["verificationStatus"] == "documented"
-                    && &claim["statement"] == statement
-                    && claim["subjectNodeIds"] == json!([decision["id"]])
-                    && claim["evidenceIds"] == json!([reference["id"]])
-            })
-    })
-}
 
 struct Inputs {
     config: RetainedInput,
@@ -253,7 +157,7 @@ fn replace_authenticated_database(
     let indexed_at = generation
         .metadata()
         .get("indexed_at")
-        .filter(|time| crate::index_read::canonical_recorded_time(time))
+        .filter(|time| crate::index_v2_shared::canonical_recorded_time(time))
         .ok_or("invalid existing Markdown index timestamp")?;
     let version = prepared.seal["toolVersion"]
         .as_str()
@@ -420,7 +324,7 @@ pub(super) fn record(
             prepared,
             before,
             sources,
-            &super::Baseline::Absent,
+            &Baseline::Absent,
             |input| {
                 let recording: Value = serde_json::from_str(input).map_err(io::Error::other)?;
                 if recording["verdict"] != "PASS" {

@@ -140,8 +140,8 @@ fn plan_or_write(args: &semctx_cli_args::ParsedArgs<'_>, root: PathBuf) -> Optio
 
 fn render_text_dry_run(root: &Path, polyglot: bool) -> Option<i32> {
     let (plan, code) = plan_fresh(root, polyglot)?;
-    let color = crate::index_read::color_enabled();
-    let paint = |text: &str, code| crate::index_read::paint(text, code, color);
+    let color = crate::index_v2_shared::color_enabled();
+    let paint = |text: &str, code| crate::index_v2_shared::paint(text, code, color);
     let dot = paint("·", 2);
     let heading = paint(&format!("semctx setup  {dot}  {}", root.display()), 1);
     if plan["kind"] == "setup_conflict" {

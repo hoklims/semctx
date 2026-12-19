@@ -5,11 +5,25 @@ use semctx_verify_diff::{LegacyVerification, compute_legacy_diff, legacy_changed
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::error::Error;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind, IsTerminal};
 use std::path::Path;
 
 pub(crate) const REMEDY: &str = "semctx index --record";
+pub(crate) const CLEAN_WORKING_DIFF: &str =
+    "sha256:21dba70935f8f14f59199087ee440e16bec5dc567d8449b2cedf0c59c592abb1";
 pub(crate) const STALE_BASELINE_UNKNOWN: &str = "Could not confirm index binding (UNSEALED: SEMANTIC_LIFECYCLE_INVALID); impact is reported without a freshness proof. Run semctx semantic check; for EVIDENCE_BASELINE_STALE, recover with semctx index --record.";
+
+pub(crate) fn color_enabled() -> bool {
+    io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none()
+}
+
+pub(crate) fn paint(text: &str, code: u8, color: bool) -> String {
+    if color {
+        format!("\x1b[{code}m{text}\x1b[0m")
+    } else {
+        text.to_owned()
+    }
+}
 
 pub(crate) fn tool_version() -> Option<String> {
     let package: Value =

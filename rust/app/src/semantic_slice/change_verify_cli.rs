@@ -11,7 +11,7 @@ mod windows_close;
 use crate::readiness;
 use crate::{
     control_explain_cli::refuse,
-    index_read::{color_enabled, paint},
+    index_v2_shared::{color_enabled, paint},
 };
 use semctx_cli_args::parse_args;
 use serde_json::{Value, json};

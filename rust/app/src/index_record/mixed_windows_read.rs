@@ -4,7 +4,7 @@ use super::{
     recording_input, verify_generation,
 };
 use crate::anchored_local_read::windows::{HeldRegular, Refusal, read_bounded};
-use crate::index_record::require_sql_journals_absent;
+use crate::index_v2_shared::require_sql_journals_absent;
 use semctx_git_observation::git_object_output;
 use semctx_index_snapshot::read_held_immutable_index;
 use semctx_index_write::{FirstIndexWorkspace, read_checkpointed_generation};
@@ -299,7 +299,7 @@ pub(crate) fn assess_index_read(root: &Path, version: &str) -> Result<ReadAssess
     let at = generation
         .0
         .get("indexed_at")
-        .filter(|text| crate::index_read::canonical_recorded_time(text))
+        .filter(|text| crate::index_v2_shared::canonical_recorded_time(text))
         .ok_or("unsupported mixed index timestamp")?
         .clone();
     let expected = inputs.prepare(&git, &at, version)?;
@@ -320,7 +320,7 @@ pub(crate) fn assess_index_read(root: &Path, version: &str) -> Result<ReadAssess
             .get("plane_a_index_snapshot_v1")
             .ok_or("missing mixed Plane-A index")?,
     )?;
-    let status = crate::index_read::status_report(expected.seal)?;
+    let status = crate::index_read::baseline::status_report(expected.seal)?;
     if status["verdict"] != "FRESH" {
         return Err("expected fresh mixed index".into());
     }

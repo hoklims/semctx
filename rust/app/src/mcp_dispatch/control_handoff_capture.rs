@@ -4,19 +4,19 @@ use semctx_mcp_root::RepositoryRootResolver;
 use semctx_mcp_stdio::Cancellation;
 use serde_json::Value;
 
-use super::{
-    canonical_control_result, error_result, input_within_public_budget, internal_error,
-    invalid_arguments, root_error,
-};
 #[cfg(unix)]
 use crate::anchored_local_read::open_nofollow_directory_chain;
+use crate::mcp_dispatch::arguments::input_within_public_budget;
+use crate::mcp_dispatch::response::{
+    canonical_control_result, error_result, internal_error, invalid_arguments, root_error,
+};
 #[cfg(unix)]
 use crate::semantic_slice::resume_v2::capture_if;
 use crate::semantic_slice::resume_v2::valid_capture_request_shape;
 #[cfg(windows)]
 use crate::semantic_slice::resume_v2::windows_capture;
 
-pub(super) fn call(
+pub(crate) fn call(
     resolver: &mut RepositoryRootResolver,
     arguments: &Value,
     cancellation: &Cancellation,

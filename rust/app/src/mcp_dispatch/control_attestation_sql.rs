@@ -7,7 +7,14 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-use super::schema_shape::SchemaShape;
+use crate::mcp_dispatch::arguments::input_within_public_budget;
+use crate::mcp_dispatch::response::{
+    MCP_RESULT_MAX_BYTES, PREFLIGHT_DEFAULT_MS, bounded_report, error_result, internal_error,
+    invalid_arguments, ordinary_result, response_too_large, root_error,
+};
+use crate::mcp_dispatch::schema_shape::SchemaShape;
+use semctx_mcp_root::RepositoryRootResolver;
+use semctx_mcp_stdio::Cancellation;
 use std::io;
 use std::sync::OnceLock;
 
@@ -15,9 +22,9 @@ pub(super) fn call(
     contract: &OnceLock<Option<(SchemaShape, Vec<String>)>>,
     tool: &str,
     operation: &str,
-    resolver: &mut super::RepositoryRootResolver,
+    resolver: &mut RepositoryRootResolver,
     arguments: &Value,
-    cancellation: &super::Cancellation,
+    cancellation: &Cancellation,
 ) -> Value {
     let Some((contract, fields)) = contract
         .get_or_init(|| {
@@ -34,20 +41,20 @@ pub(super) fn call(
         })
         .as_ref()
     else {
-        return super::internal_error();
+        return internal_error();
     };
-    if !super::input_within_public_budget(arguments)
+    if !input_within_public_budget(arguments)
         || contract
             .validate(arguments, "/properties/inputSchema")
             .is_err()
     {
-        return super::invalid_arguments();
+        return invalid_arguments();
     }
     let Some(requested_root) = arguments["repositoryRoot"]
         .as_str()
         .filter(|root| Path::new(root).is_absolute())
     else {
-        return super::invalid_arguments();
+        return invalid_arguments();
     };
     #[cfg(all(
         windows,
@@ -59,7 +66,7 @@ pub(super) fn call(
     let _anchor = {
         let path = Path::new(requested_root);
         let Ok(anchor) = semctx_index_write::FirstIndexWorkspace::from_root(path) else {
-            return super::error_result("UNSUPPORTED", "Operation is unsupported");
+            return error_result("UNSUPPORTED", "Operation is unsupported");
         };
         if !crate::anchored_local_read::windows::read_bounded(
             path,
@@ -69,13 +76,13 @@ pub(super) fn call(
         )
         .is_ok_and(|config| config.is_some())
         {
-            return super::error_result("UNSUPPORTED", "Operation is unsupported");
+            return error_result("UNSUPPORTED", "Operation is unsupported");
         }
         anchor
     };
     let root = match resolver.resolve(requested_root) {
         Ok(root) => root,
-        Err(error) => return super::root_error(error),
+        Err(error) => return root_error(error),
     };
     let request = Value::Object(
         fields
@@ -87,30 +94,28 @@ pub(super) fn call(
             })
             .collect(),
     );
-    match super::bounded_report(
+    match bounded_report(
         operation,
         root,
         &request,
-        super::PREFLIGHT_DEFAULT_MS,
-        super::MCP_RESULT_MAX_BYTES,
+        PREFLIGHT_DEFAULT_MS,
+        MCP_RESULT_MAX_BYTES,
         cancellation,
     ) {
-        Ok(report) if report.is_null() => {
-            super::error_result("UNSUPPORTED", "Operation is unsupported")
-        }
+        Ok(report) if report.is_null() => error_result("UNSUPPORTED", "Operation is unsupported"),
         Ok(report)
             if contract
                 .validate(&report, "/properties/outputSchema")
                 .is_ok() =>
         {
-            super::ordinary_result(report)
+            ordinary_result(report)
         }
-        Ok(_) => super::error_result(
+        Ok(_) => error_result(
             "INVALID_OUTPUT",
             "Tool output did not match its public contract",
         ),
-        Err(error) if error.kind() == io::ErrorKind::FileTooLarge => super::response_too_large(),
-        Err(_) => super::internal_error(),
+        Err(error) if error.kind() == io::ErrorKind::FileTooLarge => response_too_large(),
+        Err(_) => internal_error(),
     }
 }
 

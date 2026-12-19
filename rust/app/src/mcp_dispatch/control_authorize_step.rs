@@ -1,18 +1,21 @@
 use super::control_attestation_sql::{self, Assessment, details, envelope, keyset, timestamp};
-use super::schema_shape::SchemaShape;
+use crate::mcp_dispatch::response::invalid_arguments;
+use crate::mcp_dispatch::schema_shape::SchemaShape;
+use semctx_mcp_root::RepositoryRootResolver;
+use semctx_mcp_stdio::Cancellation;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::OnceLock;
 
-pub(super) const TOOL: &str = include_str!("control_authorize_step_tool.json");
+pub(crate) const TOOL: &str = include_str!("control_authorize_step_tool.json");
 const KIND: &str = "authorize_step";
 const OBLIGATION: &str = "baseline_captured";
 
-pub(super) fn call(
-    resolver: &mut super::RepositoryRootResolver,
+pub(crate) fn call(
+    resolver: &mut RepositoryRootResolver,
     arguments: &Value,
-    cancellation: &super::Cancellation,
+    cancellation: &Cancellation,
 ) -> Value {
     static CONTRACT: OnceLock<Option<(SchemaShape, Vec<String>)>> = OnceLock::new();
     if let Some(plan) = arguments.get("plan")
@@ -21,7 +24,7 @@ pub(super) fn call(
             .as_array()
             .is_none_or(|steps| steps.len() != 8)
     {
-        return super::invalid_arguments();
+        return invalid_arguments();
     }
     let step = &arguments["step"];
     if step["profile"] == "capture_baseline"
@@ -33,7 +36,7 @@ pub(super) fn call(
                 .as_array()
                 .is_some_and(|proofs| proofs.iter().any(|proof| proof == OBLIGATION)))
     {
-        return super::invalid_arguments();
+        return invalid_arguments();
     }
     control_attestation_sql::call(
         &CONTRACT,

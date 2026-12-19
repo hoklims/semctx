@@ -1,14 +1,17 @@
 use super::{
-    APP_SERVICES, Captured, Failure, FirstIndexWorkspace, ISO_MILLISECONDS, OsStr, Outcome,
-    PreparedIndex, RetainedInput, STATE_PATH, Value, capture_clean_git_state, index_payload,
-    index_snapshot, prepare_bound, read_generation, recorded_outcome, recording_input,
-    require_sql_journals_absent, text, verify_generation,
+    Captured, Failure, FirstIndexWorkspace, OsStr, PreparedIndex, RetainedInput, Value,
+    capture_clean_git_state, prepare_bound, read_generation, text, verify_generation,
 };
 use crate::anchored_local_read::same_snapshot;
 use crate::index_record::deprecated_repeat::{
     Sidecars, open_database, read_generation as read_database_generation,
     require_database_identity, require_sidecars_absent,
 };
+use crate::index_record::types::{
+    APP_SERVICES, ISO_MILLISECONDS, Outcome, STATE_PATH, index_payload, index_snapshot,
+    recorded_outcome,
+};
+use crate::index_v2_shared::{recording_input, require_sql_journals_absent};
 use rustix::fs::{AtFlags, FileType, statat};
 use semctx_index_write::{IndexGeneration, IndexSnapshot};
 use semctx_verification_state_native::{
@@ -58,7 +61,7 @@ impl<'a> Repeat<'a> {
         let previous_at = generation
             .metadata()
             .get("indexed_at")
-            .filter(|text| crate::index_read::canonical_recorded_time(text))
+            .filter(|text| crate::index_v2_shared::canonical_recorded_time(text))
             .ok_or("unsupported mixed index timestamp")?;
         let app: Value = serde_json::from_str(APP_SERVICES)?;
         let version = format!("{}@{}", text(&app, "name")?, text(&app, "version")?);
@@ -181,8 +184,8 @@ fn clean_report(rows: &Value, config: &Value) -> Result<Value, Failure> {
 mod tests {
     use super::*;
     use crate::index_record::{
-        DATABASE_PATH,
         mixed::{Companion, record_first},
+        types::DATABASE_PATH,
     };
     use semctx_index_write::{capture_index_generation, replace_index_generation};
     use std::{fs, path::Path, process::Command};

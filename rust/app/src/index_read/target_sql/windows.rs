@@ -7,13 +7,16 @@ use semctx_index_write::FirstIndexWorkspace;
 use semctx_sql_index::PreparedIndex;
 use serde_json::{Value, json};
 
-use super::super::{
-    Failure, assess_checkpointed_index, check_baseline, observe_empty_model, optional_baseline,
-    read_index, status_report, tool_version, valid_baseline,
+use semctx_index_publication::observe_empty_model;
+
+use super::super::baseline::{
+    Failure, assess_checkpointed_index, check_baseline, optional_baseline, read_index,
+    status_report, valid_baseline,
 };
 use crate::anchored_local_read::windows::{
     HeldRegular, read_bounded, resume_database::HeldDatabase,
 };
+use crate::index_v2_shared::tool_version;
 use crate::report_output::OutputParent;
 
 const WORKSPACE: &[&str] = &[".semctx"];

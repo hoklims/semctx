@@ -149,7 +149,7 @@ pub(in super::super) fn seed_verified_change() -> (tempfile::TempDir, std::path:
         &root,
         &capture,
         recorded_at,
-        &super::index_read::tool_version().unwrap(),
+        &crate::index_v2_shared::tool_version().unwrap(),
         &versioned,
     )
     .unwrap();

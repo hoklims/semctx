@@ -370,7 +370,7 @@ fn seed_capture_fixture(
         &root,
         &capture,
         "2026-03-04T05:06:07.000Z",
-        crate::index_read::tool_version()
+        crate::index_v2_shared::tool_version()
             .ok_or("missing tool version")?
             .as_str(),
         &model,

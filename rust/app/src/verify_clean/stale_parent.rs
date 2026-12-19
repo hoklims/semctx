@@ -4,7 +4,7 @@ use semctx_verification_state_native::reconstruct_clean_parent_git_state;
 use serde_json::{Value, json};
 
 use super::{Binding, VerificationInputs, capture_recordable_git_observation};
-use crate::{index_read, index_record};
+use crate::{index_record, index_v2_shared};
 
 pub(super) fn observe(
     root: &Path,
@@ -42,7 +42,7 @@ pub(super) fn observe(
         return None;
     }
     let recorded_at = state["recordedAt"].as_str()?;
-    if !index_read::canonical_recorded_time(recorded_at) {
+    if !index_v2_shared::canonical_recorded_time(recorded_at) {
         return None;
     }
     let prior_input = json!({
@@ -64,9 +64,9 @@ pub(super) fn observe(
     let snapshot = semctx_index_snapshot::read_checkpointed_index_health_snapshot(root).ok()?;
     let indexed: semctx_index_publication::IndexedInputs =
         serde_json::from_str(snapshot.control_index_snapshot.as_deref()?).ok()?;
-    let version = index_read::tool_version()?;
+    let version = index_v2_shared::tool_version()?;
     if indexed.inputs.head_commit.as_deref() != Some(old)
-        || !index_read::canonical_recorded_time(&indexed.captured_at)
+        || !index_v2_shared::canonical_recorded_time(&indexed.captured_at)
         || indexed.inputs.tool_version != version
     {
         return None;

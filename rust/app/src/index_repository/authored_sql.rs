@@ -2,7 +2,7 @@
 //! the authored readers, including their canonical SQL metadata. There is no
 //! TypeScript program to compile, and an empty selection is not a migration.
 use super::{Failure, ISO_MILLISECONDS, IndexingSemantics, load_config};
-use crate::{index_read, index_record};
+use crate::{index_record, index_v2_shared};
 use semctx_index_publication::{
     IndexGitState, capture_index_git_state, capture_index_git_state_during_publication,
 };
@@ -86,7 +86,7 @@ impl Inputs<'_> {
             self.root,
             self.sources,
             at,
-            &index_read::tool_version().ok_or("missing tool version")?,
+            &index_v2_shared::tool_version().ok_or("missing tool version")?,
             self.model,
         )?;
         if self.sources["config"] != *self.config

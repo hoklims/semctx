@@ -170,7 +170,7 @@ fn ascii_digits(text: &str) -> bool {
 #[cfg(all(feature = "native-only", any(unix, windows)))]
 pub(crate) mod cli {
     use super::*;
-    use crate::index_read::{color_enabled, paint};
+    use crate::index_v2_shared::{color_enabled, paint};
     use semctx_cli_args::parse_args;
     use std::ffi::OsString;
     use std::fmt::Write as _;

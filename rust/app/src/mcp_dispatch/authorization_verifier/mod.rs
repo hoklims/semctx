@@ -323,12 +323,12 @@ fn assemble(input: &[u8]) -> Result<Assembly, rules::Failure> {
 
 const MCP_RESULT_MAX_BYTES: usize = 8 * 1024 * 1024;
 
-pub(super) fn call(arguments: &Value) -> Value {
+pub(crate) fn call(arguments: &Value) -> Value {
     tool_result(evaluate(arguments))
 }
 
 fn evaluate(arguments: &Value) -> Result<Assembly, rules::Failure> {
-    if !super::input_within_public_budget(arguments)
+    if !super::arguments::input_within_public_budget(arguments)
         || !primitives::strict(arguments, &["request"], &[])
     {
         return Ok(Assembly::RequestError);
@@ -339,8 +339,8 @@ fn evaluate(arguments: &Value) -> Result<Assembly, rules::Failure> {
 fn tool_result(result: Result<Assembly, rules::Failure>) -> Value {
     match result {
         Ok(Assembly::Report(report)) => render_result(report),
-        Ok(Assembly::RequestError | Assembly::Backdated) => super::invalid_arguments(),
-        Err(_) => super::internal_error(),
+        Ok(Assembly::RequestError | Assembly::Backdated) => super::response::invalid_arguments(),
+        Err(_) => super::response::internal_error(),
     }
 }
 
@@ -373,11 +373,11 @@ pub(crate) fn verify_offline(bytes: &[u8]) -> Result<(String, bool), &'static st
 
 fn render_result(report: Value) -> Value {
     let Ok(text) = report_text(&report) else {
-        return super::internal_error();
+        return super::response::internal_error();
     };
-    let result = super::successful_result(report, text);
+    let result = super::response::successful_result(report, text);
     if result.to_string().len() > MCP_RESULT_MAX_BYTES {
-        return super::response_too_large();
+        return super::response::response_too_large();
     }
     result
 }

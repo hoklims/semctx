@@ -1,7 +1,7 @@
 use crate::{
     anchored_local_read::{RetainedInput, read_git_index},
-    index_read::canonical_recorded_time,
     index_record::validate_sql_v2_generation,
+    index_v2_shared::canonical_recorded_time,
 };
 use semctx_config_projection::{ConfigProjection, ConfigVersion, project_config};
 use semctx_git_observation::{git_object_output, read_local_git_blob};
@@ -41,7 +41,7 @@ pub(super) fn run(args: &semctx_cli_args::ParsedArgs<'_>) -> Option<super::Outco
         _ => return None,
     };
     let anchor = FirstIndexWorkspace::from_root(root).ok()?;
-    let version = crate::index_read::tool_version()?;
+    let version = crate::index_v2_shared::tool_version()?;
     let source = if args.flag_bool("staged-sql-v1-preview") {
         StagedSource::Changed
     } else {
@@ -65,7 +65,7 @@ pub(super) fn run(args: &semctx_cli_args::ParsedArgs<'_>) -> Option<super::Outco
         super::Format::Text => super::render_text_source(
             &verification.report,
             verification.impacted_nodes,
-            crate::index_read::color_enabled(),
+            crate::index_v2_shared::color_enabled(),
             "staged changes",
         )?,
     };
@@ -225,7 +225,7 @@ fn observe(
             let unknowns = verification.report["unknowns"]
                 .as_array_mut()
                 .ok_or("missing staged SQL verification unknowns")?;
-            let unknown = json!(crate::index_read::STALE_BASELINE_UNKNOWN);
+            let unknown = json!(crate::index_v2_shared::STALE_BASELINE_UNKNOWN);
             if !unknowns.contains(&unknown) {
                 unknowns.push(unknown);
             }
@@ -361,7 +361,7 @@ pub(super) fn verify_indexed_worktree(
 ) -> Option<semctx_verify_diff::LegacyVerification> {
     let anchor = FirstIndexWorkspace::from_root(root).ok()?;
     verify_indexed_staged_sql(&anchor).ok().or_else(|| {
-        let version = crate::index_read::tool_version()?;
+        let version = crate::index_v2_shared::tool_version()?;
         observe(&anchor, &version, StagedSource::MixedWorkingTree, || Ok(())).ok()
     })
 }
@@ -386,7 +386,7 @@ fn verify_indexed_staged_sql(
     let capture = unstaged_postimage(&raw, path)?;
     let mut previous_git = git.state.clone();
     previous_git["indexStateHash"] = git.state["headTreeHash"].clone();
-    let version = crate::index_read::tool_version().ok_or("missing tool version")?;
+    let version = crate::index_v2_shared::tool_version().ok_or("missing tool version")?;
 
     read_immutable_checkpointed_index(root, |database| {
         let (metadata, rows) = read_checkpointed_generation(database)?;
@@ -576,7 +576,7 @@ fn authenticates_staged_sql_head_and_refuses_late_input_drift() -> Result<(), Bo
     const STAGED_SQL: &str = "CREATE TABLE account (id integer primary key, staged_label text);\n\n-- next migration\n\nCREATE TABLE invoice (id integer primary key);\n";
     const LATE_SQL: &str = "CREATE TABLE account (id integer primary key, late_label text);\n\n-- next migration\n\nCREATE TABLE invoice (id integer primary key);\n";
     const CLOCK: &str = "2026-12-01T10:00:00.000Z";
-    let version = crate::index_read::tool_version().ok_or("missing tool version")?;
+    let version = crate::index_v2_shared::tool_version().ok_or("missing tool version")?;
 
     fs::write(&source, HEAD_SQL)?;
     fs::write(&companion, companion_head)?;
@@ -632,7 +632,7 @@ fn authenticates_staged_sql_head_and_refuses_late_input_drift() -> Result<(), Bo
     assert_eq!(observed.impacted_nodes, 1);
     assert_eq!(
         observed.report["unknowns"],
-        json!([crate::index_read::STALE_BASELINE_UNKNOWN])
+        json!([crate::index_v2_shared::STALE_BASELINE_UNKNOWN])
     );
     let three_hunks = STAGED_SQL
         .replace("-- next migration", "-- third hunk")

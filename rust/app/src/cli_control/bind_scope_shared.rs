@@ -5,7 +5,7 @@ use semctx_cli_args::parse_args;
 use serde_json::{Value, json};
 
 use crate::{
-    index_read::{color_enabled, paint},
+    index_v2_shared::{color_enabled, paint},
     mcp_dispatch::{
         control_frame_task::{FrameCommand, project_command},
         planning_input,

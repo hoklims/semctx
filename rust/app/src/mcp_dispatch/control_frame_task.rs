@@ -14,7 +14,7 @@ pub(crate) fn project_command(command: &Value) -> FrameCommand {
     binding.shift_remove("taskFrameAdvisory");
     binding.shift_remove("targetSelection");
     let binding = Value::Object(binding);
-    if !super::binding_input::valid(&binding) {
+    if !crate::mcp_dispatch::binding_input::valid(&binding) {
         return FrameCommand::Invalid;
     }
     let advisory = match fields.get("taskFrameAdvisory") {

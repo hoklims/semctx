@@ -11,7 +11,7 @@ use crate::verify_clean::{
     Format, format_and_failure_threshold, render_github_source, render_text_source,
     verification_exit,
 };
-use crate::{index_read, report_output};
+use crate::{index_v2_shared, report_output};
 use semctx_canonical::digest_canonical;
 use semctx_cli_args::parse_args;
 use semctx_index_publication::canonical_repository_path;
@@ -184,7 +184,7 @@ pub(crate) fn run_pre_commit_record(root: &Path, reason: &str) -> Result<i32, Fa
     if let Some((stdout, stderr)) = render_text_source(
         &outcome.report,
         outcome.impacted_nodes,
-        index_read::color_enabled(),
+        index_v2_shared::color_enabled(),
         &outcome.source_label,
     ) {
         println!("{stdout}");
@@ -1222,7 +1222,7 @@ fn render_cli_outcome(
         Format::Text => render_text_source(
             &outcome.report,
             outcome.impacted_nodes,
-            index_read::color_enabled(),
+            index_v2_shared::color_enabled(),
             &outcome.source_label,
         ),
     };

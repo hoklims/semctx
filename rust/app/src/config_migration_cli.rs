@@ -1,4 +1,4 @@
-use crate::index_read::{color_enabled, paint};
+use crate::index_v2_shared::{color_enabled, paint};
 use serde_json::Value;
 use std::ffi::OsString;
 use std::path::Path;

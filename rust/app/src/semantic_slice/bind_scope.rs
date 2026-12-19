@@ -52,7 +52,7 @@ pub(super) fn report_with_inputs(
     let (observed, frame) = load(task_id)?;
     let created_at = frame["createdAt"]
         .as_str()
-        .filter(|value| crate::index_read::canonical_recorded_time(value))?;
+        .filter(|value| crate::index_v2_shared::canonical_recorded_time(value))?;
     let change = &observed["change"];
     let mode = frame["mode"].as_str()?;
     let read_signals = |key: &str| -> Option<Vec<String>> {

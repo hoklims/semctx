@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use serde_json::json;
 
 use super::{PreflightError, publish_first, refuse};
-use crate::index_read::{color_enabled, paint};
+use crate::index_v2_shared::{color_enabled, paint};
 
 pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     let [change, open, id, rest @ ..] = args else {

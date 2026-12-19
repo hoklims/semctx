@@ -64,8 +64,11 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
                 if !inputs_still_match(root, &observed) {
                     return None;
                 }
-                let warning =
-                    crate::index_read::paint("WARN", 33, crate::index_read::color_enabled());
+                let warning = crate::index_v2_shared::paint(
+                    "WARN",
+                    33,
+                    crate::index_v2_shared::color_enabled(),
+                );
                 eprintln!("{warning} no handoff on record and no active change; nothing to resume");
                 return Some(0);
             }
@@ -93,12 +96,12 @@ fn cli_refusal(error: HandoffReadError) -> Option<i32> {
         ),
         HandoffReadError::InvalidEntry | HandoffReadError::Unsupported => return None,
     };
-    let color = crate::index_read::color_enabled();
-    let marker = crate::index_read::paint("ERROR", 31, color);
+    let color = crate::index_v2_shared::color_enabled();
+    let marker = crate::index_v2_shared::paint("ERROR", 31, color);
     eprintln!("{marker} [CONFIG_INVALID] {message}");
     println!(
         "{}",
-        crate::index_read::paint(&format!("{details:#}"), 2, color)
+        crate::index_v2_shared::paint(&format!("{details:#}"), 2, color)
     );
     Some(1)
 }

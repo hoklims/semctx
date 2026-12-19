@@ -63,7 +63,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         return Some(2);
     }
     let root = Path::new(parsed.flag_string("root").unwrap_or("."));
-    let Some(version) = crate::index_read::tool_version() else {
+    let Some(version) = crate::index_v2_shared::tool_version() else {
         let command = if record { "index" } else { "status" };
         eprintln!("semctx: Rust {command} preview: missing app services version");
         return Some(1);
@@ -119,7 +119,7 @@ fn ordinary_first_record(parsed: &semctx_cli_args::ParsedArgs<'_>) -> Option<i32
     let root = Path::new(parsed.flag_string("root").unwrap_or("."));
     let anchor = FirstIndexWorkspace::from_root(root).ok()?;
     let inputs = RetainedRustInputs::open(anchor.root_path()).ok()?;
-    let version = crate::index_read::tool_version()?;
+    let version = crate::index_v2_shared::tool_version()?;
     #[cfg(feature = "windows-rust-ordinary-repeat-record-preview")]
     let repeated = ordinary_repeat(&anchor, &inputs, &version);
     #[cfg(not(feature = "windows-rust-ordinary-repeat-record-preview"))]
@@ -207,7 +207,7 @@ fn ordinary_repeat(
             Ok(current)
         },
         version,
-        crate::index_read::canonical_recorded_time,
+        crate::index_v2_shared::canonical_recorded_time,
     )
 }
 
@@ -444,7 +444,7 @@ fn recorded_status(
     )
     .map_err(|error| io::Error::other(format!("verification state unavailable: {error:?}")))?;
     inputs.check_config(workspace)?;
-    let version = crate::index_read::tool_version()
+    let version = crate::index_v2_shared::tool_version()
         .ok_or_else(|| io::Error::other("missing app services version"))?;
     status_in_workspace(workspace, &version)
 }
@@ -633,7 +633,7 @@ mod tests {
                     Ok(stamp)
                 },
                 "semctx-test",
-                crate::index_read::canonical_recorded_time,
+                crate::index_v2_shared::canonical_recorded_time,
             )
             .ok_or("did not select Windows missing-v3 repeat fixture")?;
             let Err(error) = result else {

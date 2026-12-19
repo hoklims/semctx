@@ -1,6 +1,6 @@
 use crate::{
     control_explain_cli::control_error,
-    index_read::{color_enabled, paint},
+    index_v2_shared::{color_enabled, paint},
     init::{SemanticScaffoldOutcome, semantic_scaffold},
     readiness, setup_native,
 };

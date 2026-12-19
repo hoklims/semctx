@@ -3,10 +3,8 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::{
-    altitude_authority::Altitude,
-    control_explain::{integer, query_seal},
-};
+use super::control_explain::{integer, query_seal};
+use crate::mcp_dispatch::altitude_authority::Altitude;
 
 pub(crate) fn valid_arguments(arguments: &Value) -> bool {
     [("maxNodes", 1_000), ("maxEdges", 2_000)]

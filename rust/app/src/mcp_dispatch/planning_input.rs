@@ -3,7 +3,7 @@ use serde_json::Value;
 use super::binding_input::{
     canonical_path, canonical_strings, coordinate, nonempty, optional_list,
 };
-use super::control_frame_task::{FrameCommand, project_command};
+use super::control::control_frame_task::{FrameCommand, project_command};
 
 pub(crate) fn valid(command: &Value) -> bool {
     let Some(fields) = command.as_object() else {

@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use crate::anchored_local_read::{
     locate_current_dir, open_nofollow_directory_chain, same_node, same_snapshot,
 };
-use crate::index_read::{color_enabled, paint};
+use crate::index_v2_shared::{color_enabled, paint};
 
 #[cfg(unix)]
 const DIRECTORY: OFlags = OFlags::RDONLY

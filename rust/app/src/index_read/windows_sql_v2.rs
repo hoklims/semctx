@@ -14,7 +14,9 @@ use crate::index_v2_shared::{
     recording_input, require_sql_journals_absent, validate_sql_v2_generation,
 };
 
-use super::{Failure, canonical_recorded_time, render_status, status_report};
+use super::baseline::{Failure, status_report};
+use super::terminal::render_status;
+use crate::index_v2_shared::canonical_recorded_time;
 
 const WORKSPACE: &[&str] = &[".semctx"];
 const CONFIG: &str = "config.json";

@@ -7,7 +7,7 @@ use std::error::Error;
 use std::io;
 use std::path::Path;
 
-use super::{require_sql_journals_absent, validate_sql_v2_generation};
+use crate::index_v2_shared::{require_sql_journals_absent, validate_sql_v2_generation};
 
 const WORKSPACE: &[&str] = &[".semctx"];
 const DATABASE: &str = "semctx.db";
