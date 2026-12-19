@@ -246,22 +246,46 @@ fn append_setup_declared_js_ts(
     }
 }
 
+const MAX_BRACE_DEPTH: usize = 16;
+
+enum GlobCompile {
+    Pattern,
+    NeverMatch,
+}
+
 /// Compile a workspace `include`/`exclude` glob into a full-path regex matching
 /// normalized `/` relative paths (supporting `*`, `**`, `**/`, `?`, `[...]`,
-/// and `{a,b}`).
+/// `{a,b}`, and `\` escapes) aligned with `Bun.Glob` semantics.
+///
+/// Returns `None` only when the pattern exceeds `MAX_BRACE_DEPTH` or fails
+/// regex compilation; syntactically unclosed or empty-class patterns compile
+/// to a never-matching regex matching `Bun.Glob`'s `false` behavior.
 pub(crate) fn compile_glob(pattern: &str) -> Option<regex::Regex> {
-    let normalized = pattern.replace('\\', "/");
     let mut regex = String::from("^");
-    append_glob_regex(&normalized, &mut regex);
+    match append_glob_regex(pattern, &mut regex, 0).ok()? {
+        GlobCompile::NeverMatch => return regex::Regex::new("a^").ok(),
+        GlobCompile::Pattern => {}
+    }
     regex.push('$');
     regex::Regex::new(&regex).ok()
 }
 
-fn append_glob_regex(pattern: &str, out: &mut String) {
+fn append_glob_regex(pattern: &str, out: &mut String, depth: usize) -> Result<GlobCompile, ()> {
+    if depth > MAX_BRACE_DEPTH {
+        return Err(());
+    }
     let bytes = pattern.as_bytes();
     let mut index = 0;
     while index < bytes.len() {
         match bytes[index] {
+            b'\\' => {
+                if let Some(next_ch) = pattern[index + 1..].chars().next() {
+                    push_escaped_regex_literal(next_ch, out);
+                    index += 1 + next_ch.len_utf8();
+                } else {
+                    return Ok(GlobCompile::NeverMatch);
+                }
+            }
             b'*' => {
                 if bytes.get(index + 1) == Some(&b'*') {
                     if bytes.get(index + 2) == Some(&b'/') {
@@ -280,39 +304,43 @@ fn append_glob_regex(pattern: &str, out: &mut String) {
                 out.push_str("[^/]");
                 index += 1;
             }
-            b'[' => {
-                if let Some(end) = append_char_class(pattern, index, out) {
-                    index = end + 1;
-                } else {
-                    out.push_str("\\[");
-                    index += 1;
-                }
-            }
+            b'[' => match append_char_class(pattern, index, out) {
+                CharClassResult::Compiled(end) => index = end + 1,
+                CharClassResult::NeverMatch => return Ok(GlobCompile::NeverMatch),
+            },
             b'{' => {
-                if let Some((alternatives, end)) = split_brace_group(pattern, index) {
-                    append_brace_alternatives(&alternatives, out);
-                    index = end + 1;
-                } else {
-                    out.push_str("\\{");
-                    index += 1;
-                }
+                let Some((alternatives, end)) = split_brace_group(pattern, index)? else {
+                    return Ok(GlobCompile::NeverMatch);
+                };
+                append_brace_alternatives(&alternatives, out, depth + 1)?;
+                index = end + 1;
             }
             _ => {
                 let ch = pattern[index..].chars().next().unwrap_or_default();
-                if matches!(
-                    ch,
-                    '.' | '+' | '(' | ')' | '[' | ']' | '^' | '$' | '|' | '\\' | '}'
-                ) {
-                    out.push('\\');
-                }
-                out.push(ch);
+                push_escaped_regex_literal(ch, out);
                 index += ch.len_utf8();
             }
         }
     }
+    Ok(GlobCompile::Pattern)
 }
 
-fn append_char_class(pattern: &str, open: usize, out: &mut String) -> Option<usize> {
+fn push_escaped_regex_literal(ch: char, out: &mut String) {
+    if matches!(
+        ch,
+        '.' | '+' | '*' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '^' | '$' | '|' | '\\'
+    ) {
+        out.push('\\');
+    }
+    out.push(ch);
+}
+
+enum CharClassResult {
+    Compiled(usize),
+    NeverMatch,
+}
+
+fn append_char_class(pattern: &str, open: usize, out: &mut String) -> CharClassResult {
     let bytes = pattern.as_bytes();
     let mut cursor = open + 1;
     let negated = matches!(bytes.get(cursor), Some(b'!' | b'^'));
@@ -320,78 +348,132 @@ fn append_char_class(pattern: &str, open: usize, out: &mut String) -> Option<usi
         cursor += 1;
     }
     let body_start = cursor;
-    let mut end = None;
+    let mut chars: Vec<(char, bool)> = Vec::new();
+    let mut close = None;
     let mut scan = cursor;
     while scan < bytes.len() {
-        let ch = pattern[scan..].chars().next()?;
+        let Some(ch) = pattern[scan..].chars().next() else {
+            break;
+        };
+        if ch == '\\' {
+            let next_pos = scan + 1;
+            if let Some(escaped) = pattern[next_pos..].chars().next() {
+                chars.push((escaped, true));
+                scan = next_pos + escaped.len_utf8();
+                continue;
+            }
+            return CharClassResult::NeverMatch;
+        }
         if ch == ']' && scan > body_start {
-            end = Some(scan);
+            close = Some(scan);
             break;
         }
+        chars.push((ch, false));
         scan += ch.len_utf8();
     }
-    let close = end?;
-    let body = &pattern[body_start..close];
-    if body.is_empty() {
-        return None;
+    let Some(close) = close else {
+        return CharClassResult::NeverMatch;
+    };
+    if chars.is_empty() {
+        return CharClassResult::NeverMatch;
     }
-    // Positive character classes must not match path separators; negated classes
-    // exclude `/` as well so `[!a]` never crosses a directory boundary.
-    if !negated && body.contains('/') {
-        let filtered: String = body.chars().filter(|ch| *ch != '/').collect();
-        if filtered.is_empty() {
-            return None;
+
+    let mut body = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let (ch, _) = chars[i];
+        if i + 2 < chars.len() && chars[i + 1] == ('-', false) {
+            let (end_ch, _) = chars[i + 2];
+            if ch <= end_ch {
+                push_escaped_char_class_char(ch, &mut body);
+                body.push('-');
+                push_escaped_char_class_char(end_ch, &mut body);
+            }
+            i += 3;
+        } else {
+            push_escaped_char_class_char(ch, &mut body);
+            i += 1;
         }
-        out.push('[');
-        push_escaped_char_class_body(&filtered, out);
-        out.push(']');
-        return Some(close);
     }
+
+    if body.is_empty() {
+        if negated {
+            out.push_str("[\\s\\S]");
+            return CharClassResult::Compiled(close);
+        }
+        return CharClassResult::NeverMatch;
+    }
+
     out.push('[');
     if negated {
-        out.push_str("^/");
+        out.push('^');
     }
-    push_escaped_char_class_body(body, out);
+    out.push_str(&body);
     out.push(']');
-    Some(close)
+    CharClassResult::Compiled(close)
 }
 
-fn push_escaped_char_class_body(body: &str, out: &mut String) {
-    for (idx, ch) in body.char_indices() {
-        match ch {
-            '\\' | '[' | ']' | '&' | '~' => {
-                out.push('\\');
-                out.push(ch);
-            }
-            '^' if idx == 0 => {
-                out.push_str("\\^");
-            }
-            _ => out.push(ch),
+fn push_escaped_char_class_char(ch: char, out: &mut String) {
+    if matches!(ch, '\\' | '-' | '[' | ']' | '^' | '&' | '~') {
+        out.push('\\');
+    }
+    out.push(ch);
+}
+
+fn append_brace_alternatives(
+    alternatives: &[&str],
+    out: &mut String,
+    depth: usize,
+) -> Result<(), ()> {
+    if depth > MAX_BRACE_DEPTH {
+        return Err(());
+    }
+    let mut compiled = Vec::with_capacity(alternatives.len());
+    for alt in alternatives {
+        let mut branch = String::new();
+        if matches!(
+            append_glob_regex(alt, &mut branch, depth)?,
+            GlobCompile::Pattern
+        ) {
+            compiled.push(branch);
         }
     }
-}
-
-fn append_brace_alternatives(alternatives: &[&str], out: &mut String) {
+    if compiled.is_empty() {
+        out.push_str("a^");
+        return Ok(());
+    }
     out.push_str("(?:");
-    for (alt_index, alt) in alternatives.iter().enumerate() {
-        if alt_index > 0 {
+    for (idx, branch) in compiled.iter().enumerate() {
+        if idx > 0 {
             out.push('|');
         }
-        append_glob_regex(alt, out);
+        out.push_str(branch);
     }
     out.push(')');
+    Ok(())
 }
 
-fn split_brace_group(pattern: &str, open: usize) -> Option<(Vec<&str>, usize)> {
+fn split_brace_group(pattern: &str, open: usize) -> Result<Option<(Vec<&str>, usize)>, ()> {
     let mut depth = 0usize;
     let mut in_class = false;
     let mut class_body_start = 0usize;
+    let mut escaped = false;
     let mut start = open + 1;
     let mut alternatives = Vec::new();
     for (offset, ch) in pattern[open..].char_indices() {
         let idx = open + offset;
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
         if in_class {
-            if ch == ']' && idx > class_body_start {
+            if ch == ']'
+                && (idx > class_body_start || !has_following_unescaped_bracket(pattern, idx + 1))
+            {
                 in_class = false;
             }
             continue;
@@ -404,12 +486,17 @@ fn split_brace_group(pattern: &str, open: usize) -> Option<(Vec<&str>, usize)> {
                     class_body_start += 1;
                 }
             }
-            '{' => depth += 1,
+            '{' => {
+                depth += 1;
+                if depth > MAX_BRACE_DEPTH + 1 {
+                    return Err(());
+                }
+            }
             '}' => {
-                depth = depth.checked_sub(1)?;
+                depth = depth.checked_sub(1).ok_or(())?;
                 if depth == 0 {
                     alternatives.push(&pattern[start..idx]);
-                    return Some((alternatives, idx));
+                    return Ok(Some((alternatives, idx)));
                 }
             }
             ',' if depth == 1 => {
@@ -419,7 +506,24 @@ fn split_brace_group(pattern: &str, open: usize) -> Option<(Vec<&str>, usize)> {
             _ => {}
         }
     }
-    None
+    Ok(None)
+}
+
+fn has_following_unescaped_bracket(pattern: &str, from: usize) -> bool {
+    let mut escaped = false;
+    for ch in pattern[from..].chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' => escaped = true,
+            ']' => return true,
+            '}' => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 fn strip_recursive_suffix(pattern: &str) -> &str {
@@ -915,28 +1019,127 @@ mod tests {
     }
 
     #[test]
-    fn compile_glob_supports_character_classes_and_escapes_literals() {
+    fn compile_glob_matches_bun_glob_character_classes_escapes_and_depth_bounds() {
         let include = compile_glob("packages/[ab]/src/**/*.{ts,tsx}").unwrap();
         assert!(include.is_match("packages/a/src/index.ts"));
         assert!(include.is_match("packages/b/src/nested/view.tsx"));
         assert!(!include.is_match("packages/c/src/index.ts"));
         assert!(!include.is_match("packages/[ab]/src/index.ts"));
 
+        // Leading hyphen inside negated class is literal `-`, never a `/-z` range.
+        let leading_dash = compile_glob("crates/[!-z]*/**").unwrap();
+        assert!(leading_dash.is_match("crates/core/src/lib.rs"));
+        assert!(leading_dash.is_match("crates/alpha/src/lib.rs"));
+        assert!(!leading_dash.is_match("crates/-keep/src/lib.rs"));
+        assert!(!leading_dash.is_match("crates/z-keep/src/lib.rs"));
+
+        // Trailing hyphen is literal `-`.
+        let trailing_dash = compile_glob("packages/[a-]/src/*.ts").unwrap();
+        assert!(trailing_dash.is_match("packages/a/src/x.ts"));
+        assert!(trailing_dash.is_match("packages/-/src/x.ts"));
+        assert!(!trailing_dash.is_match("packages/b/src/x.ts"));
+
+        // Leading `]` inside class is literal `]`.
+        let leading_close = compile_glob("packages/[]a]/src/*.ts").unwrap();
+        assert!(leading_close.is_match("packages/]/src/x.ts"));
+        assert!(leading_close.is_match("packages/a/src/x.ts"));
+        let negated_close = compile_glob("packages/[!]]/src/*.ts").unwrap();
+        assert!(!negated_close.is_match("packages/]/src/x.ts"));
+        assert!(negated_close.is_match("packages/a/src/x.ts"));
+
+        // `[!a]`, `[^a]`, and `[.-0]` match Bun.Glob's character-class behavior on `/`.
+        let negated_bang = compile_glob("packages/[!a]/src/*.ts").unwrap();
+        let negated_caret = compile_glob("packages/[^a]/src/*.ts").unwrap();
+        assert!(negated_bang.is_match("packages/b/src/app.ts"));
+        assert!(!negated_bang.is_match("packages/a/src/app.ts"));
+        assert!(negated_bang.is_match("packages///src/app.ts"));
+        assert!(negated_caret.is_match("packages///src/app.ts"));
+        let dot_to_zero = compile_glob("packages/[.-0]/src/*.ts").unwrap();
+        assert!(dot_to_zero.is_match("packages/./src/x.ts"));
+        assert!(dot_to_zero.is_match("packages///src/x.ts"));
+        assert!(dot_to_zero.is_match("packages/0/src/x.ts"));
+
+        // Ranges, reversed ranges, and escapes match Bun.Glob.
         let range = compile_glob("packages/[a-c]/src/?.ts").unwrap();
         assert!(range.is_match("packages/b/src/x.ts"));
         assert!(!range.is_match("packages/d/src/x.ts"));
         assert!(!range.is_match("packages/b/src/xy.ts"));
 
-        let negated = compile_glob("packages/[!a]/src/*.ts").unwrap();
-        assert!(negated.is_match("packages/b/src/app.ts"));
-        assert!(!negated.is_match("packages/a/src/app.ts"));
-        assert!(!negated.is_match("packages///src/app.ts"));
+        let reversed = compile_glob("packages/[z-a]/src/*.ts").unwrap();
+        assert!(!reversed.is_match("packages/a/src/x.ts"));
+        assert!(!reversed.is_match("packages/m/src/x.ts"));
 
+        let reversed_then_char = compile_glob("packages/[a--c]/src/*.ts").unwrap();
+        assert!(reversed_then_char.is_match("packages/c/src/x.ts"));
+        assert!(!reversed_then_char.is_match("packages/a/src/x.ts"));
+        assert!(!reversed_then_char.is_match("packages/-/src/x.ts"));
+
+        let escaped_star = compile_glob(r"packages/a\*b/src/*.ts").unwrap();
+        assert!(escaped_star.is_match("packages/a*b/src/x.ts"));
+        assert!(!escaped_star.is_match("packages/axb/src/x.ts"));
+
+        let escaped_bracket = compile_glob(r"packages/[a\]b]/src/*.ts").unwrap();
+        assert!(escaped_bracket.is_match("packages/]/src/x.ts"));
+        assert!(escaped_bracket.is_match("packages/b/src/x.ts"));
+
+        // Brace groups containing character classes, including leading `]` with comma and empty classes.
         let brace_with_class = compile_glob("packages/{[a,b],core}/src/*.ts").unwrap();
         assert!(brace_with_class.is_match("packages/a/src/index.ts"));
+        assert!(brace_with_class.is_match("packages/,/src/index.ts"));
         assert!(brace_with_class.is_match("packages/core/src/index.ts"));
 
-        let literal_unclosed = compile_glob("packages/[unclosed/src/a+b(1).ts").unwrap();
-        assert!(literal_unclosed.is_match("packages/[unclosed/src/a+b(1).ts"));
+        let brace_leading_close_comma = compile_glob("packages/{[]a,b],core}/**/*.ts").unwrap();
+        for path in [
+            "packages/]/src/x.ts",
+            "packages/a/src/x.ts",
+            "packages/,/src/x.ts",
+            "packages/b/src/x.ts",
+            "packages/core/src/x.ts",
+        ] {
+            assert!(
+                brace_leading_close_comma.is_match(path),
+                "expected match for {path}"
+            );
+        }
+
+        let brace_empty_followed_by_class = compile_glob("packages/{a,[]}/[b]").unwrap();
+        assert!(brace_empty_followed_by_class.is_match("packages/a/b"));
+        assert!(!brace_empty_followed_by_class.is_match("packages/[]/b"));
+        for pat in [
+            "packages/{a,[]}/src/*.ts",
+            "packages/{[],a}/src/*.ts",
+            "packages/{a,[!]}/src/*.ts",
+            "packages/{a,[^]}/src/*.ts",
+            "packages/{a,[z-a]}/src/*.ts",
+        ] {
+            let re = compile_glob(pat).unwrap();
+            assert!(
+                re.is_match("packages/a/src/x.ts"),
+                "valid sibling branch must survive in {pat}"
+            );
+        }
+
+        // Unclosed brackets/braces, trailing escape, and empty classes match nothing (identical to Bun.Glob).
+        for never in [
+            "packages/[unclosed/src/*.ts",
+            "packages/{unclosed/src/*.ts",
+            "packages/[]/src/*.ts",
+            "packages/[!]/src/*.ts",
+            r"packages/a\",
+        ] {
+            let re = compile_glob(never).unwrap();
+            assert!(!re.is_match("packages/[unclosed/src/x.ts"));
+            assert!(!re.is_match("packages/{unclosed/src/x.ts"));
+            assert!(!re.is_match("packages/a/src/x.ts"));
+            assert!(!re.is_match(r"packages/a\"));
+        }
+
+        // Deeply nested braces fail closed (`None`) without stack overflow or panic.
+        let deep = format!(
+            "{}a{}",
+            "{".repeat(MAX_BRACE_DEPTH + 4),
+            "}".repeat(MAX_BRACE_DEPTH + 4)
+        );
+        assert!(compile_glob(&deep).is_none());
     }
 }
