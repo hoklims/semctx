@@ -23,6 +23,7 @@ export function buildRustFacts(files: readonly DiscoveredFile[], repositoryIdent
   const reasonsByPath = new Map<string, string[]>();
   const failedPaths = new Set<string>();
   let unsupportedPaths: ReadonlySet<string> = new Set();
+  let unsupportedEditionPaths: ReadonlySet<string>;
   const navigation = config.version === 2 ? config.rust : undefined;
   let editionsByPath: ReadonlyMap<string, string> = new Map();
   let testPaths: ReadonlySet<string> = new Set();
@@ -39,6 +40,7 @@ export function buildRustFacts(files: readonly DiscoveredFile[], repositoryIdent
     editionsByPath = membership.editionsByPath;
     testPaths = membership.testPaths;
     unsupportedPaths = membership.ambiguousPaths;
+    unsupportedEditionPaths = membership.unsupportedEditionPaths;
     moduleLinks = membership.moduleLinks;
   }
   catch (error) {
@@ -63,7 +65,7 @@ export function buildRustFacts(files: readonly DiscoveredFile[], repositoryIdent
   const declarations: MarkerDeclaration[] = [];
   for (const file of filesByPath.values()) {
     if (failedPaths.has(file.relPath) || unsupportedPaths.has(file.relPath)) continue;
-    if (!editionsByPath.has(file.relPath)) reasonsByPath.set(file.relPath, [...(reasonsByPath.get(file.relPath) ?? []), "RUST_EDITION_UNSUPPORTED"]);
+    if (unsupportedEditionPaths.has(file.relPath)) reasonsByPath.set(file.relPath, [...(reasonsByPath.get(file.relPath) ?? []), "RUST_EDITION_UNSUPPORTED"]);
     if (navigation === undefined) reasonsByPath.set(file.relPath, [...(reasonsByPath.get(file.relPath) ?? []), "RUST_NAVIGATION_DISABLED"]);
     const id = file.role === "test" ? testId(file.relPath) : moduleId(file.relPath);
     const evidence: EvidenceRef[] = [{ filePath: file.relPath, sourceKind: file.role === "test" ? "test" : "code" }];

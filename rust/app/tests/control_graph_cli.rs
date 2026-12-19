@@ -107,7 +107,9 @@ fn control_reads_preserve_indexed_and_refused_envelopes_without_writes() {
     };
     let coordinate = "repo:mig:001.sql";
     let check_reports = |graph_status: &str, explanation_status: &str, reason: Option<&str>| {
-        assert!(!check(&["control", "graph"], 0).is_empty());
+        let graph_text = String::from_utf8(check(&["control", "graph"], 0)).unwrap();
+        let graph_text = graph_text.trim();
+        assert!(!graph_text.is_empty());
         let graph: Value =
             serde_json::from_slice(&check(&["control", "graph", "--json"], 0)).unwrap();
         assert_eq!(graph["terminalStatus"], graph_status);
@@ -117,11 +119,21 @@ fn control_reads_preserve_indexed_and_refused_envelopes_without_writes() {
                 .unwrap();
         assert_eq!(explanation["terminalStatus"], explanation_status);
         if let Some(reason) = reason {
+            assert!(
+                graph_text.starts_with("refused:")
+                    && graph_text.contains(reason)
+                    && !graph_text.contains("0 coordinate(s)"),
+                "expected explicit refusal in control graph text output, got: {graph_text:?}"
+            );
             for report in [&graph, &explanation] {
                 assert_eq!(report["freshness"]["reasons"][0], reason);
                 assert!(report["payload"].is_null());
             }
         } else {
+            assert!(
+                graph_text.ends_with(" coordinate(s)") && !graph_text.starts_with("refused:"),
+                "expected coordinate count in control graph text output, got: {graph_text:?}"
+            );
             assert!(!graph["payload"]["nodes"].as_array().unwrap().is_empty());
             assert_eq!(
                 explanation["payload"]["unknownReason"],

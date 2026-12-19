@@ -13,14 +13,13 @@ mod bind_scope;
 #[path = "cli_control/bind_scope_windows.rs"]
 mod bind_scope;
 #[cfg(all(any(unix, windows), feature = "native-only"))]
+mod bind_scope_shared;
+#[cfg(all(any(unix, windows), feature = "native-only"))]
 mod coverage;
 mod graph;
 mod impact;
 mod input_file;
-#[cfg(all(
-    feature = "native-only",
-    any(unix, all(windows, feature = "windows-control-plan-preview"))
-))]
+#[cfg(all(any(unix, windows), feature = "native-only"))]
 mod plan;
 mod target_propose;
 mod trace;
@@ -51,10 +50,7 @@ pub(crate) fn run_before_handoff(args: &[OsString]) -> Option<i32> {
 }
 
 pub(crate) fn run_after_handoff(args: &[OsString]) -> Option<i32> {
-    #[cfg(all(
-        feature = "native-only",
-        any(unix, all(windows, feature = "windows-control-plan-preview"))
-    ))]
+    #[cfg(all(any(unix, windows), feature = "native-only"))]
     if let Some(code) = plan::run(args) {
         return Some(code);
     }
