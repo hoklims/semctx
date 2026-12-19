@@ -75,15 +75,12 @@ fn fresh_report(
     polyglot: bool,
     allow_publication: impl FnOnce() -> bool,
 ) -> Result<Value, Failure> {
-    if !confirm {
-        let (plan, exit) = plan_fresh(root, polyglot).ok_or(Failure::Unsupported)?;
-        if exit != 0 {
-            return Err(Failure::ConfigInvalid);
-        }
-        return Ok(preflight(root, false, plan["scope"].clone()));
-    }
-    if super::plan_fresh_structural_conflict(root, polyglot).is_some() {
+    let (plan, exit) = plan_fresh(root, polyglot).ok_or(Failure::Unsupported)?;
+    if exit != 0 {
         return Err(Failure::ConfigInvalid);
+    }
+    if !confirm {
+        return Ok(preflight(root, false, plan["scope"].clone()));
     }
     #[cfg(feature = "native-only")]
     {
@@ -180,4 +177,32 @@ pub(super) fn polyglot_v1_refusal(root: &Path) -> Value {
             "After migration, re-run setup without expecting config overwrite of authored .sem files",
         ],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Failure, report};
+    use std::fs;
+
+    #[test]
+    fn confirmed_fresh_mcp_setup_enforces_preflight_guards_before_writing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        fs::create_dir_all(root.join("packages/core/src")).expect("create packages");
+        fs::write(
+            root.join("package.json"),
+            "{\"workspaces\":[\"packages/*[!a]*src\"]}\n",
+        )
+        .expect("write package.json");
+
+        let result = report(root, true, true, || true);
+        assert!(
+            matches!(result, Err(Failure::ConfigInvalid)),
+            "expected ConfigInvalid when fresh confirmed MCP setup sees an unsupported glob"
+        );
+        assert!(
+            !root.join(".semctx").exists(),
+            "confirmed MCP setup must not write .semctx when preflight refuses"
+        );
+    }
 }

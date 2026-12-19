@@ -193,6 +193,7 @@ fn plan_fresh(root: &Path, polyglot: bool) -> Option<(Value, i32)> {
 /// Check only structural workspace/gitignore conflicts (independent of dry-run
 /// workspace-glob preview admission) so `setup --polyglot` apply can still run
 /// the real extractor on exotic workspace globs.
+#[cfg(feature = "native-only")]
 pub(super) fn plan_fresh_structural_conflict(root: &Path, polyglot: bool) -> Option<(Value, i32)> {
     if !fs::symlink_metadata(root).ok()?.is_dir()
         || root
