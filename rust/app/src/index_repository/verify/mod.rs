@@ -527,7 +527,7 @@ fn execute_verify_inner(
                     })
                     .collect();
                 push_preflight_findings(report, outside, BTreeSet::new(), None);
-                removed.disclose(report, &rows, None);
+                removed.disclose(report, &rows, None, None);
             }
         } else {
             append_finding(
@@ -571,6 +571,9 @@ fn execute_verify_inner(
                 report,
                 &rows,
                 health_report.report["candidates"]
+                    .as_array()
+                    .map(Vec::as_slice),
+                health_report.report["evaluations"]["decisions"]
                     .as_array()
                     .map(Vec::as_slice),
             );
@@ -889,13 +892,15 @@ fn apply_health_preflight(
     };
     let health_ok = health["binding"]["status"] == "valid"
         && health["freshness"]["canRunHighRiskControl"] == true;
-    let decisions = health["evaluations"]["decisions"].as_array();
+    let decisions = health["evaluations"]["decisions"]
+        .as_array()
+        .map(Vec::as_slice);
     let expected_paths = collect_scope_paths(parsed);
     let missing_any = expected_paths.iter().any(|path| {
         // The current health replay already rechecked the seal. A proven
         // preimage, confirmed absent before and after the replay, does not
         // require rediscovering the live workspace a second time.
-        if health_ok && removed.covers_preimage(path, candidates) {
+        if health_ok && removed.covers_preimage(path, candidates, decisions) {
             return false;
         }
         !candidates.iter().any(|entry| entry["path"] == *path)
@@ -943,7 +948,7 @@ fn apply_health_preflight(
     for path in expected_paths {
         let Some(candidate) = candidates.iter().find(|entry| entry["path"] == path) else {
             if health_ok
-                && let Some(coverage) = removed.covered_preimage(&path, candidates)
+                && let Some(coverage) = removed.covered_preimage(&path, candidates, decisions)
                 && !live_candidates.iter().any(|entry| entry["relPath"] == path)
             {
                 if coverage.requires_partial_negative_warning() {
@@ -964,17 +969,7 @@ fn apply_health_preflight(
             continue;
         }
         let identity = candidate["candidateIdentity"].as_str();
-        let gate_failed = decisions.is_none_or(|all| {
-            let mut matching = all
-                .iter()
-                .filter(|d| identity.is_some_and(|id| d["candidateIdentity"] == id));
-            let Some(first) = matching.next() else {
-                return true;
-            };
-            std::iter::once(first)
-                .chain(matching)
-                .any(has_load_bearing_gate_failure)
-        });
+        let gate_failed = candidate_has_load_bearing_gate_failure(candidate, decisions);
         if !health_ok || candidate["analysisOutcome"] != "analyzed" || gate_failed {
             blocking_paths.insert(path);
         } else if candidate["negativeEvidenceEligible"] == false
@@ -1038,6 +1033,21 @@ fn discover_live_candidates(root: &Path, config: &Value) -> Result<Vec<Value>, F
         .as_array()
         .cloned()
         .unwrap_or_default())
+}
+
+fn candidate_has_load_bearing_gate_failure(candidate: &Value, decisions: Option<&[Value]>) -> bool {
+    let identity = candidate["candidateIdentity"].as_str();
+    decisions.is_none_or(|all| {
+        let mut matching = all
+            .iter()
+            .filter(|d| identity.is_some_and(|id| d["candidateIdentity"] == id));
+        let Some(first) = matching.next() else {
+            return true;
+        };
+        std::iter::once(first)
+            .chain(matching)
+            .any(has_load_bearing_gate_failure)
+    })
 }
 
 fn has_load_bearing_gate_failure(decision: &Value) -> bool {

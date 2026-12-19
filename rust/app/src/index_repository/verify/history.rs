@@ -119,6 +119,7 @@ impl RemovedPaths {
         &self,
         path: &str,
         candidates: &[Value],
+        decisions: Option<&[Value]>,
     ) -> Option<BaseCoverage> {
         let entry = self.paths.get(path)?;
         let coverage = entry.coverage?;
@@ -129,10 +130,16 @@ impl RemovedPaths {
                         BaseCoverage::AnalyzedComplete | BaseCoverage::AnalyzedPartial => {
                             candidate["selectionDecision"] == "selected"
                                 && candidate["analysisOutcome"] == "analyzed"
+                                && !super::candidate_has_load_bearing_gate_failure(
+                                    candidate, decisions,
+                                )
                         }
                         BaseCoverage::Excluded => {
                             (candidate["selectionDecision"] == "selected"
-                                && candidate["analysisOutcome"] == "analyzed")
+                                && candidate["analysisOutcome"] == "analyzed"
+                                && !super::candidate_has_load_bearing_gate_failure(
+                                    candidate, decisions,
+                                ))
                                 || (candidate["selectionDecision"] == "excluded"
                                     && candidate["analysisOutcome"] == "not_applicable")
                         }
@@ -142,8 +149,13 @@ impl RemovedPaths {
         destination_ok.then_some(coverage)
     }
 
-    pub(super) fn covers_preimage(&self, path: &str, candidates: &[Value]) -> bool {
-        self.covered_preimage(path, candidates).is_some()
+    pub(super) fn covers_preimage(
+        &self,
+        path: &str,
+        candidates: &[Value],
+        decisions: Option<&[Value]>,
+    ) -> bool {
+        self.covered_preimage(path, candidates, decisions).is_some()
     }
 
     #[cfg(feature = "native-analysis-preview")]
@@ -305,7 +317,13 @@ impl RemovedPaths {
         self.tests = linked_tests(&base.rows["graph"], &analyzed_paths);
     }
 
-    pub(super) fn disclose(&self, report: &mut Value, rows: &Value, candidates: Option<&[Value]>) {
+    pub(super) fn disclose(
+        &self,
+        report: &mut Value,
+        rows: &Value,
+        candidates: Option<&[Value]>,
+        decisions: Option<&[Value]>,
+    ) {
         let mut disclosed = Vec::new();
         let mut moved = BTreeSet::new();
         for (path, entry) in &self.paths {
@@ -316,7 +334,7 @@ impl RemovedPaths {
                 continue;
             }
             if let Some(candidates) = candidates
-                && self.covered_preimage(path, candidates).is_none()
+                && self.covered_preimage(path, candidates, decisions).is_none()
             {
                 continue;
             }
@@ -757,61 +775,120 @@ mod tests {
         removed.retain_analyzed(&captured, &extracted, &json!({}));
 
         let head_candidates = vec![
-            json!({"path": "src/moved2.ts", "selectionDecision": "selected", "analysisOutcome": "analyzed"}),
-            json!({"path": "discard/to_excluded.ts", "selectionDecision": "excluded", "analysisOutcome": "not_applicable"}),
+            json!({
+                "path": "src/moved2.ts",
+                "candidateIdentity": "typescript:src/moved2.ts",
+                "selectionDecision": "selected",
+                "analysisOutcome": "analyzed"
+            }),
+            json!({
+                "path": "discard/to_excluded.ts",
+                "candidateIdentity": "typescript:discard/to_excluded.ts",
+                "selectionDecision": "excluded",
+                "analysisOutcome": "not_applicable"
+            }),
         ];
+        let passing_decisions = vec![json!({
+            "candidateIdentity": "typescript:src/moved2.ts",
+            "decisionKind": "exact_subject",
+            "gates": {
+                "discoveryAndScope": "passed",
+                "bindingAndIntegrity": "passed",
+                "currentFreshness": "passed",
+                "capabilityMatch": "passed",
+                "taskRelativeAuthority": "passed",
+                "negativeCompleteness": "failed"
+            }
+        })];
+        let failing_decisions = vec![json!({
+            "candidateIdentity": "typescript:src/moved2.ts",
+            "decisionKind": "exact_subject",
+            "gates": {
+                "discoveryAndScope": "passed",
+                "bindingAndIntegrity": "passed",
+                "currentFreshness": "passed",
+                "capabilityMatch": "failed",
+                "taskRelativeAuthority": "passed",
+                "negativeCompleteness": "failed"
+            }
+        })];
 
         assert_eq!(
-            removed.covered_preimage("src/a.ts", &head_candidates),
+            removed.covered_preimage("src/a.ts", &head_candidates, Some(&passing_decisions)),
             Some(BaseCoverage::AnalyzedComplete)
         );
         assert_eq!(
-            removed.covered_preimage("src/b.js", &head_candidates),
+            removed.covered_preimage("src/b.js", &head_candidates, Some(&passing_decisions)),
             Some(BaseCoverage::AnalyzedPartial)
         );
         assert_eq!(
-            removed.covered_preimage("src/c.py", &head_candidates),
+            removed.covered_preimage("src/c.py", &head_candidates, Some(&passing_decisions)),
             Some(BaseCoverage::AnalyzedPartial)
         );
         assert_eq!(
-            removed.covered_preimage("src/d.rs", &head_candidates),
+            removed.covered_preimage("src/d.rs", &head_candidates, Some(&passing_decisions)),
             Some(BaseCoverage::AnalyzedPartial)
         );
         assert_eq!(
-            removed.covered_preimage("docs/e.md", &head_candidates),
+            removed.covered_preimage("docs/e.md", &head_candidates, Some(&passing_decisions)),
             Some(BaseCoverage::AnalyzedPartial)
         );
         assert_eq!(
-            removed.covered_preimage("migrations/001.sql", &head_candidates),
+            removed.covered_preimage(
+                "migrations/001.sql",
+                &head_candidates,
+                Some(&passing_decisions)
+            ),
             Some(BaseCoverage::AnalyzedPartial)
         );
         assert_eq!(
-            removed.covered_preimage("README.txt", &head_candidates),
+            removed.covered_preimage("README.txt", &head_candidates, Some(&passing_decisions)),
             Some(BaseCoverage::Excluded)
         );
         assert_eq!(
-            removed.covered_preimage("src/moved.ts", &head_candidates),
+            removed.covered_preimage("src/moved.ts", &head_candidates, Some(&passing_decisions)),
             Some(BaseCoverage::AnalyzedPartial)
+        );
+        // Load-bearing gate failure or missing decisions on rename destination must fail closed:
+        assert_eq!(
+            removed.covered_preimage("src/moved.ts", &head_candidates, Some(&failing_decisions)),
+            None
+        );
+        assert_eq!(
+            removed.covered_preimage("src/moved.ts", &head_candidates, None),
+            None
         );
         // Negative fail-closed witnesses:
         assert_eq!(
-            removed.covered_preimage("src/disabled.py", &head_candidates),
+            removed.covered_preimage(
+                "src/disabled.py",
+                &head_candidates,
+                Some(&passing_decisions)
+            ),
             None
         );
         assert_eq!(
-            removed.covered_preimage("src/unsupported.d.ts", &head_candidates),
+            removed.covered_preimage(
+                "src/unsupported.d.ts",
+                &head_candidates,
+                Some(&passing_decisions)
+            ),
             None
         );
         assert_eq!(
-            removed.covered_preimage("src/failed.ts", &head_candidates),
+            removed.covered_preimage("src/failed.ts", &head_candidates, Some(&passing_decisions)),
             None
         );
         assert_eq!(
-            removed.covered_preimage("src/dup.ts", &head_candidates),
+            removed.covered_preimage("src/dup.ts", &head_candidates, Some(&passing_decisions)),
             None
         );
         assert_eq!(
-            removed.covered_preimage("src/to_excluded.ts", &head_candidates),
+            removed.covered_preimage(
+                "src/to_excluded.ts",
+                &head_candidates,
+                Some(&passing_decisions)
+            ),
             None
         );
     }

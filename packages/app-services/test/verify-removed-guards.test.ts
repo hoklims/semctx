@@ -350,4 +350,24 @@ describe("v2 globs-v1 deleted and renamed paths after reindex", () => {
     expect(provided.verdict).toBe("BLOCK");
     expect(provided.findings.some((f) => f.rule === "index_binding_stale" && f.severity === "block")).toBe(true);
   }, 20_000);
+
+  it("blocks with index_binding_stale when a git rm --cached file remains on disk or staged sources diverge from working tree", () => {
+    // 1) git rm --cached leaves a modified copy on disk -> BLOCK (index_binding_stale), never WARN/PASS.
+    const cachedRoot = v2Repository();
+    git(cachedRoot, "rm", "--cached", "-q", "src/helper.ts");
+    write(cachedRoot, "src/helper.ts", "export function helper(x: number): number {\n  return x + 99;\n}\n");
+    indexRepository(cachedRoot, "2026-10-11T10:01:00.000Z");
+    const cachedResult = runVerify(cachedRoot, { kind: "staged" }).result;
+    expect(cachedResult.verdict).toBe("BLOCK");
+    expect(cachedResult.findings.some((f) => f.rule === "index_binding_stale" && f.severity === "block")).toBe(true);
+
+    // 2) Staged deletion with unrelated working-tree divergence -> BLOCK (index_binding_stale).
+    const divergedRoot = v2Repository();
+    git(divergedRoot, "rm", "-q", "src/helper.ts");
+    write(divergedRoot, "src/cart.ts", `${CART}// unstaged working-tree edit\n`);
+    indexRepository(divergedRoot, "2026-10-11T10:01:00.000Z");
+    const divergedResult = runVerify(divergedRoot, { kind: "staged" }).result;
+    expect(divergedResult.verdict).toBe("BLOCK");
+    expect(divergedResult.findings.some((f) => f.rule === "index_binding_stale" && f.severity === "block")).toBe(true);
+  }, 20_000);
 });

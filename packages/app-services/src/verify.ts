@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, posix, resolve } from "node:path";
-import { canonicalSourceText, digestCanonical, getPlaneASidecar, type PlaneASidecarV1 } from "@semantic-context/plane-a-internal";
+import { canonicalSourceText, digestCanonical, type PlaneASidecarV1 } from "@semantic-context/plane-a-internal";
 import { SemctxError, type SemctxConfig, type VerifyReport } from "@semantic-context/core";
 import { loadConfig } from "@semantic-context/repository-store";
 import { discoverRepository, isPathSelected } from "@semantic-context/ts-analyzer";
@@ -21,7 +21,8 @@ import {
   type VerifyReportGitMeta,
   type VerifyResult,
 } from "@semantic-context/context-engine";
-import { analyzeAndBuildClaims, analyzeRetainedRepository } from "./indexing";
+import { analyzeRetainedRepository } from "./indexing";
+import { analyzePlaneARuntime } from "./plane-a-runtime";
 import { openReadyRepository } from "./readiness";
 import { evaluateCapturedPlaneA, indexHealth, recoveryIndexHealth, type IndexHealthReportV1 } from "./index-health";
 import { controlStatusWithSemanticInputs, recoveryControlStatusWithSemanticInputs } from "./control";
@@ -727,6 +728,7 @@ function qualifiedCheckoutReasons(root: string): string[] {
 interface CommitTreeAnalysis {
   index: GraphIndex;
   sidecar: PlaneASidecarV1;
+  workspaceDiagnostics: readonly unknown[];
 }
 
 /** Read committed blob bytes without Git checkout filters, links or changes to the live index. */
@@ -797,10 +799,12 @@ function analyzeCommitTree(root: string, commit: string, config: SemctxConfig,
     if (offset !== blobs.stdout.byteLength) throw new SemctxError("GIT_ERROR", "unexpected base blob response");
     const scratchConfig = { ...config, repositoryRoot: scratch };
     if (!retained) {
-      const analysis = analyzeAndBuildClaims(scratchConfig).analysis;
-      const sidecar = getPlaneASidecar(analysis);
-      if (sidecar === undefined) throw new SemctxError("GIT_ERROR", "base analysis has no discovery ledger");
-      return { index: new GraphIndex(analysis.graph), sidecar };
+      const runtime = analyzePlaneARuntime(scratchConfig, discoverRepository(scratchConfig));
+      return {
+        index: new GraphIndex(runtime.analysis.graph),
+        sidecar: runtime.sidecar,
+        workspaceDiagnostics: runtime.workspaceProjection.diagnostics,
+      };
     }
     // The private index marks immutable HEAD inventory as tracked, including ignored output paths.
     // No checkout/filter runs, and neither the live repository nor its index is modified.
@@ -923,7 +927,11 @@ function analyzeCommitTree(root: string, commit: string, config: SemctxConfig,
       || current.digest !== captureQualifiedAnalysisInputs(config).digest) {
       throw new SemctxError("GIT_ERROR", "qualified base inputs changed during obligated-scope evaluation");
     }
-    return { index: new GraphIndex(captured.analysis.graph), sidecar: captured.sidecar };
+    return {
+      index: new GraphIndex(captured.analysis.graph),
+      sidecar: captured.sidecar,
+      workspaceDiagnostics: captured.workspaceProjection.diagnostics,
+    };
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -967,10 +975,11 @@ function applyLostGuards(
   const failed: string[] = [];
   const excluded: string[] = [];
   const partial: string[] = [];
+  const baseWorkspaceClean = base.workspaceDiagnostics.length === 0;
   const seenRemoved = new Set<string>();
   const duplicateRemoved = new Set<string>();
   for (const entry of base.sidecar.discoveryLedger) {
-    if (entry.scope.selectedPaths.length === 1) {
+    if (baseWorkspaceClean && entry.scope.selectedPaths.length === 1) {
       const singlePath = entry.scope.selectedPaths[0]!;
       if (removedPaths.has(singlePath)) {
         if (seenRemoved.has(singlePath)) {
@@ -1145,10 +1154,48 @@ function computeVerification(
     const analyzedSemanticInputHashes: string[] = [];
     // Unconditional: the analysis-health preflight below only runs for `config.version === 2`, so a
     // v1 repository would otherwise carry no index-binding proof at all.
-    const gated = discloseUnresolvedReferences(
+    let gated = discloseUnresolvedReferences(
       store,
       applyIndexBindingGate(root, store, baseResult, resolved.identity, (hash) => analyzedSemanticInputHashes.push(hash), observeControl),
     );
+    if (removedPaths.size > 0 && !removedAbsentBefore) {
+      gated = {
+        ...gated,
+        verdict: "BLOCK",
+        findings: [
+          ...gated.findings,
+          {
+            rule: "index_binding_stale",
+            severity: "block",
+            message: "A path removed by Git is still present or inaccessible in the working tree. Resolve the conflicting file and reindex.",
+            nodeIds: [],
+          },
+        ],
+        unknowns: [...new Set([
+          ...gated.unknowns,
+          "A path removed by Git is still present or inaccessible in the working tree. Resolve the conflicting file and reindex.",
+        ])],
+      };
+    }
+    if (source.kind === "staged" && removedPaths.size > 0 && !stagedMatchesWorkingTree) {
+      gated = {
+        ...gated,
+        verdict: "BLOCK",
+        findings: [
+          ...gated.findings,
+          {
+            rule: "index_binding_stale",
+            severity: "block",
+            message: "Staged sources differ from the working files used by the analyzer.",
+            nodeIds: [],
+          },
+        ],
+        unknowns: [...new Set([
+          ...gated.unknowns,
+          "Staged sources differ from the working files used by the analyzer.",
+        ])],
+      };
+    }
     const removedPreimages: RemovedPreimageCoverage | undefined =
       !isQualified(config)
       && removedPaths.size > 0
@@ -1169,6 +1216,9 @@ function computeVerification(
           removedPreimages,
         )
       : gated;
+    if (removedPreimages !== undefined && !allRemovedPathsAbsent(root, removedPaths)) {
+      throw new SemctxError("GIT_ERROR", "a removed path reappeared during verification");
+    }
     const inputAfter = isQualified(config) ? captureQualifiedAnalysisInputs(loadConfig(root)) : null;
     const qualifiedPostImageReasons: string[] = isQualified(config) ? qualifiedCheckoutReasons(root) : [];
     if (isQualified(config) && source.kind === "range" && diffRemovesBaseLines(resolved.diffText ?? "")) {
