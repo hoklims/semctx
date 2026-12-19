@@ -246,7 +246,8 @@ fn append_setup_declared_js_ts(
     }
 }
 
-const MAX_BRACE_GROUPS: usize = 10;
+const MAX_BRACE_GROUPS: usize = 2;
+const MAX_BRACE_BRANCH_PRODUCT: usize = 16;
 
 /// Compile a workspace `include`/`exclude` glob into a full-path regex matching
 /// normalized `/` relative paths for the deterministic glob subset that matches
@@ -254,11 +255,13 @@ const MAX_BRACE_GROUPS: usize = 10;
 /// - literal path characters (no leading `!`, `\\`, `[`, `]`)
 /// - single-segment `*` and `?`
 /// - standalone `**` segments (`**/`, trailing `/**`, or exact `**`, matching `\n`)
-/// - up to 10 flat single-segment literal brace alternations `{a,b}` (no nesting, wildcards, or `/`)
+/// - up to 2 flat single-segment literal brace alternations `{a,b}` with cumulative
+///   branch product <= 16 (conservatively below `Bun.Glob` 1.4.3's 10,000-branch cap)
 ///
 /// Any pattern outside this provably equivalent subset (character classes `[...]`,
-/// leading `!`, escapes `\\`, >10 brace groups, nested/unclosed braces, or mid-segment `**`)
-/// returns `None` so `setup --polyglot --dry-run` fails closed instead of producing a divergent preview.
+/// leading `!`, escapes `\\`, >2 brace groups or >16 cumulative brace branches,
+/// nested/unclosed braces, or mid-segment `**`) returns `None` so
+/// `setup --polyglot --dry-run` fails closed instead of producing a divergent preview.
 pub(crate) fn compile_glob(pattern: &str) -> Option<regex::Regex> {
     if pattern.is_empty()
         || pattern.starts_with('!')
@@ -272,6 +275,7 @@ pub(crate) fn compile_glob(pattern: &str) -> Option<regex::Regex> {
     let mut regex = String::from("(?s)^");
     let mut index = 0;
     let mut brace_groups = 0usize;
+    let mut brace_product = 1usize;
     while index < bytes.len() {
         match bytes[index] {
             b'*' => {
@@ -309,6 +313,11 @@ pub(crate) fn compile_glob(pattern: &str) -> Option<regex::Regex> {
                         .chars()
                         .any(|ch| matches!(ch, '{' | '}' | '*' | '?' | '/'))
                 {
+                    return None;
+                }
+                let alt_count = inner.split(',').count();
+                brace_product = brace_product.saturating_mul(alt_count);
+                if brace_product > MAX_BRACE_BRANCH_PRODUCT {
                     return None;
                 }
                 regex.push_str("(?:");
@@ -855,10 +864,27 @@ mod tests {
         assert!(double_star_end.is_match("crates/experimental/a\nb.rs"));
         assert!(!double_star_end.is_match("crates/experimental"));
 
-        let ten_braces = format!("{}file.ts", "{a,b}/".repeat(10));
-        assert!(compile_glob(&ten_braces).is_some());
-        let eleven_braces = format!("{}file.ts", "{a,b}/".repeat(11));
-        assert!(compile_glob(&eleven_braces).is_none());
+        let two_braces_within_budget =
+            compile_glob("{apps,packages}/*/src/**/*.{ts,tsx,mts,cts,py}").unwrap();
+        assert!(two_braces_within_budget.is_match("apps/web/src/api.ts"));
+        assert!(two_braces_within_budget.is_match("packages/lib/src/feature.py"));
+
+        // Exceeding MAX_BRACE_GROUPS (2) or MAX_BRACE_BRANCH_PRODUCT (16) fails closed
+        // well below Bun.Glob 1.4.3's 10,000-branch exploration ceiling.
+        let bun_branch_cap_counterexample = format!("crates/{}/**/*.rs", "{a,aa,aaa}".repeat(9));
+        assert!(compile_glob(&bun_branch_cap_counterexample).is_none());
+        let three_braces = "{a,b}/{c,d}/{e,f}/file.ts";
+        assert!(compile_glob(three_braces).is_none());
+        let seventeen_alts = format!(
+            "src/*.{{{}}}",
+            (0..17)
+                .map(|i| format!("e{i}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        assert!(compile_glob(&seventeen_alts).is_none());
+        let two_braces_product_20 = "{a,b,c,d}/*/src/**/*.{ts,tsx,mts,cts,py}";
+        assert!(compile_glob(two_braces_product_20).is_none());
 
         let single_char = compile_glob("packages/?/src/a+b(1).ts").unwrap();
         assert!(single_char.is_match("packages/x/src/a+b(1).ts"));
