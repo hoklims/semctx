@@ -102,6 +102,18 @@ function runAdaptiveBatch(files: readonly RustSource[], metadata: readonly RustS
   }
 }
 
+function validateBatchSources(files: readonly RustSource[]): void {
+  const seen = new Set<string>();
+  for (const file of files) {
+    if (file.relPath.length === 0 || /^[A-Za-z]:/.test(file.relPath) || file.relPath.includes("\\")
+      || file.relPath.split("/").some((part) => part === "" || part === "." || part === "..")) {
+      throw new Error("RUST_WORKER_FAILED: RUST_SOURCE_PATH_INVALID");
+    }
+    if (seen.has(file.relPath)) throw new Error("RUST_WORKER_FAILED: RUST_DUPLICATE_SOURCE");
+    seen.add(file.relPath);
+  }
+}
+
 export function extractRustSync(
   files: readonly RustSource[],
   options: { budgetMs?: number; navigation?: RustNavigationConfig; metadata?: readonly RustSource[]; maxBatchBytes?: number } = {},
@@ -114,9 +126,11 @@ export function extractRustSync(
   if (options.navigation !== undefined || files.length <= 1) {
     return runSingleWorkerBatch(files, metadata, options.navigation, budgetMs);
   }
-  const chunks = chunkFilesBySourceBytes(files, maxBatchBytes);
+  validateBatchSources(files);
+  const sortedFiles = [...files].sort((a, b) => a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0);
+  const chunks = chunkFilesBySourceBytes(sortedFiles, maxBatchBytes);
   if (chunks.length <= 1) {
-    return runAdaptiveBatch(files, metadata, budgetMs);
+    return runAdaptiveBatch(sortedFiles, metadata, budgetMs);
   }
   return mergeExtractions(chunks.map((chunk) => runAdaptiveBatch(chunk, metadata, budgetMs)));
 }
