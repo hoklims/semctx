@@ -22,7 +22,7 @@ pub(super) fn apply_lost_guards(
     head_rows: &Value,
     changes: &ParsedDiffChanges,
     report: &mut Value,
-    #[cfg(feature = "native-analysis-preview")] removed: &mut super::history::RemovedPaths,
+    removed: &mut super::history::RemovedPaths,
 ) -> Result<(), Failure> {
     // Even an insertion can detach an authored marker from its declaration.
     // Brand-new files alone cannot remove any existing guards.
@@ -30,10 +30,12 @@ pub(super) fn apply_lost_guards(
         .files
         .iter()
         .any(|file| file.status != DiffStatus::Added)
-        || changes
-            .unscoped
-            .iter()
-            .any(|block| block.reason == UnscopedReason::RenameOnly);
+        || changes.unscoped.iter().any(|block| {
+            matches!(
+                block.reason,
+                UnscopedReason::RenameOnly | UnscopedReason::EmptyDeleted
+            )
+        });
     if !may_lose_guards {
         return Ok(());
     }
@@ -98,16 +100,17 @@ pub(super) fn apply_lost_guards(
         result.map_err(|error| coded("ANALYSIS_FAILED", error))?
     };
     #[cfg(not(feature = "native-analysis-preview"))]
-    let extracted = {
+    let (captured, extracted) = {
         let captured =
             backend::capture(&request).map_err(|error| coded("ANALYSIS_FAILED", error))?;
         check_excluded_assets(&names_only, &captured.request, &captured.manifest)?;
-        backend::extract(&captured.request).map_err(|error| coded("ANALYSIS_FAILED", error))?
+        let extracted =
+            backend::extract(&captured.request).map_err(|error| coded("ANALYSIS_FAILED", error))?;
+        (captured, extracted)
     };
     let base_diff = compute_range_base(changes, &extracted.rows, head_rows, report, config)
         .map_err(|error| coded("INVALID_TASK_INPUT", error))?;
     merge_lost_findings(report, &base_diff, &extracted.rows, head_rows);
-    #[cfg(feature = "native-analysis-preview")]
     removed.retain_analyzed(&captured, &extracted, head_rows);
     Ok(())
 }

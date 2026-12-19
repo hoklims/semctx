@@ -1,9 +1,9 @@
 import { spawnGitSync } from "./git-process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, posix, resolve } from "node:path";
-import { canonicalSourceText, digestCanonical, getPlaneASidecar, type PlaneASidecarV1 } from "@semantic-context/plane-a-internal";
+import { canonicalSourceText, digestCanonical, type PlaneASidecarV1 } from "@semantic-context/plane-a-internal";
 import { SemctxError, type SemctxConfig, type VerifyReport } from "@semantic-context/core";
 import { loadConfig } from "@semantic-context/repository-store";
 import { discoverRepository, isPathSelected } from "@semantic-context/ts-analyzer";
@@ -21,7 +21,8 @@ import {
   type VerifyReportGitMeta,
   type VerifyResult,
 } from "@semantic-context/context-engine";
-import { analyzeAndBuildClaims, analyzeRetainedRepository } from "./indexing";
+import { analyzeRetainedRepository } from "./indexing";
+import { analyzePlaneARuntime } from "./plane-a-runtime";
 import { openReadyRepository } from "./readiness";
 import { evaluateCapturedPlaneA, indexHealth, recoveryIndexHealth, type IndexHealthReportV1 } from "./index-health";
 import { controlStatusWithSemanticInputs, recoveryControlStatusWithSemanticInputs } from "./control";
@@ -271,12 +272,53 @@ export function planVerify(root: string, source: VerifySource): VerifyReportGitM
   return resolveSource(root, source, true).git;
 }
 
+type BaseRemovedCoverageKind = "analyzed_complete" | "analyzed_partial" | "excluded";
+
+interface RemovedPreimageCoverage {
+  readonly destinations: ReadonlyMap<string, string | null>;
+  readonly coverage: ReadonlyMap<string, BaseRemovedCoverageKind>;
+}
+
+function collectRemovedPaths(diffText: string): Map<string, string | null> {
+  const parsed = parseUnifiedDiffChanges(diffText);
+  const removed = new Map<string, string | null>();
+  for (const file of parsed.files) {
+    if (file.status === "deleted") {
+      removed.set(file.filePath, null);
+    } else if (file.status === "renamed" && file.oldPath !== undefined) {
+      removed.set(file.oldPath, file.filePath);
+    }
+  }
+  for (const block of parsed.unscoped) {
+    if (block.reason === "rename_only" && block.paths.length === 2) {
+      removed.set(block.paths[0]!, block.paths[1]!);
+    } else if (block.reason === "empty_deleted" && block.paths.length === 1) {
+      removed.set(block.paths[0]!, null);
+    }
+  }
+  return removed;
+}
+
+function allRemovedPathsAbsent(root: string, removed: ReadonlyMap<string, string | null>): boolean {
+  for (const path of removed.keys()) {
+    try {
+      lstatSync(join(root, path));
+      return false;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") return false;
+    }
+  }
+  return true;
+}
+
 function applyAnalysisHealthPreflight(
   result: VerifyResult,
   changedScopePaths: readonly string[],
   health: IndexHealthReportV1,
   currentCandidates: ReturnType<typeof discoverRepository>["candidates"],
   isCurrentlySelected: (path: string) => boolean,
+  removedPreimages?: RemovedPreimageCoverage,
 ): VerifyResult {
   const persistedByPath = new Map(health.candidates.map((candidate) => [candidate.path, candidate]));
   const evaluationsByCandidate = new Map<string, typeof health.evaluations.decisions>();
@@ -285,12 +327,51 @@ function applyAnalysisHealthPreflight(
     evaluationsByCandidate.set(decision.candidateIdentity, [...group, decision]);
   }
   const currentByPath = new Map(currentCandidates.map((candidate) => [candidate.relPath, candidate]));
+  const healthOk = health.binding.status === "valid" && health.freshness.canRunHighRiskControl;
+  const hasLoadBearingFailureFor = (candidateIdentity: string): boolean => {
+    const evaluations = evaluationsByCandidate.get(candidateIdentity) ?? [];
+    return evaluations.length === 0
+      || evaluations.some((decision) =>
+        decision.decisionKind === "pre_subject"
+        || decision.gates.discoveryAndScope === "failed"
+        || decision.gates.bindingAndIntegrity === "failed"
+        || decision.gates.currentFreshness === "failed"
+        || decision.gates.capabilityMatch === "failed"
+        || decision.gates.taskRelativeAuthority === "failed");
+  };
   const blockingPaths: string[] = [];
   const partialNegativePaths: string[] = [];
 
   for (const path of changedScopePaths) {
     const persisted = persistedByPath.get(path);
     const current = currentByPath.get(path);
+    if (persisted === undefined && current === undefined && removedPreimages !== undefined && healthOk) {
+      const baseCoverage = removedPreimages.coverage.get(path);
+      const destination = removedPreimages.destinations.get(path);
+      if (baseCoverage !== undefined && destination !== undefined) {
+        const destinationOk = destination === null
+          ? true
+          : (() => {
+              const destPersisted = persistedByPath.get(destination);
+              if (destPersisted === undefined) return false;
+              if (baseCoverage === "excluded") {
+                return (destPersisted.selectionDecision === "excluded" && destPersisted.analysisOutcome === "not_applicable")
+                  || (destPersisted.selectionDecision === "selected"
+                    && destPersisted.analysisOutcome === "analyzed"
+                    && !hasLoadBearingFailureFor(destPersisted.candidateIdentity));
+              }
+              return destPersisted.selectionDecision === "selected"
+                && destPersisted.analysisOutcome === "analyzed"
+                && !hasLoadBearingFailureFor(destPersisted.candidateIdentity);
+            })();
+        if (destinationOk) {
+          if (baseCoverage === "analyzed_partial") {
+            partialNegativePaths.push(path);
+          }
+          continue;
+        }
+      }
+    }
     const selectedNow =
       current?.selectionDecision === "selected"
       || (current === undefined && isCurrentlySelected(path));
@@ -299,19 +380,10 @@ function applyAnalysisHealthPreflight(
     const evaluations = persisted === undefined
       ? []
       : evaluationsByCandidate.get(persisted.candidateIdentity) ?? [];
-    const hasLoadBearingGateFailure =
-      evaluations.length === 0
-      || evaluations.some((decision) =>
-        decision.decisionKind === "pre_subject"
-        || decision.gates.discoveryAndScope === "failed"
-        || decision.gates.bindingAndIntegrity === "failed"
-        || decision.gates.currentFreshness === "failed"
-        || decision.gates.capabilityMatch === "failed"
-        || decision.gates.taskRelativeAuthority === "failed");
+    const hasLoadBearingGateFailure = persisted === undefined || hasLoadBearingFailureFor(persisted.candidateIdentity);
 
     if (
-      health.binding.status !== "valid"
-      || !health.freshness.canRunHighRiskControl
+      !healthOk
       || persisted === undefined
       || persisted.analysisOutcome !== "analyzed"
       || hasLoadBearingGateFailure
@@ -656,6 +728,7 @@ function qualifiedCheckoutReasons(root: string): string[] {
 interface CommitTreeAnalysis {
   index: GraphIndex;
   sidecar: PlaneASidecarV1;
+  workspaceDiagnostics: readonly unknown[];
 }
 
 /** Read committed blob bytes without Git checkout filters, links or changes to the live index. */
@@ -726,10 +799,12 @@ function analyzeCommitTree(root: string, commit: string, config: SemctxConfig,
     if (offset !== blobs.stdout.byteLength) throw new SemctxError("GIT_ERROR", "unexpected base blob response");
     const scratchConfig = { ...config, repositoryRoot: scratch };
     if (!retained) {
-      const analysis = analyzeAndBuildClaims(scratchConfig).analysis;
-      const sidecar = getPlaneASidecar(analysis);
-      if (sidecar === undefined) throw new SemctxError("GIT_ERROR", "base analysis has no discovery ledger");
-      return { index: new GraphIndex(analysis.graph), sidecar };
+      const runtime = analyzePlaneARuntime(scratchConfig, discoverRepository(scratchConfig));
+      return {
+        index: new GraphIndex(runtime.analysis.graph),
+        sidecar: runtime.sidecar,
+        workspaceDiagnostics: runtime.workspaceProjection.diagnostics,
+      };
     }
     // The private index marks immutable HEAD inventory as tracked, including ignored output paths.
     // No checkout/filter runs, and neither the live repository nor its index is modified.
@@ -852,7 +927,11 @@ function analyzeCommitTree(root: string, commit: string, config: SemctxConfig,
       || current.digest !== captureQualifiedAnalysisInputs(config).digest) {
       throw new SemctxError("GIT_ERROR", "qualified base inputs changed during obligated-scope evaluation");
     }
-    return { index: new GraphIndex(captured.analysis.graph), sidecar: captured.sidecar };
+    return {
+      index: new GraphIndex(captured.analysis.graph),
+      sidecar: captured.sidecar,
+      workspaceDiagnostics: captured.workspaceProjection.diagnostics,
+    };
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -869,20 +948,25 @@ function applyLostGuards(
   headIndex: GraphIndex,
   mergeBase: string,
   diffText: string,
-): VerifyResult {
-  if (!diffRemovesBaseLines(diffText)) return result;
+  removedPaths: ReadonlyMap<string, string | null>,
+): { result: VerifyResult; baseRemovedCoverage: Map<string, BaseRemovedCoverageKind> } {
+  const baseRemovedCoverage = new Map<string, BaseRemovedCoverageKind>();
+  if (!diffRemovesBaseLines(diffText)) return { result, baseRemovedCoverage };
   if (isQualified(config)) {
     const paths = parseUnifiedDiffScopePaths(diffText).join(", ");
     return {
-      ...result,
-      verdict: "BLOCK",
-      findings: [...result.findings, {
-        rule: "analysis_scope_incomplete", severity: "block", nodeIds: [],
-        message: `Qualified committed ranges removing base lines are unsupported: ${paths}`,
-      }],
-      unknowns: [...new Set([...result.unknowns,
-        `Qualified base guards were not recovered for: ${paths}. Immutable base source eligibility and compiler inputs are not captured; use refreshed working-tree verification before committing.`,
-      ])],
+      result: {
+        ...result,
+        verdict: "BLOCK",
+        findings: [...result.findings, {
+          rule: "analysis_scope_incomplete", severity: "block", nodeIds: [],
+          message: `Qualified committed ranges removing base lines are unsupported: ${paths}`,
+        }],
+        unknowns: [...new Set([...result.unknowns,
+          `Qualified base guards were not recovered for: ${paths}. Immutable base source eligibility and compiler inputs are not captured; use refreshed working-tree verification before committing.`,
+        ])],
+      },
+      baseRemovedCoverage,
     };
   }
   const base = analyzeCommitTree(root, mergeBase, config);
@@ -891,11 +975,55 @@ function applyLostGuards(
   const failed: string[] = [];
   const excluded: string[] = [];
   const partial: string[] = [];
+  const baseWorkspaceClean = base.workspaceDiagnostics.length === 0;
+  const seenRemoved = new Set<string>();
+  const duplicateRemoved = new Set<string>();
   for (const entry of base.sidecar.discoveryLedger) {
+    if (baseWorkspaceClean && entry.scope.selectedPaths.length === 1) {
+      const singlePath = entry.scope.selectedPaths[0]!;
+      if (removedPaths.has(singlePath)) {
+        if (seenRemoved.has(singlePath)) {
+          duplicateRemoved.add(singlePath);
+          baseRemovedCoverage.delete(singlePath);
+        } else {
+          seenRemoved.add(singlePath);
+          if (!duplicateRemoved.has(singlePath)) {
+            if (
+              entry.selectionDecision === "selected"
+              && entry.analysisOutcome === "analyzed"
+              && entry.selectedProducer !== undefined
+            ) {
+              const scopeDigest = digestCanonical(entry.scope);
+              const producerDigest = digestCanonical(entry.selectedProducer);
+              const profiles = base.sidecar.capabilityProfiles.filter((profile) =>
+                digestCanonical(profile.scope) === scopeDigest
+                && digestCanonical(profile.producer) === producerDigest);
+              const completeNegative = entry.analysisReasons.length === 0
+                && profiles.length > 0
+                && profiles.every((profile) => profile.negativeEvidenceEligible);
+              baseRemovedCoverage.set(singlePath, completeNegative ? "analyzed_complete" : "analyzed_partial");
+            } else if (
+              entry.selectionDecision === "excluded"
+              && entry.analysisOutcome === "not_applicable"
+              && entry.selectionReasons.length > 0
+              && entry.selectionReasons.every((reason) =>
+                reason === "EXCLUDE_MATCH"
+                || reason === "INCLUDE_MISS"
+                || reason === "LEGACY_UNSUPPORTED_EXTENSION")
+            ) {
+              baseRemovedCoverage.set(singlePath, "excluded");
+            }
+          }
+        }
+      }
+    }
     const paths = entry.scope.selectedPaths.filter((path) => changed.has(path));
     if (paths.length === 0) continue;
     if (entry.selectionDecision === "excluded") {
-      if (!entry.selectionReasons.includes("LEGACY_UNSUPPORTED_EXTENSION")) excluded.push(...paths);
+      if (!entry.selectionReasons.includes("LEGACY_UNSUPPORTED_EXTENSION")
+        && !entry.selectionReasons.includes("INCLUDE_MISS")) {
+        excluded.push(...paths);
+      }
     } else if (entry.analysisOutcome !== "analyzed") {
       failed.push(...paths);
     } else if (config.version === 2) {
@@ -918,11 +1046,14 @@ function applyLostGuards(
     unknowns.push(`${detail}: ${named}.`);
   }
   return {
-    ...result,
-    findings,
-    unknowns: [...new Set(unknowns)],
-    verdict: findings.some((f) => f.severity === "block") ? "BLOCK"
-      : findings.some((f) => f.severity === "warn") ? "WARN" : "PASS",
+    result: {
+      ...result,
+      findings,
+      unknowns: [...new Set(unknowns)],
+      verdict: findings.some((f) => f.severity === "block") ? "BLOCK"
+        : findings.some((f) => f.severity === "warn") ? "WARN" : "PASS",
+    },
+    baseRemovedCoverage,
   };
 }
 
@@ -994,9 +1125,28 @@ function computeVerification(
       // analysis retains old HEAD coordinates; ranges always use the indexed new side.
       nodeRangeSide: source.kind === "range" || isQualified(config) ? "new" : "old",
     });
-    const baseResult = source.kind === "range" && resolved.git.mergeBase !== null
-      ? applyLostGuards(root, config, headResult, headIndex, resolved.git.mergeBase, resolved.diffText ?? "")
-      : headResult;
+    const removedPaths = !isQualified(config)
+      && resolved.identity.kind === "commits"
+      && resolved.identity.commits.length === 1
+      && (config.version === 1 || (config.version === 2 && config.selectionMode === "globs-v1"))
+      ? collectRemovedPaths(resolved.diffText ?? "")
+      : new Map<string, string | null>();
+    const removedBaseCommit = source.kind === "range"
+      ? resolved.git.mergeBase
+      : removedPaths.size > 0 && resolved.identity.kind === "commits" && resolved.identity.commits.length === 1
+        ? resolved.identity.commits[0]!
+        : null;
+    const stagedMatchesWorkingTree = source.kind !== "staged"
+      || removedPaths.size === 0
+      || (() => {
+        const check = git(root, ["diff", "--quiet", "--no-ext-diff", "--no-textconv", "--", "."]);
+        return check.code === 0 && check.err === "";
+      })();
+    const removedAbsentBefore = allRemovedPathsAbsent(root, removedPaths);
+    const lostGuards = removedBaseCommit !== null
+      ? applyLostGuards(root, config, headResult, headIndex, removedBaseCommit, resolved.diffText ?? "", removedPaths)
+      : { result: headResult, baseRemovedCoverage: new Map<string, BaseRemovedCoverageKind>() };
+    const baseResult = lostGuards.result;
     const afterAnalysis = verifyAnalysisBarrierForTesting;
     verifyAnalysisBarrierForTesting = undefined;
     afterAnalysis?.();
@@ -1004,10 +1154,58 @@ function computeVerification(
     const analyzedSemanticInputHashes: string[] = [];
     // Unconditional: the analysis-health preflight below only runs for `config.version === 2`, so a
     // v1 repository would otherwise carry no index-binding proof at all.
-    const gated = discloseUnresolvedReferences(
+    let gated = discloseUnresolvedReferences(
       store,
       applyIndexBindingGate(root, store, baseResult, resolved.identity, (hash) => analyzedSemanticInputHashes.push(hash), observeControl),
     );
+    if (removedPaths.size > 0 && !removedAbsentBefore) {
+      gated = {
+        ...gated,
+        verdict: "BLOCK",
+        findings: [
+          ...gated.findings,
+          {
+            rule: "index_binding_stale",
+            severity: "block",
+            message: "A path removed by Git is still present or inaccessible in the working tree. Resolve the conflicting file and reindex.",
+            nodeIds: [],
+          },
+        ],
+        unknowns: [...new Set([
+          ...gated.unknowns,
+          "A path removed by Git is still present or inaccessible in the working tree. Resolve the conflicting file and reindex.",
+        ])],
+      };
+    }
+    if (source.kind === "staged" && removedPaths.size > 0 && !stagedMatchesWorkingTree) {
+      gated = {
+        ...gated,
+        verdict: "BLOCK",
+        findings: [
+          ...gated.findings,
+          {
+            rule: "index_binding_stale",
+            severity: "block",
+            message: "Staged sources differ from the working files used by the analyzer.",
+            nodeIds: [],
+          },
+        ],
+        unknowns: [...new Set([
+          ...gated.unknowns,
+          "Staged sources differ from the working files used by the analyzer.",
+        ])],
+      };
+    }
+    const removedPreimages: RemovedPreimageCoverage | undefined =
+      !isQualified(config)
+      && removedPaths.size > 0
+      && removedAbsentBefore
+      && stagedMatchesWorkingTree
+      && allRemovedPathsAbsent(root, removedPaths)
+      && lostGuards.baseRemovedCoverage.size > 0
+      && !gated.findings.some((finding) => finding.rule === "index_binding_stale")
+        ? { destinations: removedPaths, coverage: lostGuards.baseRemovedCoverage }
+        : undefined;
     let result = config.version === 2
       ? applyAnalysisHealthPreflight(
           gated,
@@ -1015,8 +1213,12 @@ function computeVerification(
           observeHealth(root),
           discoverRepository(config).candidates,
           (path) => isPathSelected(config, path),
+          removedPreimages,
         )
       : gated;
+    if (removedPreimages !== undefined && !allRemovedPathsAbsent(root, removedPaths)) {
+      throw new SemctxError("GIT_ERROR", "a removed path reappeared during verification");
+    }
     const inputAfter = isQualified(config) ? captureQualifiedAnalysisInputs(loadConfig(root)) : null;
     const qualifiedPostImageReasons: string[] = isQualified(config) ? qualifiedCheckoutReasons(root) : [];
     if (isQualified(config) && source.kind === "range" && diffRemovesBaseLines(resolved.diffText ?? "")) {
