@@ -188,12 +188,12 @@ mod tests {
     fn confirmed_fresh_mcp_setup_enforces_preflight_guards_before_writing() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
-        fs::create_dir_all(root.join("crates/core/src")).expect("create crates");
+        fs::create_dir_all(root.join("packages/core/src")).expect("create packages");
         fs::write(
-            root.join("Cargo.toml"),
-            "[workspace]\nmembers = [\"crates/*[!a]*src\"]\n",
+            root.join("package.json"),
+            "{\"workspaces\":[\"packages/*[!a]*src\"]}\n",
         )
-        .expect("write Cargo.toml");
+        .expect("write package.json");
 
         let result = report(root, true, true, || true);
         assert!(
