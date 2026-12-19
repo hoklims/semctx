@@ -440,9 +440,11 @@ fn python_facts(facts: &[Value], workspace_probe: bool) -> Result<Vec<Value>, Fa
         .collect())
 }
 
-fn producer_identity(manifest: &str) -> Result<Value, Failure> {
-    let manifest: Value = serde_json::from_str(manifest)?;
-    Ok(json!({"identity": text(&manifest, "name")?, "version": text(&manifest, "version")?}))
+const PRODUCT_VERSIONS: &str = include_str!("../../assets/product-versions.json");
+
+fn producer_identity(versions: &Value, key: &str) -> Result<Value, Failure> {
+    let manifest = &versions[key];
+    Ok(json!({"identity": text(manifest, "name")?, "version": text(manifest, "version")?}))
 }
 
 fn sidecar_rows(
@@ -487,17 +489,16 @@ fn sidecar_rows(
             Ok::<Value, Failure>(output)
         }
     };
+    let versions: Value = serde_json::from_str(PRODUCT_VERSIONS)?;
     let legacy = Producer {
-        identity: producer_identity(include_str!("../../../packages/ts-analyzer/package.json"))?,
+        identity: producer_identity(&versions, "tsAnalyzer")?,
         configuration_digest: &configuration_digest,
         schema_digest: &legacy_schema_digest,
         repository: true,
         bun_wire_order,
     };
     let python = Producer {
-        identity: producer_identity(include_str!(
-            "../../../packages/python-analyzer/package.json"
-        ))?,
+        identity: producer_identity(&versions, "pythonAnalyzer")?,
         configuration_digest: &configuration_digest,
         schema_digest: &schema_digest,
         repository: false,

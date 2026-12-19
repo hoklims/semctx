@@ -1,5 +1,5 @@
 use crate::{
-    PackError, VERSION_MANIFEST, array, compare_ids, line_number, node_evidence_ids_for_path,
+    PackError, array, cli_generator, compare_ids, line_number, node_evidence_ids_for_path,
     ordered_records, strings, task::TaskFrame, text, unique_records,
 };
 use context_priority::guidance::{PackGuidanceInput, build_pack_guidance};
@@ -174,8 +174,7 @@ fn build_declaration_pack(
         relevant_tests: Vec::new(),
         hard_constraints: Vec::new(),
     });
-    let manifest: Value =
-        serde_json::from_str(VERSION_MANIFEST).map_err(|_| PackError::UnsupportedFacts)?;
+    let generator = cli_generator()?;
     Ok(json!({
         "taskFrame": task_frame,
         "hardConstraints": [],
@@ -192,7 +191,7 @@ fn build_declaration_pack(
         "evidence": evidence,
         "priorityExplanations": [],
         "meta": { "taskId": task.id, "questionKind": question, "deterministic": true,
-          "generator": format!("semctx@{}", text(&manifest, "version")?), "candidateProviders": [], "warnings": [warning] }
+          "generator": generator, "candidateProviders": [], "warnings": [warning] }
     }))
 }
 

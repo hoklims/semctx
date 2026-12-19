@@ -241,17 +241,15 @@ fn generated_setup_files(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, SealE
     let config_bytes = working_source(root, config_path)?;
     let config: Value =
         serde_json::from_slice(&config_bytes).map_err(|_| SealError::UnsupportedEvidence)?;
-    let default_config: Value = serde_json::from_str(include_str!(
-        "../../../packages/core/src/config-defaults-v1.json"
-    ))
-    .map_err(|_| SealError::UnsupportedEvidence)?;
+    let default_config: Value =
+        serde_json::from_str(include_str!("../../assets/config-defaults-v1.json"))
+            .map_err(|_| SealError::UnsupportedEvidence)?;
     if config != default_config {
         return Err(SealError::UnsupportedEvidence);
     }
-    let scaffold: BTreeMap<String, String> = serde_json::from_str(include_str!(
-        "../../../packages/semantic-engine/src/scaffold-files.json"
-    ))
-    .map_err(|_| SealError::UnsupportedEvidence)?;
+    let scaffold: BTreeMap<String, String> =
+        serde_json::from_str(include_str!("../../assets/scaffold-files.json"))
+            .map_err(|_| SealError::UnsupportedEvidence)?;
     let mut generated = BTreeMap::from([(config_path.to_owned(), config_bytes)]);
     for (name, expected) in scaffold {
         let path = format!(".semctx/semantic/{name}");

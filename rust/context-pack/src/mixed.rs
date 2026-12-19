@@ -1,6 +1,6 @@
 //! Non-certifying navigation for an ordinary, fresh mixed graph.
 use super::{
-    PackError, TaskFrame, VERSION_MANIFEST, array, line_number, strings, text, unique_records,
+    PackError, TaskFrame, array, cli_generator, line_number, strings, text, unique_records,
 };
 use context_priority::guidance::{PackGuidanceInput, build_pack_guidance};
 use serde_json::{Value, json};
@@ -395,8 +395,7 @@ fn build<'a>(
     if target.is_some() {
         warnings.push("Only observed declarations and relationships are shown. Missing links do not establish that no dependency or test exists.");
     }
-    let manifest: Value =
-        serde_json::from_str(VERSION_MANIFEST).map_err(|_| PackError::UnsupportedFacts)?;
+    let generator = cli_generator()?;
     Ok(
         json!({"taskFrame":frame,"hardConstraints":[],"authoritativeClaims":[],
         "primaryNodes":primary.iter().map(|id|nodes[id.as_str()]).collect::<Vec<_>>(),
@@ -406,7 +405,7 @@ fn build<'a>(
         "unknowns":guidance.unknowns,"verificationPlan":guidance.verification_plan,
         "generatedAt":now,"evidence":records,"priorityExplanations":[],
         "meta":{"taskId":task.id,"questionKind":question,"deterministic":true,
-        "generator":format!("semctx@{}",text(&manifest,"version")?),"candidateProviders":[],
+        "generator":generator,"candidateProviders":[],
         "warnings":warnings}}),
     )
 }

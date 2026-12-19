@@ -508,9 +508,8 @@ mod tests {
         )?;
         fs::write(root.join("src/lib.rs"), "pub fn amount() -> u64 { 1 }\n")?;
         let config_path = workspace.join("config.json");
-        let mut config: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../packages/core/src/config-defaults-v1.json"
-        ))?;
+        let mut config: serde_json::Value =
+            serde_json::from_str(include_str!("../../../assets/config-defaults-v1.json"))?;
         config["version"] = serde_json::json!(2);
         config["selectionMode"] = serde_json::json!("globs-v1");
         config["languages"] = serde_json::json!({"rust": "on"});

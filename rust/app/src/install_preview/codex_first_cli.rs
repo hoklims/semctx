@@ -94,7 +94,7 @@ pub(super) fn run(
     let executable = fs::canonicalize(&input).ok()?;
     let identity = host_identity(&executable)?;
     let version_info: Value =
-        serde_json::from_str(include_str!("../../../../compatibility.json")).ok()?;
+        serde_json::from_str(include_str!("../../../assets/host-compatibility.json")).ok()?;
     let expected = version_info["hosts"]["codex"]["version"].as_str()?;
     let version_probe = tempfile::tempdir_in(&temporary).ok()?;
     let probe_home = version_probe.path().join("home");

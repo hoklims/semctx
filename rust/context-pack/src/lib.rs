@@ -55,7 +55,13 @@ impl std::fmt::Display for PackError {
 
 impl std::error::Error for PackError {}
 
-const VERSION_MANIFEST: &str = include_str!("../../../apps/cli/package.json");
+const PRODUCT_VERSIONS: &str = include_str!("../../assets/product-versions.json");
+
+fn cli_generator() -> Result<String, PackError> {
+    let versions: Value =
+        serde_json::from_str(PRODUCT_VERSIONS).map_err(|_| PackError::UnsupportedFacts)?;
+    Ok(format!("semctx@{}", text(&versions["cli"], "version")?))
+}
 
 type RawRecord<'a> = (&'a str, &'a Value);
 
@@ -380,9 +386,7 @@ pub fn build_sql_context_pack(
             }
         }
     }
-    let manifest: Value =
-        serde_json::from_str(VERSION_MANIFEST).map_err(|_| PackError::UnsupportedFacts)?;
-    let generator = format!("semctx@{}", text(&manifest, "version")?);
+    let generator = cli_generator()?;
     Ok(json!({
         "taskFrame": task_frame,
         "hardConstraints": hard_constraints,

@@ -120,12 +120,9 @@ fn compose(
     let language = companion.language;
     let file = json!({"relPath":path,"role":companion.role,"language":language,"content":contents});
     let py_file = json!({"relPath":"main.py","role":"source","language":"python","content":python});
-    let tool: Value = serde_json::from_str(include_str!(
-        "../../../../packages/ts-analyzer/package.json"
-    ))?;
     let sql_fragment = semctx_sql_index::sql_composition_fragment(&json!({
         "config":config, "workspaceMarkdown":manifest.is_some(), "files":[file], "candidates":[{"relPath":path,"language":language,"selectionDecision":"selected","reason":"SELECTED"}],
-        "producer":{"identity":tool["name"],"version":tool["version"]},"dialectVersion":tool["dependencies"]["typescript"],
+        "producer":{"identity":env!("SEMCTX_TS_ANALYZER_NAME"),"version":env!("SEMCTX_TS_ANALYZER_VERSION")},"dialectVersion":env!("SEMCTX_TS_ANALYZER_TYPESCRIPT_VERSION"),
     }))?;
     let py_fragment = if let Some(manifest) = manifest {
         let document = sql_fragment["rows"]["graph"]["nodes"]
@@ -208,8 +205,8 @@ fn compose(
 
 #[cfg(unix)]
 use super::types::{
-    APP_SERVICES, DATABASE_PATH, ISO_MILLISECONDS, Outcome, STATE_PATH, index_payload,
-    index_snapshot, recorded_outcome,
+    DATABASE_PATH, ISO_MILLISECONDS, Outcome, STATE_PATH, index_payload, index_snapshot,
+    recorded_outcome,
 };
 #[cfg(unix)]
 use crate::anchored_local_read::{RetainedInput, open_nofollow_directory_chain};
@@ -449,9 +446,8 @@ fn project_companion_config(
         return Err("unsupported mixed configuration".into());
     };
     let mut config = projected.into_json();
-    let mut expected: Value = serde_json::from_str(include_str!(
-        "../../../../packages/core/src/config-defaults-v1.json"
-    ))?;
+    let mut expected: Value =
+        serde_json::from_str(include_str!("../../../assets/config-defaults-v1.json"))?;
     expected["version"] = json!(2);
     expected["selectionMode"] = json!("globs-v1");
     expected["include"] = json!([companion.include, "**/*.py"]);
@@ -710,8 +706,11 @@ fn record_first(
     captured.bind_sources(anchor, &git)?;
     let config = captured.project_config(root)?;
     let at = time::OffsetDateTime::now_utc().format(ISO_MILLISECONDS)?;
-    let app: Value = serde_json::from_str(APP_SERVICES)?;
-    let version = format!("{}@{}", text(&app, "name")?, text(&app, "version")?);
+    let version = format!(
+        "{}@{}",
+        env!("SEMCTX_APP_SERVICES_NAME"),
+        env!("SEMCTX_APP_SERVICES_VERSION")
+    );
     let prepared = prepare_bound(root, &captured, &config, &git, &at, &version)?;
     let payload = index_payload(&prepared, json!(1))?;
     let snapshot = index_snapshot(&prepared)?;

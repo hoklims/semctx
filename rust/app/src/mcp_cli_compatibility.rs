@@ -10,9 +10,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_PROBE_OUTPUT: usize = 64 * 1024;
 
 pub(crate) fn report() -> Option<Value> {
-    let package: Value =
-        serde_json::from_str(include_str!("../../../packages/mcp-server/package.json")).ok()?;
-    let required = package["version"].as_str()?;
+    let required = env!("SEMCTX_MCP_SERVER_VERSION");
     let (_, observation) = observe();
     project(required, observation)
 }

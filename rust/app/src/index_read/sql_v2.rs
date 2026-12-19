@@ -225,10 +225,8 @@ mod tests {
         fs::create_dir(root.join(".git/info")).unwrap();
         fs::create_dir(root.join(".git/hooks")).unwrap();
         fs::write(root.join(".git/info/exclude"), "/.semctx/\n").unwrap();
-        let mut policy: Value = serde_json::from_str(include_str!(
-            "../../../../packages/core/src/config-defaults-v1.json"
-        ))
-        .unwrap();
+        let mut policy: Value =
+            serde_json::from_str(include_str!("../../../assets/config-defaults-v1.json")).unwrap();
         policy["version"] = serde_json::json!(2);
         policy["selectionMode"] = serde_json::json!("globs-v1");
         policy["include"] = serde_json::json!(["migrations/**/*.sql"]);

@@ -452,7 +452,7 @@ fn require_default_config(current: &Value) -> Option<()> {
     config.as_object_mut()?.shift_remove("repositoryRoot");
     let semctx_config_projection::ConfigProjection::Parsed(default) =
         semctx_config_projection::project_config(include_str!(
-            "../../../../packages/core/src/config-defaults-v1.json"
+            "../../../assets/config-defaults-v1.json"
         ))
     else {
         return None;

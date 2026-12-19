@@ -74,9 +74,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     {
         return None;
     }
-    let package: Value =
-        serde_json::from_str(include_str!("../../../apps/cli/package.json")).ok()?;
-    let version = package["version"].as_str()?;
+    let version = env!("SEMCTX_CLI_VERSION");
     let selection = match parsed.flag_string("host") {
         None if parsed.flags().iter().any(|(name, _)| *name == "host") => {
             return json_output.then(|| write_report(invalid_host(version, None)));

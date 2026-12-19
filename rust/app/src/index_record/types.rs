@@ -7,8 +7,6 @@ use serde_json::{Map, Value, json};
 
 use crate::index_v2_shared::{color_enabled, missing, paint as paint_with_color};
 
-pub(crate) const APP_SERVICES: &str =
-    include_str!("../../../../packages/app-services/package.json");
 pub(crate) const STATE_PATH: &str = ".semctx/verification-state.json";
 pub(crate) const DATABASE_PATH: &str = ".semctx/semctx.db";
 pub(crate) const ISO_MILLISECONDS: &[time::format_description::BorrowedFormatItem<'static>] = time::macros::format_description!(

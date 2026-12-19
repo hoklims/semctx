@@ -459,9 +459,9 @@ pub(super) fn capture_authored_sql_inputs(
         git
     };
     let capture = semctx_sql_index::capture(root).ok()?;
-    let ConfigProjection::Parsed(default) = project_config(include_str!(
-        "../../../../packages/core/src/config-defaults-v1.json"
-    )) else {
+    let ConfigProjection::Parsed(default) =
+        project_config(include_str!("../../../assets/config-defaults-v1.json"))
+    else {
         return None;
     };
     let mut config = capture["config"].clone();

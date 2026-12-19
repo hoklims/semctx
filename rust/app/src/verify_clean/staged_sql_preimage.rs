@@ -15,8 +15,7 @@ use semctx_verification_state_native::{
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, error::Error, ffi::OsStr, path::Path};
 
-const DEFAULT_CONFIG: &str = include_str!("../../../../packages/core/src/config-defaults-v1.json");
-const ANALYZER: &str = include_str!("../../../../packages/ts-analyzer/package.json");
+const DEFAULT_CONFIG: &str = include_str!("../../../assets/config-defaults-v1.json");
 const CONFIG: &str = "config.json";
 const WORKING_DIFF_UNKNOWN: &str = "Could not confirm index binding (STALE: WORKING_DIFF_MISMATCH); impact is reported without a freshness proof.";
 
@@ -308,7 +307,6 @@ fn select_head_sql(
         .filter(|field| field.starts_with(b"# branch.head "))
         .ok_or("missing staged SQL branch")?;
     let status = [head_record.as_bytes(), b"\0", branch, b"\0"].concat();
-    let analyzer: Value = serde_json::from_str(ANALYZER)?;
     let repository = root
         .file_name()
         .and_then(OsStr::to_str)
@@ -319,8 +317,8 @@ fn select_head_sql(
             "config": config,
             "files": files,
             "candidates": candidates,
-            "producer": {"identity":analyzer["name"],"version":analyzer["version"]},
-            "dialectVersion": analyzer["dependencies"]["typescript"],
+            "producer": {"identity":env!("SEMCTX_TS_ANALYZER_NAME"),"version":env!("SEMCTX_TS_ANALYZER_VERSION")},
+            "dialectVersion": env!("SEMCTX_TS_ANALYZER_TYPESCRIPT_VERSION"),
             "gitStatus": status,
             "trackedPatch": [],
             "repositoryIdentity": format!("repo:{repository}")

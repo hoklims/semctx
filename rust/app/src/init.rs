@@ -37,7 +37,7 @@ use std::ffi::OsString;
 use std::io::IsTerminal;
 use std::path::{Component, Path, PathBuf};
 
-const DEFAULT_POLICY: &str = include_str!("../../../packages/core/src/config-defaults-v1.json");
+const DEFAULT_POLICY: &str = include_str!("../../assets/config-defaults-v1.json");
 
 #[cfg(feature = "native-only")]
 pub(crate) struct SetupScaffold<'a> {
