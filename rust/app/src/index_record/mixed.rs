@@ -207,13 +207,15 @@ fn compose(
 }
 
 #[cfg(unix)]
-use super::{
+use super::types::{
     APP_SERVICES, DATABASE_PATH, ISO_MILLISECONDS, Outcome, STATE_PATH, index_payload,
-    index_snapshot, missing, recorded_outcome, require_sql_journals_absent,
+    index_snapshot, recorded_outcome,
 };
-use super::{projected_generation_metadata, recording_input};
 #[cfg(unix)]
 use crate::anchored_local_read::{RetainedInput, open_nofollow_directory_chain};
+#[cfg(unix)]
+use crate::index_v2_shared::{missing, require_sql_journals_absent};
+use crate::index_v2_shared::{projected_generation_metadata, recording_input};
 #[cfg(unix)]
 use rustix::fs::{Dir, Mode, OFlags, openat};
 use semctx_config_projection::{ConfigProjection, project_config};
@@ -563,7 +565,7 @@ fn assess_captured(
     let at = generation
         .0
         .get("indexed_at")
-        .filter(|text| crate::index_read::canonical_recorded_time(text))
+        .filter(|text| crate::index_v2_shared::canonical_recorded_time(text))
         .ok_or("unsupported mixed index timestamp")?
         .clone();
     let expected = prepare_bound(root, &captured, &config, &git, &at, version)?;
@@ -594,7 +596,7 @@ fn assess_captured(
             .get("plane_a_index_snapshot_v1")
             .ok_or("missing mixed Plane-A index")?,
     )?;
-    let status = crate::index_read::status_report(expected.seal)?;
+    let status = crate::index_read::baseline::status_report(expected.seal)?;
     if status["verdict"] != "FRESH" {
         return Err("expected fresh mixed index".into());
     }

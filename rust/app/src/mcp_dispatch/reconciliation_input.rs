@@ -106,7 +106,7 @@ fn narrow(bundle: &Value) -> bool {
         && sha256(&frame["rawTaskDigest"])
         && frame["createdAt"]
             .as_str()
-            .is_some_and(crate::index_read::canonical_recorded_time)
+            .is_some_and(crate::index_v2_shared::canonical_recorded_time)
         && count(scope, 3)
         && canonical_path(path)
         && nonempty(&scope["bindingId"])

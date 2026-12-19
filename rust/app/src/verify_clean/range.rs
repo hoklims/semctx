@@ -1,5 +1,5 @@
 use super::{Binding, Format, Outcome, VerificationInputs, render_github, render_text};
-use crate::index_read;
+use crate::index_v2_shared;
 use semctx_git_observation::{git_object_output, require_no_replacement_refs};
 use semctx_verify_diff::{compute_legacy_additive_range, legacy_changed_files};
 use serde_json::{Value, json};
@@ -36,10 +36,10 @@ impl Refusal {
     }
 
     pub(crate) fn outcome(self) -> Outcome {
-        let color = index_read::color_enabled();
-        let label = index_read::paint("ERROR", 31, color);
+        let color = index_v2_shared::color_enabled();
+        let label = index_v2_shared::paint("ERROR", 31, color);
         Outcome::Report {
-            stdout: index_read::paint(&format!("{:#}", self.details), 2, color),
+            stdout: index_v2_shared::paint(&format!("{:#}", self.details), 2, color),
             stderr: Some(format!("{label} [{}] {}", self.code, self.message)),
             recorded_line: None,
             exit: 1,
@@ -153,7 +153,7 @@ pub(super) fn verify(
         Format::Text => render_text(
             &report,
             computation.impacted_nodes,
-            index_read::color_enabled(),
+            index_v2_shared::color_enabled(),
         )?,
     };
     let exit = if failed { 3 } else { 0 };

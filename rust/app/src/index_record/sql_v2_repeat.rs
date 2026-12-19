@@ -17,10 +17,8 @@ use std::os::fd::OwnedFd;
 use super::deprecated_repeat::{
     Sidecars, open_database, read_generation, require_database_identity, require_sidecars_absent,
 };
-use super::{
-    Outcome, STATE_PATH, index_payload, index_snapshot, recorded_outcome, recording_input,
-    validate_sql_v2_generation,
-};
+use super::types::{Outcome, STATE_PATH, index_payload, index_snapshot, recorded_outcome};
+use crate::index_v2_shared::{recording_input, validate_sql_v2_generation};
 
 pub(super) fn check_generation(
     root: &std::path::Path,
@@ -434,7 +432,7 @@ mod tests {
         let baseline = semctx_verification_state_native::capture_baseline(root).unwrap();
         let git = capture_recordable_git_observation(root).unwrap();
         let at = time::OffsetDateTime::now_utc()
-            .format(super::super::ISO_MILLISECONDS)
+            .format(crate::index_record::types::ISO_MILLISECONDS)
             .unwrap();
         let version = crate::index_v2_shared::tool_version().unwrap();
 

@@ -1,6 +1,6 @@
 use crate::{
     control_explain_cli::refuse,
-    index_read::{color_enabled, paint},
+    index_v2_shared::{color_enabled, paint},
     readiness,
 };
 #[cfg(unix)]

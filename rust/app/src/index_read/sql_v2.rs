@@ -10,7 +10,8 @@ use semctx_verification_state_native::{
 use serde_json::Value;
 use std::path::Path;
 
-use super::{Failure, canonical_recorded_time, parse_meta, status_report};
+use super::baseline::{Failure, parse_meta, status_report};
+use crate::index_v2_shared::canonical_recorded_time;
 
 pub(crate) struct Assessment {
     pub(super) status: Value,
@@ -252,7 +253,7 @@ mod tests {
             crate::index_record::run(&args),
             Some(crate::index_record::Outcome::Recorded { .. })
         ));
-        let version = crate::index_read::tool_version().unwrap();
+        let version = crate::index_v2_shared::tool_version().unwrap();
         let current = assess_rebuilt(root, &version).unwrap();
         assert_eq!(current.status["verdict"], "DIRTY_KNOWN");
         assert_eq!(current.report["verdict"], "WARN");

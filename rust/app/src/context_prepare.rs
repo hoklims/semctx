@@ -1,4 +1,4 @@
-use crate::{cli_readiness_refusal::read_config, context_artifacts, index_read, readiness};
+use crate::{cli_readiness_refusal::read_config, context_artifacts, index_v2_shared, readiness};
 use semctx_cli_args::parse_args;
 use semctx_config_projection::{ConfigProjection, ConfigVersion, project_config};
 use semctx_context_pack::{
@@ -227,7 +227,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
                 &pack,
                 &output.file_stem,
                 json_path.to_str()?,
-                index_read::color_enabled(),
+                index_v2_shared::color_enabled(),
             )
             .ok()?,
         )
@@ -270,13 +270,16 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
 }
 
 fn report_error(code: &str, message: &str, details: Option<&Value>) -> i32 {
-    let color = index_read::color_enabled();
+    let color = index_v2_shared::color_enabled();
     eprintln!(
         "{} [{code}] {message}",
-        index_read::paint("ERROR", 31, color)
+        index_v2_shared::paint("ERROR", 31, color)
     );
     if let Some(details) = details {
-        println!("{}", index_read::paint(&format!("{details:#}"), 2, color));
+        println!(
+            "{}",
+            index_v2_shared::paint(&format!("{details:#}"), 2, color)
+        );
     }
     1
 }

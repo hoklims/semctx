@@ -1,7 +1,7 @@
 use super::{ModelError, ObservedModel, source_tree, values};
 use crate::{
     control_explain_cli::{control_error, refuse},
-    index_read, readiness,
+    index_v2_shared, readiness,
 };
 use semctx_cli_args::parse_args;
 use serde_json::{Value, json};
@@ -54,7 +54,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         return None;
     }
     let Some(change) = change else {
-        let label = index_read::paint("ERROR", 31, index_read::color_enabled());
+        let label = index_v2_shared::paint("ERROR", 31, index_v2_shared::color_enabled());
         eprintln!("{label} no change contract \"{id}\"");
         return Some(1);
     };
@@ -64,7 +64,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
         let rendered = render(change)?;
         println!(
             "\n{}\n{rendered}",
-            index_read::paint(&id, 1, index_read::color_enabled())
+            index_v2_shared::paint(&id, 1, index_v2_shared::color_enabled())
         );
     }
     Some(0)

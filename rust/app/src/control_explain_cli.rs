@@ -1,4 +1,4 @@
-use crate::{index_read, mcp_dispatch::control_explain, readiness};
+use crate::{index_v2_shared, mcp_dispatch::control_explain, readiness};
 use semctx_canonical::canonical_json;
 use semctx_cli_args::parse_args;
 use serde_json::{Value, json};
@@ -211,11 +211,14 @@ pub(crate) fn refuse(message: &str, details: Option<&Value>) -> i32 {
 }
 
 pub(crate) fn control_error(code: &str, message: &str, details: Option<&Value>, exit: i32) -> i32 {
-    let color = index_read::color_enabled();
-    let label = index_read::paint("ERROR", 31, color);
+    let color = index_v2_shared::color_enabled();
+    let label = index_v2_shared::paint("ERROR", 31, color);
     eprintln!("{label} [{code}] {message}");
     if let Some(details) = details {
-        println!("{}", index_read::paint(&format!("{details:#}"), 2, color));
+        println!(
+            "{}",
+            index_v2_shared::paint(&format!("{details:#}"), 2, color)
+        );
     }
     exit
 }

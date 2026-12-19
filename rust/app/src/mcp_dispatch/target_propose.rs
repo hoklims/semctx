@@ -12,9 +12,10 @@ use semctx_mcp_root::RepositoryRootResolver;
 use semctx_mcp_stdio::Cancellation;
 use serde_json::Value;
 
-use super::{
-    MCP_RESULT_MAX_BYTES, error_result, input_within_public_budget, internal_error,
-    invalid_arguments, response_too_large, root_error, successful_result,
+use super::arguments::input_within_public_budget;
+use super::response::{
+    MCP_RESULT_MAX_BYTES, error_result, internal_error, invalid_arguments, response_too_large,
+    root_error, successful_result,
 };
 use crate::index_read::target_sql::TargetSqlObservation;
 use model::{Refusal, ValidatedCommand};
@@ -72,7 +73,7 @@ pub(crate) fn propose_cli(root: &Path, command: Value) -> CliOutcome {
     }
 }
 
-pub(super) fn call(
+pub(crate) fn call(
     resolver: &mut RepositoryRootResolver,
     arguments: &Value,
     cancellation: &Cancellation,

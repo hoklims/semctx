@@ -1,7 +1,7 @@
 use super::{compare_semantic_text, parse_document, source_tree, string, strings, values};
 use crate::{
     control_explain_cli::control_error,
-    index_read::{color_enabled, paint},
+    index_v2_shared::{color_enabled, paint},
     readiness,
 };
 use semantic_dsl_native::scan_semantic_blocks;

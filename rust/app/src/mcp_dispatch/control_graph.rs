@@ -7,8 +7,10 @@ use serde_json::{Map, Value, json};
 use super::control_explain::{query_seal, stable_sql_facts};
 
 #[cfg(all(feature = "native-only", any(unix, windows)))]
+#[path = "control_graph/general.rs"]
 mod general;
 #[cfg(all(feature = "native-only", any(unix, windows)))]
+#[path = "control_graph/refinement.rs"]
 mod refinement;
 
 pub(crate) fn report(root: &Path) -> Option<Value> {

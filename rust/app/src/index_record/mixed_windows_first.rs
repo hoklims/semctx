@@ -1,9 +1,9 @@
 use super::windows_read::{CONFIG, Checkpoint, DATABASE, Inputs};
 use super::{Failure, recording_input, verify_generation};
-use crate::index_record::{
+use crate::index_record::types::{
     ISO_MILLISECONDS, Outcome, STATE_PATH, index_payload, index_snapshot, recorded_outcome,
-    require_sql_journals_absent,
 };
+use crate::index_v2_shared::require_sql_journals_absent;
 use semctx_index_write::FirstIndexWorkspace;
 use semctx_verification_state_native::{capture_clean_git_state, publish_first_if};
 use serde_json::json;
@@ -54,7 +54,7 @@ fn record(
     inputs.bind_head(&git)?;
     let require_head = inputs.hold_first_head(&git)?;
     let at = time::OffsetDateTime::now_utc().format(ISO_MILLISECONDS)?;
-    let version = crate::index_read::tool_version().ok_or("missing Semctx tool version")?;
+    let version = crate::index_v2_shared::tool_version().ok_or("missing Semctx tool version")?;
     let prepared = inputs.prepare(&git, &at, &version)?;
     let payload = index_payload(&prepared, json!(1))?;
     let snapshot = index_snapshot(&prepared)?;

@@ -1,7 +1,7 @@
 use super::{ModelError, ObservedModel, change_inspect::invalid_active};
 use crate::{
     control_explain_cli::refuse,
-    index_read::{color_enabled, paint},
+    index_v2_shared::{color_enabled, paint},
     readiness,
     semantic_inspect::cli::{Notation, render_owner},
 };

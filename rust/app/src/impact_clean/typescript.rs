@@ -1,7 +1,7 @@
 //! Bound impact for ordinary TypeScript indexes. Only the indexed head has
 //! declaration coordinates. A working tree with its own delta needs a
 //! different proof, as does a change to an executable statement.
-use super::{IndexInputs, Source, baseline, empty_impact_report, index_read, semantic_input_hash};
+use super::{IndexInputs, Source, baseline, empty_impact_report, semantic_input_hash};
 use crate::index_repository;
 use crate::verify_clean::range::{observe_impact, require_local_history};
 use semctx_canonical::digest_canonical;
@@ -54,7 +54,7 @@ impl Inputs {
         let indexed: Value = serde_json::from_str(control).ok()?;
         let hash = repository_facts_hash(facts).ok()?;
         if indexed["headCommit"] != head
-            || indexed["workingDiffHash"] != index_read::CLEAN_WORKING_DIFF
+            || indexed["workingDiffHash"] != crate::index_v2_shared::CLEAN_WORKING_DIFF
             || indexed["semanticModelHash"] != self.model
             || indexed["repositoryGraphHash"] != hash
             || plane["repositoryGraphHash"] != hash

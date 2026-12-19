@@ -16,12 +16,16 @@ use semctx_index_publication::TargetSemanticRead;
 use serde_json::Value;
 
 #[cfg(unix)]
-use super::{
-    Failure, assess_checkpointed_index, check_baseline, observe_empty_model, optional_baseline,
-    prepare_observed_sql, read_index, status_report, tool_version,
+use super::baseline::{
+    Failure, assess_checkpointed_index, check_baseline, optional_baseline, prepare_observed_sql,
+    read_index, status_report,
 };
 #[cfg(unix)]
 use crate::anchored_local_read::{open_nofollow_directory_chain, same_node, same_snapshot};
+#[cfg(unix)]
+use crate::index_v2_shared::tool_version;
+#[cfg(unix)]
+use semctx_index_publication::observe_empty_model;
 
 #[cfg(unix)]
 pub(crate) struct TargetSqlObservation {

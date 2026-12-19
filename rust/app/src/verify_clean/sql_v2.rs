@@ -387,7 +387,7 @@ mod tests {
         let expected_state = fs::read(&state).unwrap();
         let edit = "CREATE TABLE account (id bigint);\n";
         fs::write(&migration, edit).unwrap();
-        let version = crate::index_read::tool_version().unwrap();
+        let version = crate::index_v2_shared::tool_version().unwrap();
         assert_eq!(
             observe_tracked_edit(root, &version).unwrap()["verdict"],
             "BLOCK"

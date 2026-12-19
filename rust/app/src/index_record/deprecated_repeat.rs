@@ -1,4 +1,4 @@
-use super::validate_markdown_record_baseline;
+use super::graph_predicates::validate_markdown_record_baseline;
 use crate::anchored_local_read::same_snapshot;
 use crate::index_v2_shared::projected_generation_metadata;
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, openat, statat};
@@ -44,7 +44,7 @@ impl<'a> Repeat<'a> {
             .metadata()
             .get("indexed_at")
             .ok_or("missing prior index timestamp")?;
-        if !crate::index_read::canonical_recorded_time(indexed_at) {
+        if !crate::index_v2_shared::canonical_recorded_time(indexed_at) {
             return Err("invalid prior Markdown index timestamp".into());
         }
         let prior = prepare_clean_markdown_relations(

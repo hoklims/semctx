@@ -409,7 +409,7 @@ fn validate_clean_preimage_for(
                 root,
                 observed,
                 &rows,
-                super::index_read::STALE_BASELINE_UNKNOWN,
+                crate::index_v2_shared::STALE_BASELINE_UNKNOWN,
             )?;
             let current = &observed.git;
             let input = json!({
@@ -670,7 +670,7 @@ pub(crate) fn verify_stale_clean_preimage_before_final_check(
         &rows,
         &observed.configuration()?,
         &co_changes,
-        super::index_read::STALE_BASELINE_UNKNOWN,
+        crate::index_v2_shared::STALE_BASELINE_UNKNOWN,
     )?;
     if validate_clean_preimage(root, &prior, &observed, &generation, version)? != rows {
         return Err("clean Python preimage changed during verification".into());
@@ -702,7 +702,7 @@ pub(crate) fn observe_stale_python_workspace(
     anchor: &FirstIndexWorkspace,
     tool_version: &str,
     prior: &semctx_verification_state_native::PriorBaseline,
-) -> Result<(super::index_read::RecordedPythonWorkspace, Value), Box<dyn Error>> {
+) -> Result<(crate::index_read::baseline::RecordedPythonWorkspace, Value), Box<dyn Error>> {
     let root = anchor.root_path();
     anchor.current_workspace()?;
     let record = semctx_index_snapshot::read_immutable_checkpointed_index(root, |database| {
@@ -734,8 +734,8 @@ pub(crate) fn observe_stale_python_workspace(
         let rows = validate()?;
         let (status, diagnostic) = match prior_kind {
             WorkspaceRebuildBaseline::HistoricalPass => (
-                super::index_read::stale_baseline_status(),
-                super::index_read::STALE_BASELINE_UNKNOWN.to_owned(),
+                crate::index_v2_shared::stale_baseline_status(),
+                crate::index_v2_shared::STALE_BASELINE_UNKNOWN.to_owned(),
             ),
             WorkspaceRebuildBaseline::CurrentBlock => {
                 current_block_workspace_status(indexed, &current, &rows)?
@@ -755,7 +755,7 @@ pub(crate) fn observe_stale_python_workspace(
         prior.revalidate(root)?;
         observed.revalidate_local(root)?;
         Ok((
-            super::index_read::RecordedPythonWorkspace {
+            crate::index_read::baseline::RecordedPythonWorkspace {
                 status,
                 plane,
                 verification,
@@ -792,7 +792,7 @@ fn current_block_workspace_status(
         indexed,
     })
     .map_err(|error| format!("unsupported observed stale Python seal: {error:?}"))?;
-    let status = super::index_read::status_report(seal)?;
+    let status = crate::index_read::baseline::status_report(seal)?;
     let reasons = status["reasons"]
         .as_array()
         .ok_or("missing stale Python workspace reasons")?;

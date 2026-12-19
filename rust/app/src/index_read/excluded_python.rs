@@ -14,7 +14,8 @@ use std::io::{self, Read};
 use std::os::fd::BorrowedFd;
 use std::path::Path;
 
-use super::{Failure, canonical_recorded_time, parse_meta, status_report};
+use super::baseline::{Failure, parse_meta, status_report};
+use crate::index_v2_shared::canonical_recorded_time;
 
 pub(crate) struct Assessment {
     pub(super) status: Value,

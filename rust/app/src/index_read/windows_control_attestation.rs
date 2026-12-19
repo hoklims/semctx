@@ -6,10 +6,9 @@ use serde_json::json;
 
 use crate::anchored_local_read::windows::{HeldRegular, read_bounded};
 
-use super::{
-    ControlAttestationSqlObservation, assess_control_attestation_sql,
-    read_checkpointed_index_health_snapshot,
-};
+use semctx_index_snapshot::read_checkpointed_index_health_snapshot;
+
+use super::sql_stale::{ControlAttestationSqlObservation, assess_control_attestation_sql};
 
 const WORKSPACE: &[&str] = &[".semctx"];
 const INPUT_LIMIT: u64 = 1024 * 1024;

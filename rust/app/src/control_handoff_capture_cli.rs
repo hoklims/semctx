@@ -119,7 +119,8 @@ fn missing_input(path: &Path) -> Option<i32> {
 }
 
 fn error(message: &str) -> i32 {
-    let marker = crate::index_read::paint("ERROR", 31, crate::index_read::color_enabled());
+    let marker =
+        crate::index_v2_shared::paint("ERROR", 31, crate::index_v2_shared::color_enabled());
     eprintln!("{marker} Error: {message}");
     1
 }

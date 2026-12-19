@@ -9,7 +9,7 @@ use semctx_config_projection::{ConfigProjection, ConfigVersion, project_config};
 use serde_json::{Value, json};
 
 use crate::context_artifacts::{publish_absent, publish_absent_if};
-use crate::index_read::{color_enabled, paint};
+use crate::index_v2_shared::{color_enabled, paint};
 
 const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)

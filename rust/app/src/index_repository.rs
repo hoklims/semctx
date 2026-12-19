@@ -670,7 +670,7 @@ fn build_index(
             working_diff_hash: git.working_diff_hash.clone(),
             plane_a_index_snapshot_hash: plane.snapshot_hash,
             store_schema_version: SCHEMA_VERSION.parse()?,
-            tool_version: crate::index_read::tool_version().ok_or("missing tool version")?,
+            tool_version: crate::index_v2_shared::tool_version().ok_or("missing tool version")?,
         },
         attestation_hash,
         &git.tracked_patch,

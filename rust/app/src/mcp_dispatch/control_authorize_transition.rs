@@ -1,16 +1,18 @@
 use super::control_attestation_sql::{self, Assessment, details, envelope, keyset};
-use super::schema_shape::SchemaShape;
+use crate::mcp_dispatch::schema_shape::SchemaShape;
+use semctx_mcp_root::RepositoryRootResolver;
+use semctx_mcp_stdio::Cancellation;
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::OnceLock;
 
-pub(super) const TOOL: &str = include_str!("control_authorize_transition_tool.json");
+pub(crate) const TOOL: &str = include_str!("control_authorize_transition_tool.json");
 const KIND: &str = "authorize_transition";
 
-pub(super) fn call(
-    resolver: &mut super::RepositoryRootResolver,
+pub(crate) fn call(
+    resolver: &mut RepositoryRootResolver,
     arguments: &Value,
-    cancellation: &super::Cancellation,
+    cancellation: &Cancellation,
 ) -> Value {
     static CONTRACT: OnceLock<Option<(SchemaShape, Vec<String>)>> = OnceLock::new();
     control_attestation_sql::call(

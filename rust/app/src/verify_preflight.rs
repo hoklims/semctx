@@ -154,7 +154,7 @@ pub fn evaluate(args: &[OsString]) -> Option<Preflight> {
                 "base" | "head" | "format" | "fail-on" | "root" => args.flag_string(name).is_none(),
                 _ => true,
             })
-            || crate::index_read::color_enabled()
+            || crate::index_v2_shared::color_enabled()
         {
             return None;
         }

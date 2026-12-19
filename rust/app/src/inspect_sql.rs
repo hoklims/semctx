@@ -1,4 +1,4 @@
-use crate::index_read::{color_enabled, paint};
+use crate::index_v2_shared::{color_enabled, paint};
 use semctx_cli_args::parse_args;
 #[cfg(feature = "native-only")]
 use semctx_index_snapshot::decode_index_inspection_facts as decode_inspection_facts;

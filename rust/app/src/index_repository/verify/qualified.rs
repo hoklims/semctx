@@ -1,7 +1,7 @@
 use super::super::{Failure, coded, status};
 use super::has_load_bearing_gate_failure;
 use super::source::{Provenance, ResolvedSource};
-use crate::index_read::CLEAN_WORKING_DIFF;
+use crate::index_v2_shared::CLEAN_WORKING_DIFF;
 use semctx_canonical::digest_canonical;
 use semctx_git_observation::git_output;
 use semctx_index_snapshot::read_qualified_build_status;
