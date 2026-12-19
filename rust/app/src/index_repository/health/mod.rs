@@ -824,4 +824,33 @@ mod tests {
             assert!(!stored_digests_match(&changed, &rows).unwrap(), "{key}");
         }
     }
+
+    #[test]
+    fn reference_shape_accepts_short_and_canonical_disambiguated_edge_ids() {
+        let short_id = "edge:belongs_to:aaf2ebe6";
+        let from = "mod:src/f7am8in.ts";
+        let to = "repo:semctx";
+        let digest = digest_canonical(&json!(["edge-v1", "belongs_to", from, to])).unwrap();
+        assert!(shape::reference(&json!({
+            "edgeId": short_id,
+            "kind": "belongs_to",
+            "from": from,
+            "to": to,
+            "missing": to,
+        })));
+        assert!(shape::reference(&json!({
+            "edgeId": format!("{short_id}:{digest}"),
+            "kind": "belongs_to",
+            "from": from,
+            "to": to,
+            "missing": to,
+        })));
+        assert!(!shape::reference(&json!({
+            "edgeId": format!("{short_id}:sha256:{}", "0".repeat(64)),
+            "kind": "belongs_to",
+            "from": from,
+            "to": to,
+            "missing": to,
+        })));
+    }
 }

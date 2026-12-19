@@ -11,7 +11,7 @@ import {
   type RepositoryNode,
 } from "@semantic-context/core";
 import type { EdgeFact, EdgeProvenance, FactBatchV1, NodeFact, PlaneAFact } from "./model";
-import { canonicalJson } from "./canonical";
+import { canonicalJson, digestCanonical } from "./canonical";
 
 export type PlaneAAssemblyErrorCode =
   | "FACT_ID_CONFLICT"
@@ -126,7 +126,7 @@ function validateNodeIdentity(existing: RepositoryNode, fact: NodeFact): void {
 
 export class DeterministicGraphAssembler {
   readonly nodes = new Map<string, RepositoryNode>();
-  readonly edges = new Map<string, RepositoryEdge>();
+  private readonly edgesByTuple = new Map<string, RepositoryEdge>();
   private readonly evidence = new Map<string, EvidenceRecord>();
   private readonly selectedPaths: ReadonlySet<string>;
   private readonly recordedFacts: PlaneAFact[] = [];
@@ -211,37 +211,54 @@ export class DeterministicGraphAssembler {
   }
 
   build(): AssembledPlaneA {
+    const shortIdCounts = new Map<string, number>();
+    for (const edge of this.edgesByTuple.values()) {
+      const shortId = edgeId(edge.kind, edge.from, edge.to);
+      shortIdCounts.set(shortId, (shortIdCounts.get(shortId) ?? 0) + 1);
+    }
+
     const unresolvedReferences: UnresolvedReference[] = [];
-    const unresolvedEdgeIds = new Set<string>();
-    for (const edge of this.edges.values()) {
+    const resolvedEdges: RepositoryEdge[] = [];
+    for (const [tupleKey, edge] of this.edgesByTuple.entries()) {
+      const shortId = edgeId(edge.kind, edge.from, edge.to);
+      const resolvedId = (shortIdCounts.get(shortId) ?? 0) > 1
+        ? `${shortId}:${digestCanonical(["edge-v1", edge.kind, edge.from, edge.to])}`
+        : shortId;
       const sourceMissing = !this.nodes.has(edge.from);
       const targetMissing = !this.nodes.has(edge.to);
-      if (!sourceMissing && !targetMissing) continue;
-      // Authored input may name any target, so an absent target is an unresolved link. An absent
-      // source is not: it is the declaring artifact, which the analyzer registers itself, so its
-      // absence proves the assembler contradicted itself and stays fatal whatever the edge's
-      // provenance.
-      if (sourceMissing || this.edgeProvenance.get(edge.id) !== "authored") {
-        throw new PlaneAAssemblyError("MISSING_ENDPOINT", {
-          edgeId: edge.id,
-          missing: sourceMissing ? edge.from : edge.to,
+      if (sourceMissing || targetMissing) {
+        // Authored input may name any target, so an absent target is an unresolved link. An absent
+        // source is not: it is the declaring artifact, which the analyzer registers itself, so its
+        // absence proves the assembler contradicted itself and stays fatal whatever the edge's
+        // provenance.
+        if (sourceMissing || this.edgeProvenance.get(tupleKey) !== "authored") {
+          throw new PlaneAAssemblyError("MISSING_ENDPOINT", {
+            edgeId: resolvedId,
+            missing: sourceMissing ? edge.from : edge.to,
+          });
+        }
+        unresolvedReferences.push({
+          edgeId: resolvedId,
+          kind: edge.kind,
+          from: edge.from,
+          to: edge.to,
+          missing: edge.to,
         });
+        continue;
       }
-      unresolvedReferences.push({
-        edgeId: edge.id,
+      resolvedEdges.push({
+        id: resolvedId,
         kind: edge.kind,
         from: edge.from,
         to: edge.to,
-        missing: edge.to,
+        evidence: [...edge.evidence],
+        metadata: { ...edge.metadata },
       });
-      unresolvedEdgeIds.add(edge.id);
     }
     return {
       graph: {
         nodes: [...this.nodes.values()].sort((left, right) => compareIds(left.id, right.id)),
-        edges: [...this.edges.values()]
-          .filter((edge) => !unresolvedEdgeIds.has(edge.id))
-          .sort((left, right) => compareIds(left.id, right.id)),
+        edges: resolvedEdges.sort((left, right) => compareIds(left.id, right.id)),
       },
       evidence: [...this.evidence.values()].sort((left, right) => compareIds(left.id, right.id)),
       unresolvedReferences: unresolvedReferences.sort((left, right) =>
@@ -310,15 +327,16 @@ export class DeterministicGraphAssembler {
   private addEdgeFact(fact: EdgeFact): void {
     for (const ref of fact.evidence) this.recordEvidence(ref);
     const id = edgeId(fact.kind, fact.from, fact.to);
+    const tupleKey = canonicalJson([fact.kind, fact.from, fact.to]);
     const incoming: EdgeProvenance = fact.provenance ?? "derived";
-    const recorded = this.edgeProvenance.get(id);
+    const recorded = this.edgeProvenance.get(tupleKey);
     // Two producers disagreeing on provenance means at least one of them derived the edge, so the
     // stricter reading wins and a missing endpoint stays fatal.
     this.edgeProvenance.set(
-      id,
+      tupleKey,
       recorded === undefined || recorded === incoming ? incoming : "derived",
     );
-    const existing = this.edges.get(id);
+    const existing = this.edgesByTuple.get(tupleKey);
     if (existing !== undefined) {
       for (const [key, value] of Object.entries(fact.metadata)) {
         const existingValue = existing.metadata[key];
@@ -336,7 +354,7 @@ export class DeterministicGraphAssembler {
       existing.evidence.push(...fact.evidence);
       return;
     }
-    this.edges.set(id, {
+    this.edgesByTuple.set(tupleKey, {
       id,
       kind: fact.kind,
       from: fact.from,

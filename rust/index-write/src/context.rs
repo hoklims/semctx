@@ -1,6 +1,6 @@
 use super::{
-    IndexGeneration, IndexRows, existing_index_path, generation_contents, open_index_writer,
-    require_checkpointed_schema,
+    IndexGeneration, IndexRows, capture_generation_header, existing_index_path,
+    generation_fingerprint, open_index_writer, require_checkpointed_schema,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde_json::Value;
@@ -21,7 +21,7 @@ impl ContextPackInputs {
     }
 
     pub fn matches_generation(&self, expected: &IndexGeneration) -> bool {
-        self.index.path == expected.path && self.index.contents == expected.contents
+        self.index.path == expected.path && self.index.fingerprint == expected.fingerprint
     }
 
     pub fn raw_repository_rows(&self) -> io::Result<IndexRows> {
@@ -152,12 +152,16 @@ pub fn capture_context_pack_inputs(
     )?;
     let tx = db.transaction()?;
     require_checkpointed_schema(&tx)?;
-    let contents = generation_contents(&tx)?;
+    let (metadata, fingerprint) = capture_generation_header(&tx)?;
     let Some((selected_task, task_frame)) = select_context_frame(&tx, task_id)? else {
         return Ok(None);
     };
     Ok(Some(ContextPackInputs {
-        index: IndexGeneration { path, contents },
+        index: IndexGeneration {
+            path,
+            metadata,
+            fingerprint,
+        },
         requested_task: task_id.map(str::to_owned),
         selected_task,
         task_frame,
@@ -186,7 +190,7 @@ pub fn save_index_context_pack(
     let mut db = open_index_writer(&path)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     require_checkpointed_schema(&tx)?;
-    if generation_contents(&tx)? != expected.index.contents {
+    if generation_fingerprint(&tx)? != expected.index.fingerprint {
         return Err(io::Error::other("index generation changed before saving context pack").into());
     }
     let current = select_context_frame(&tx, expected.requested_task.as_deref())?;

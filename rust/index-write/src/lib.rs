@@ -29,11 +29,10 @@ pub use context::{
     save_index_context_pack,
 };
 
-use rusqlite::{
-    Connection, OpenFlags, Transaction, TransactionBehavior, params, types::Value as SqlValue,
-};
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, params, types::ValueRef};
 use serde::Deserialize;
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::ffi::OsStr;
@@ -260,27 +259,55 @@ pub fn initialize_pristine_index(destination: &Path) -> Result<(), Box<dyn Error
     publish_new_index(destination, parent, name, None)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct GenerationFingerprint([u8; 32]);
+
 pub struct IndexGeneration {
     path: PathBuf,
-    contents: GenerationContents,
+    metadata: BTreeMap<String, String>,
+    fingerprint: GenerationFingerprint,
 }
 
 impl IndexGeneration {
     pub fn metadata(&self) -> &BTreeMap<String, String> {
-        &self.contents.metadata
+        &self.metadata
     }
 
     pub fn raw_repository_rows(&self) -> io::Result<IndexRows> {
-        project_generation_rows(&self.contents)
+        let path = existing_index_path(&self.path)?;
+        if path != self.path {
+            return Err(io::Error::other(
+                "index generation path changed before reading rows",
+            ));
+        }
+        let mut db = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(io::Error::other)?;
+        let tx = db.transaction().map_err(io::Error::other)?;
+        require_checkpointed_schema(&tx).map_err(|error| io::Error::other(error.to_string()))?;
+        let (fingerprint, rows) =
+            stream_generation_rows(&tx).map_err(|error| io::Error::other(error.to_string()))?;
+        if fingerprint != self.fingerprint {
+            return Err(io::Error::other(
+                "index generation changed before reading rows",
+            ));
+        }
+        Ok(rows)
     }
 }
 
 pub fn read_checkpointed_generation(
     db: &Connection,
 ) -> Result<(BTreeMap<String, String>, IndexRows), Box<dyn Error>> {
-    let contents = read_checkpointed_generation_contents(db)?;
-    let rows = project_generation_rows(&contents)?;
-    Ok((contents.metadata, rows))
+    let tx = db.unchecked_transaction()?;
+    require_checkpointed_schema(&tx)?;
+    let (metadata, _fingerprint, rows, has_nodes) = stream_generation(&tx, true, true)?;
+    if !has_nodes {
+        return Err(io::Error::other("index has no published generation").into());
+    }
+    Ok((metadata, rows.expect("requested projected rows")))
 }
 
 #[cfg(unix)]
@@ -289,34 +316,14 @@ pub fn read_checkpointed_generation_for_replace(
 ) -> Result<IndexGeneration, Box<dyn Error>> {
     let path = db.path().ok_or("missing checkpointed index path")?;
     let path = existing_index_path(Path::new(path))?;
-    let contents = read_checkpointed_generation_contents(db)?;
-    Ok(IndexGeneration { path, contents })
-}
-
-fn read_checkpointed_generation_contents(
-    db: &Connection,
-) -> Result<GenerationContents, Box<dyn Error>> {
     let tx = db.unchecked_transaction()?;
     require_checkpointed_schema(&tx)?;
-    generation_contents(&tx)
-}
-
-fn project_generation_rows(contents: &GenerationContents) -> io::Result<IndexRows> {
-    Ok(IndexRows {
-        nodes: project_rows(&contents.nodes)?,
-        edges: project_rows(&contents.edges)?,
-        evidence: project_rows(&contents.evidence)?,
-        claims: project_rows(&contents.claims)?,
+    let (metadata, fingerprint) = capture_generation_header(&tx)?;
+    Ok(IndexGeneration {
+        path,
+        metadata,
+        fingerprint,
     })
-}
-
-#[derive(PartialEq)]
-struct GenerationContents {
-    metadata: BTreeMap<String, String>,
-    nodes: GenerationRows,
-    edges: GenerationRows,
-    evidence: GenerationRows,
-    claims: GenerationRows,
 }
 
 pub fn capture_index_generation(destination: &Path) -> Result<IndexGeneration, Box<dyn Error>> {
@@ -332,9 +339,11 @@ pub fn capture_store_generation(destination: &Path) -> Result<IndexGeneration, B
     )?;
     let tx = db.transaction()?;
     require_checkpointed_schema(&tx)?;
+    let (metadata, fingerprint, _, _) = stream_generation(&tx, true, false)?;
     Ok(IndexGeneration {
         path,
-        contents: generation_contents_including_empty(&tx)?,
+        metadata,
+        fingerprint,
     })
 }
 
@@ -361,8 +370,12 @@ fn capture_index_generation_snapshot(
         return Ok(None);
     }
     require_checkpointed_schema(&tx)?;
-    let contents = generation_contents(&tx)?;
-    Ok(Some(IndexGeneration { path, contents }))
+    let (metadata, fingerprint) = capture_generation_header(&tx)?;
+    Ok(Some(IndexGeneration {
+        path,
+        metadata,
+        fingerprint,
+    }))
 }
 
 pub fn replace_index_generation(
@@ -397,7 +410,7 @@ fn change_index_generation_if(
     let mut db = open_index_writer(&path)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     require_checkpointed_schema(&tx)?;
-    if generation_contents_including_empty(&tx)? != expected.contents {
+    if generation_fingerprint_including_empty(&tx)? != expected.fingerprint {
         return Err(io::Error::other("index generation changed before replacement").into());
     }
     match replacement {
@@ -432,7 +445,7 @@ pub fn save_index_task_frame(
     let mut db = open_index_writer(&path)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     require_checkpointed_schema(&tx)?;
-    if generation_contents(&tx)? != expected.contents {
+    if generation_fingerprint(&tx)? != expected.fingerprint {
         return Err(io::Error::other("index generation changed before saving task frame").into());
     }
     tx.execute(
@@ -458,79 +471,220 @@ fn existing_index_path(destination: &Path) -> io::Result<PathBuf> {
     Ok(parent.canonicalize()?.join(name))
 }
 
-fn generation_contents(db: &Connection) -> Result<GenerationContents, Box<dyn Error>> {
-    let contents = generation_contents_including_empty(db)?;
-    if contents.nodes.rows.is_empty() {
+fn capture_generation_header(
+    db: &Connection,
+) -> Result<(BTreeMap<String, String>, GenerationFingerprint), Box<dyn Error>> {
+    let (metadata, fingerprint, _, has_nodes) = stream_generation(db, true, false)?;
+    if !has_nodes {
         return Err(io::Error::other("index has no published generation").into());
     }
-    Ok(contents)
+    Ok((metadata, fingerprint))
 }
 
-fn generation_contents_including_empty(
-    db: &Connection,
-) -> Result<GenerationContents, Box<dyn Error>> {
-    let mut statement = db.prepare("SELECT key, value FROM meta ORDER BY key")?;
-    let metadata: BTreeMap<String, String> = statement
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect::<Result<_, _>>()?;
-    if metadata.get("schema_version").map(String::as_str) != Some(SCHEMA_VERSION) {
-        return Err(
-            io::Error::other("index schema metadata does not match the store schema").into(),
-        );
+fn generation_fingerprint(db: &Connection) -> Result<GenerationFingerprint, Box<dyn Error>> {
+    let (_, fingerprint, _, has_nodes) = stream_generation(db, false, false)?;
+    if !has_nodes {
+        return Err(io::Error::other("index has no published generation").into());
     }
-    let nodes = generation_rows(db, "SELECT * FROM nodes ORDER BY id")?;
-    Ok(GenerationContents {
-        metadata,
-        nodes,
-        edges: generation_rows(db, "SELECT * FROM edges ORDER BY id")?,
-        evidence: generation_rows(db, "SELECT * FROM evidence ORDER BY id")?,
-        claims: generation_rows(db, "SELECT * FROM claims ORDER BY id")?,
-    })
+    Ok(fingerprint)
 }
 
-#[derive(PartialEq)]
-struct GenerationRows {
-    columns: Vec<String>,
-    rows: Vec<Vec<SqlValue>>,
+fn generation_fingerprint_including_empty(
+    db: &Connection,
+) -> Result<GenerationFingerprint, Box<dyn Error>> {
+    let (_, fingerprint, _, _) = stream_generation(db, false, false)?;
+    Ok(fingerprint)
 }
 
-fn generation_rows(db: &Connection, sql: &str) -> rusqlite::Result<GenerationRows> {
-    let mut statement = db.prepare(sql)?;
-    let columns: Vec<_> = statement
+fn stream_generation_rows(
+    db: &Connection,
+) -> Result<(GenerationFingerprint, IndexRows), Box<dyn Error>> {
+    let (_, fingerprint, rows, _) = stream_generation(db, false, true)?;
+    Ok((fingerprint, rows.expect("requested projected rows")))
+}
+
+fn hash_bytes(hasher: &mut Sha256, bytes: &[u8]) {
+    hasher.update((bytes.len() as u64).to_le_bytes());
+    hasher.update(bytes);
+}
+
+fn hash_value_ref(hasher: &mut Sha256, value: ValueRef<'_>) {
+    match value {
+        ValueRef::Null => hasher.update([0u8]),
+        ValueRef::Integer(number) => {
+            hasher.update([1u8]);
+            hasher.update(number.to_le_bytes());
+        }
+        ValueRef::Real(number) => {
+            hasher.update([2u8]);
+            hasher.update(number.to_bits().to_le_bytes());
+        }
+        ValueRef::Text(bytes) => {
+            hasher.update([3u8]);
+            hash_bytes(hasher, bytes);
+        }
+        ValueRef::Blob(bytes) => {
+            hasher.update([4u8]);
+            hash_bytes(hasher, bytes);
+        }
+    }
+}
+
+fn project_cell(cell: ValueRef<'_>) -> io::Result<Value> {
+    match cell {
+        ValueRef::Null => Ok(Value::Null),
+        ValueRef::Integer(value) => Ok(Value::from(value)),
+        ValueRef::Real(value) if value.is_finite() => Ok(Value::from(value)),
+        ValueRef::Text(bytes) => {
+            let text = std::str::from_utf8(bytes)
+                .map_err(|_| io::Error::other("unsupported indexed row value"))?;
+            Ok(Value::from(text))
+        }
+        _ => Err(io::Error::other("unsupported indexed row value")),
+    }
+}
+
+fn stream_meta(
+    db: &Connection,
+    hasher: &mut Sha256,
+    mut collect: Option<&mut BTreeMap<String, String>>,
+) -> Result<(), Box<dyn Error>> {
+    let mut statement = db.prepare("SELECT key, value FROM meta ORDER BY key")?;
+    let columns: Vec<String> = statement
         .column_names()
         .into_iter()
         .map(str::to_owned)
         .collect();
-    let rows = statement
-        .query_map([], |row| {
-            (0..columns.len()).map(|column| row.get(column)).collect()
-        })?
-        .collect::<Result<_, _>>()?;
-    Ok(GenerationRows { columns, rows })
+    hash_bytes(hasher, b"meta");
+    hasher.update((columns.len() as u64).to_le_bytes());
+    for column in &columns {
+        hash_bytes(hasher, column.as_bytes());
+    }
+    let mut rows = statement.query([])?;
+    let mut row_count: u64 = 0;
+    let mut schema_matches = false;
+    while let Some(row) = rows.next()? {
+        let key_ref = row.get_ref(0)?;
+        let value_ref = row.get_ref(1)?;
+        let key = key_ref.as_str()?;
+        let value = value_ref.as_str()?;
+        if key == "schema_version" {
+            schema_matches = value == SCHEMA_VERSION;
+        }
+        hasher.update([1u8]);
+        hash_value_ref(hasher, key_ref);
+        hash_value_ref(hasher, value_ref);
+        if let Some(map) = collect.as_deref_mut() {
+            map.insert(key.to_owned(), value.to_owned());
+        }
+        row_count += 1;
+    }
+    hasher.update([0u8]);
+    hasher.update(row_count.to_le_bytes());
+    if !schema_matches {
+        return Err(
+            io::Error::other("index schema metadata does not match the store schema").into(),
+        );
+    }
+    Ok(())
 }
 
-fn project_rows(facts: &GenerationRows) -> io::Result<Vec<Map<String, Value>>> {
-    facts
-        .rows
-        .iter()
-        .map(|row| {
-            facts
-                .columns
-                .iter()
-                .zip(row)
-                .map(|(column, cell)| {
-                    let value = match cell {
-                        SqlValue::Null => Value::Null,
-                        SqlValue::Integer(value) => Value::from(*value),
-                        SqlValue::Real(value) if value.is_finite() => Value::from(*value),
-                        SqlValue::Text(value) => Value::from(value.as_str()),
-                        _ => return Err(io::Error::other("unsupported indexed row value")),
-                    };
-                    Ok((column.clone(), value))
-                })
-                .collect()
-        })
-        .collect()
+fn stream_table(
+    db: &Connection,
+    table_name: &str,
+    sql: &str,
+    hasher: &mut Sha256,
+    mut collect: Option<&mut Vec<Map<String, Value>>>,
+) -> Result<u64, Box<dyn Error>> {
+    let mut statement = db.prepare(sql)?;
+    let columns: Vec<String> = statement
+        .column_names()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    hash_bytes(hasher, table_name.as_bytes());
+    hasher.update((columns.len() as u64).to_le_bytes());
+    for column in &columns {
+        hash_bytes(hasher, column.as_bytes());
+    }
+    let mut rows = statement.query([])?;
+    let mut row_count: u64 = 0;
+    while let Some(row) = rows.next()? {
+        hasher.update([1u8]);
+        if let Some(output) = collect.as_deref_mut() {
+            let mut projected = Map::with_capacity(columns.len());
+            for (index, column) in columns.iter().enumerate() {
+                let cell = row.get_ref(index)?;
+                hash_value_ref(hasher, cell);
+                projected.insert(column.clone(), project_cell(cell)?);
+            }
+            output.push(projected);
+        } else {
+            for index in 0..columns.len() {
+                hash_value_ref(hasher, row.get_ref(index)?);
+            }
+        }
+        row_count += 1;
+    }
+    hasher.update([0u8]);
+    hasher.update(row_count.to_le_bytes());
+    Ok(row_count)
+}
+
+#[allow(clippy::type_complexity)]
+fn stream_generation(
+    db: &Connection,
+    collect_metadata: bool,
+    collect_rows: bool,
+) -> Result<
+    (
+        BTreeMap<String, String>,
+        GenerationFingerprint,
+        Option<IndexRows>,
+        bool,
+    ),
+    Box<dyn Error>,
+> {
+    let mut hasher = Sha256::new();
+    hasher.update(b"semctx:index-generation-fingerprint:v1\0");
+    let mut metadata = BTreeMap::new();
+    stream_meta(db, &mut hasher, collect_metadata.then_some(&mut metadata))?;
+    let mut rows = collect_rows.then(|| IndexRows {
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        evidence: Vec::new(),
+        claims: Vec::new(),
+    });
+    let node_count = stream_table(
+        db,
+        "nodes",
+        "SELECT * FROM nodes ORDER BY id",
+        &mut hasher,
+        rows.as_mut().map(|index| &mut index.nodes),
+    )?;
+    stream_table(
+        db,
+        "edges",
+        "SELECT * FROM edges ORDER BY id",
+        &mut hasher,
+        rows.as_mut().map(|index| &mut index.edges),
+    )?;
+    stream_table(
+        db,
+        "evidence",
+        "SELECT * FROM evidence ORDER BY id",
+        &mut hasher,
+        rows.as_mut().map(|index| &mut index.evidence),
+    )?;
+    stream_table(
+        db,
+        "claims",
+        "SELECT * FROM claims ORDER BY id",
+        &mut hasher,
+        rows.as_mut().map(|index| &mut index.claims),
+    )?;
+    let fingerprint = GenerationFingerprint(hasher.finalize().into());
+    Ok((metadata, fingerprint, rows, node_count > 0))
 }
 
 fn quiet_index_path(destination: &Path) -> io::Result<(&Path, &OsStr)> {
@@ -1381,6 +1535,117 @@ mod tests {
             let recovered = visible_index(&initial)?;
             assert_eq!(recovered, if phase == "before" { before } else { after });
         }
+        Ok(())
+    }
+
+    #[test]
+    fn streaming_fingerprint_detects_direct_sql_mutation_on_every_table()
+    -> Result<(), Box<dyn Error>> {
+        let snapshots = replacement_fixture()?;
+        let mutations = [
+            ("meta", "INSERT INTO meta VALUES ('extra_drift', '1');"),
+            ("nodes", "UPDATE nodes SET name = 'mutated-node';"),
+            ("edges", "UPDATE edges SET metadata = '{\"drifted\":true}';"),
+            ("evidence", "UPDATE evidence SET start_line = 999;"),
+            ("claims", "UPDATE claims SET statement = 'mutated-claim';"),
+        ];
+        for (table, sql) in mutations {
+            let directory = tempfile::tempdir()?;
+            let database = directory.path().join("semctx.db");
+            write_fresh_index(&database, &snapshots[0])?;
+            let expected = capture_index_generation(&database)?;
+            let db = Connection::open(&database)?;
+            db.execute_batch(sql)?;
+            assert!(
+                replace_index_generation(&database, &expected, &snapshots[1]).is_err(),
+                "expected direct mutation on {table} to be refused"
+            );
+            assert!(
+                expected.raw_repository_rows().is_err(),
+                "expected raw_repository_rows to fail closed after mutation on {table}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn streaming_fingerprint_handles_high_volume_generation_replacement()
+    -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let database = directory.path().join("semctx.db");
+        let count = 2_000usize;
+        let nodes: Vec<Node> = (0..count)
+            .map(|i| Node {
+                id: format!("sym:function:src/f{i}.ts:fn{i}"),
+                kind: "function".into(),
+                name: format!("fn{i}"),
+                file_path: Some(format!("src/f{i}.ts")),
+                bounded_context: None,
+                exported: Some(true),
+                evidence: Vec::new(),
+                tags: Vec::new(),
+                metadata: json!({}),
+            })
+            .collect();
+        let edges: Vec<Edge> = (0..count)
+            .map(|i| Edge {
+                id: format!("edge:calls:e{i:06}"),
+                kind: "calls".into(),
+                from: format!("sym:function:src/f{i}.ts:fn{i}"),
+                to: format!(
+                    "sym:function:src/f{}.ts:fn{}",
+                    (i + 1) % count,
+                    (i + 1) % count
+                ),
+                evidence: Vec::new(),
+                metadata: json!({}),
+            })
+            .collect();
+        let evidence: Vec<Evidence> = (0..count)
+            .map(|i| Evidence {
+                id: format!("ev:code:src/f{i}.ts:1:1"),
+                source_kind: "code".into(),
+                file_path: format!("src/f{i}.ts"),
+                start_line: Some(1),
+                end_line: Some(1),
+                excerpt: None,
+            })
+            .collect();
+        let claims: Vec<Claim> = (0..count)
+            .map(|i| Claim {
+                id: format!("claim:contract:c{i:06}"),
+                kind: "contract".into(),
+                statement: format!("Contract {i}"),
+                subject_node_ids: vec![format!("sym:function:src/f{i}.ts:fn{i}")],
+                evidence_ids: vec![format!("ev:code:src/f{i}.ts:1:1")],
+                authority: 0.9,
+                freshness: 0.9,
+                confidence: 0.85,
+                verification_status: "statically_verified".into(),
+                valid_from: None,
+                valid_until: None,
+                tags: Vec::new(),
+            })
+            .collect();
+        // 8,000 total rows across nodes/edges/evidence/claims.
+        let large = IndexSnapshot {
+            graph: Graph { nodes, edges },
+            evidence,
+            claims,
+            metadata: BTreeMap::from([("marker".into(), "large-v1".into())]),
+        };
+        write_fresh_index(&database, &large)?;
+        let gen1 = capture_index_generation(&database)?;
+        assert_eq!(gen1.metadata()["marker"], "large-v1");
+        let gen1_repeat = capture_store_generation(&database)?;
+        assert_eq!(gen1.fingerprint, gen1_repeat.fingerprint);
+
+        let snapshots = replacement_fixture()?;
+        replace_index_generation(&database, &gen1, &snapshots[1])?;
+        assert!(replace_index_generation(&database, &gen1, &snapshots[0]).is_err());
+        let gen2 = capture_index_generation(&database)?;
+        assert_ne!(gen1.fingerprint, gen2.fingerprint);
+        assert_eq!(gen2.metadata()["marker"], snapshots[1].metadata["marker"]);
         Ok(())
     }
 }

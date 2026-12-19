@@ -369,6 +369,57 @@ fn rows(root: &str, files: &BTreeMap<String, String>, subset: &Value) -> Result<
             .and_then(Value::as_array_mut)
             .ok_or("missing repository rows")?;
         current.extend(values);
+        if field == "/graph/edges" {
+            let mut counts = BTreeMap::<String, usize>::new();
+            for edge in current.iter() {
+                let kind = frame(edge, "kind")?;
+                let from = frame(edge, "from")?;
+                let to = frame(edge, "to")?;
+                let short = format!("edge:{kind}:{:08x}", fnv1a(&format!("{from}->{to}")));
+                *counts.entry(short).or_default() += 1;
+            }
+            for edge in current.iter_mut() {
+                let kind = frame(edge, "kind")?;
+                let from = frame(edge, "from")?;
+                let to = frame(edge, "to")?;
+                let existing_id = frame(edge, "id")?;
+                let short = format!("edge:{kind}:{:08x}", fnv1a(&format!("{from}->{to}")));
+                if counts.get(&short).copied().unwrap_or_default() > 1 {
+                    let digest = digest_canonical(&json!(["edge-v1", kind, from, to]))?;
+                    edge["id"] = json!(format!("{short}:{digest}"));
+                } else if existing_id.starts_with(&format!("{short}:sha256:")) {
+                    edge["id"] = json!(existing_id);
+                } else {
+                    edge["id"] = json!(short);
+                }
+            }
+        } else if field == "/claims" {
+            let mut counts = BTreeMap::<String, usize>::new();
+            for item in current.iter() {
+                let id = frame(item, "id")?;
+                let short = id.split_once(":sha256:").map_or(id.as_str(), |(s, _)| s);
+                *counts.entry(short.to_owned()).or_default() += 1;
+            }
+            for item in current.iter_mut() {
+                let id = frame(item, "id")?;
+                let short = id
+                    .split_once(":sha256:")
+                    .map_or(id.as_str(), |(s, _)| s)
+                    .to_owned();
+                if counts.get(&short).copied().unwrap_or_default() > 1 {
+                    let key = json!([
+                        "claim-v1",
+                        item["kind"],
+                        item["subjectNodeIds"],
+                        item["statement"]
+                    ]);
+                    let digest = digest_canonical(&key)?;
+                    item["id"] = json!(format!("{short}:{digest}"));
+                } else {
+                    item["id"] = json!(short);
+                }
+            }
+        }
         sort_by_key(current, "id");
         if current
             .windows(2)

@@ -9,6 +9,7 @@ publish = false
 rusqlite = { version = "0.38", features = ["bundled"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde = { version = "1", features = ["derive"] }
+sha2 = "=0.10.9"
 
 tempfile = "3"
 

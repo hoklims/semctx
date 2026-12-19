@@ -78,21 +78,22 @@ pub(super) fn reference(value: &Value) -> bool {
     if !texts(value, &["edgeId", "kind", "from", "to"]) || value["missing"] != value["to"] {
         return false;
     }
-    let endpoints = format!(
-        "{}->{}",
-        value["from"].as_str().unwrap_or_default(),
-        value["to"].as_str().unwrap_or_default()
-    );
+    let kind = value["kind"].as_str().unwrap_or_default();
+    let from = value["from"].as_str().unwrap_or_default();
+    let to = value["to"].as_str().unwrap_or_default();
+    let endpoints = format!("{from}->{to}");
     let hash = endpoints
         .encode_utf16()
         .fold(0x811c_9dc5_u32, |hash, unit| {
             (hash ^ u32::from(unit)).wrapping_mul(0x0100_0193)
         });
-    value["edgeId"]
-        == format!(
-            "edge:{}:{hash:08x}",
-            value["kind"].as_str().unwrap_or_default()
-        )
+    let short_id = format!("edge:{kind}:{hash:08x}");
+    let edge_id = value["edgeId"].as_str().unwrap_or_default();
+    if edge_id == short_id {
+        return true;
+    }
+    semctx_canonical::digest_canonical(&serde_json::json!(["edge-v1", kind, from, to]))
+        .is_ok_and(|digest| edge_id == format!("{short_id}:{digest}"))
 }
 
 fn scope(value: &Value) -> bool {

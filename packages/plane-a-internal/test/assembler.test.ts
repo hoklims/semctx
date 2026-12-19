@@ -504,4 +504,121 @@ describe("provisional Plane A graph assembly", () => {
     expect(node?.tags).toContain("statement-divergent");
     expect(node?.metadata["statement"]).toBeUndefined();
   });
+
+  it("disambiguates colliding FNV-1a edge IDs deterministically without merging distinct endpoints", () => {
+    if (api === null) throw new Error("internal Plane A API is unavailable");
+    const paths = ["src/f7am8in.ts", "src/f10hpgyc.ts", "src/other.ts"];
+    const makeFacts = (orderedPaths: readonly string[]): PlaneAFact[] => {
+      const facts: PlaneAFact[] = [
+        {
+          factType: "node",
+          ordinal: 0,
+          id: "repo:semctx",
+          kind: "repository",
+          name: "semctx",
+          evidence: [],
+          tags: [],
+          metadata: {},
+        },
+      ];
+      let ordinal = 1;
+      for (const path of orderedPaths) {
+        const modId = `mod:${path}`;
+        facts.push({
+          factType: "node",
+          ordinal: ordinal++,
+          id: modId,
+          kind: "module",
+          name: path,
+          filePath: path,
+          evidence: [{ filePath: path, sourceKind: "code" }],
+          tags: [],
+          metadata: {},
+        });
+        facts.push({
+          factType: "edge",
+          ordinal: ordinal++,
+          kind: "belongs_to",
+          from: modId,
+          to: "repo:semctx",
+          evidence: [{ filePath: path, sourceKind: "code" }],
+          metadata: {},
+        });
+      }
+      return facts;
+    };
+
+    const run = (orderedPaths: readonly string[]) => {
+      const assembler = new api.DeterministicGraphAssembler(orderedPaths);
+      for (const fact of makeFacts(orderedPaths)) assembler.addFact(fact);
+      return assembler.build();
+    };
+
+    // Singleton keeps historical short FNV-1a ID.
+    const singleA = run(["src/f7am8in.ts"]);
+    const singleB = run(["src/f10hpgyc.ts"]);
+    expect(singleA.graph.edges.map((e) => e.id)).toEqual(["edge:belongs_to:aaf2ebe6"]);
+    expect(singleB.graph.edges.map((e) => e.id)).toEqual(["edge:belongs_to:aaf2ebe6"]);
+
+    // Repeated identical tuple still merges evidence and keeps the short ID.
+    const repeatedAssembler = new api.DeterministicGraphAssembler(["src/f7am8in.ts"]);
+    for (const fact of makeFacts(["src/f7am8in.ts"])) repeatedAssembler.addFact(fact);
+    repeatedAssembler.edge("belongs_to", "mod:src/f7am8in.ts", "repo:semctx", [
+      { filePath: "src/f7am8in.ts", sourceKind: "code", startLine: 1 },
+    ]);
+    const repeated = repeatedAssembler.build();
+    expect(repeated.graph.edges).toHaveLength(1);
+    expect(repeated.graph.edges[0]?.id).toBe("edge:belongs_to:aaf2ebe6");
+    expect(repeated.graph.edges[0]?.evidence).toHaveLength(2);
+
+    // Colliding distinct tuples are never merged and receive order-independent canonical SHA-256 suffixes.
+    const forward = run(paths);
+    const reverse = run([...paths].reverse());
+    expect(forward.graph.edges).toEqual(reverse.graph.edges);
+    expect(forward.graph.edges).toHaveLength(3);
+    const colliding = forward.graph.edges.filter((e) => e.from !== "mod:src/other.ts");
+    expect(colliding).toHaveLength(2);
+    expect(new Set(colliding.map((e) => e.id)).size).toBe(2);
+    for (const edge of colliding) {
+      const expectedDigest = api.digestCanonical(["edge-v1", edge.kind, edge.from, edge.to]);
+      expect(edge.id).toBe(`edge:belongs_to:aaf2ebe6:${expectedDigest}`);
+    }
+    const singleton = forward.graph.edges.find((e) => e.from === "mod:src/other.ts");
+    expect(singleton?.id).not.toContain(":sha256:");
+  });
+
+  it("disambiguates colliding unresolved authored references deterministically", () => {
+    if (api === null) throw new Error("internal Plane A API is unavailable");
+    const run = (orderedPaths: readonly string[]) => {
+      const assembler = new api.DeterministicGraphAssembler(orderedPaths);
+      for (const path of orderedPaths) {
+        const modId = `mod:${path}`;
+        assembler.node({
+          id: modId,
+          kind: "module",
+          name: path,
+          filePath: path,
+          evidence: [{ filePath: path, sourceKind: "code" }],
+        });
+        assembler.edge(
+          "belongs_to",
+          modId,
+          "repo:semctx",
+          [{ filePath: path, sourceKind: "code" }],
+          {},
+          "authored",
+        );
+      }
+      return assembler.build();
+    };
+
+    const forward = run(["src/f7am8in.ts", "src/f10hpgyc.ts"]);
+    const reverse = run(["src/f10hpgyc.ts", "src/f7am8in.ts"]);
+    expect(forward.unresolvedReferences).toEqual(reverse.unresolvedReferences);
+    expect(forward.unresolvedReferences).toHaveLength(2);
+    for (const ref of forward.unresolvedReferences) {
+      const expectedDigest = api.digestCanonical(["edge-v1", ref.kind, ref.from, ref.to]);
+      expect(ref.edgeId).toBe(`edge:belongs_to:aaf2ebe6:${expectedDigest}`);
+    }
+  });
 });

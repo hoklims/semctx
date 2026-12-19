@@ -400,8 +400,9 @@ fn colliding_contracts_preserve_distinct_subjects_and_reject_duplicate_claims() 
     assert_eq!(claims(&[&a])?[0]["id"], legacy);
     assert_eq!(claims(&[&b])?[0]["id"], legacy);
     let original = build_claims(&json!({"nodes":[a,b],"edges":[]}))?;
+    assert_eq!(original, claims(&[&a, &b])?);
     assert_eq!(original.len(), 2);
-    assert!(original.iter().all(|row| row["id"] == legacy));
+    assert!(original.iter().all(|row| row["id"] != legacy));
     let rows = claims(&[&a, &b, &c])?;
     assert_eq!(rows, claims(&[&c, &b, &a])?);
     assert_eq!(rows.len(), 3);
@@ -452,9 +453,7 @@ pub(crate) fn projected_claims(graph: &Value, bound_sources: bool) -> Result<Vec
             .cmp(right["id"].as_str().unwrap_or_default().encode_utf16())
     };
     claims.sort_by(order);
-    if !bound_sources {
-        return Ok(claims);
-    }
+    let _ = bound_sources;
     // SQLite stores one row per claim ID. Keep the historical short ID
     // for singletons and bind every colliding claim to its own subjects.
     let mut renamed = false;

@@ -233,4 +233,26 @@ describe.each(CONFIG_VERSIONS)("authored record sealing at config %s", (_label, 
     expect(runVerify(root, { kind: "working-tree" }).result.findings.map((f) => f.rule))
       .not.toContain("index_binding_stale");
   });
+
+  it("accepts canonical sha256-disambiguated edgeIds and rejects forged digests", () => {
+    const shortId = "edge:belongs_to:aaf2ebe6";
+    const from = "mod:src/f7am8in.ts";
+    const to = "repo:semctx";
+    const canonicalDigest = digestCanonical(["edge-v1", "belongs_to", from, to]);
+    const validDisambiguated = createUnresolvedReferenceIndex([
+      { edgeId: `${shortId}:${canonicalDigest}`, kind: "belongs_to", from, to, missing: to },
+    ]);
+    expect(parseUnresolvedReferenceIndex(JSON.stringify(validDisambiguated))).toEqual(validDisambiguated);
+
+    const forged = createUnresolvedReferenceIndex([
+      {
+        edgeId: `${shortId}:sha256:${"0".repeat(64)}`,
+        kind: "belongs_to",
+        from,
+        to,
+        missing: to,
+      },
+    ]);
+    expect(parseUnresolvedReferenceIndex(JSON.stringify(forged))).toBeUndefined();
+  });
 });

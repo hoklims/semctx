@@ -13,8 +13,9 @@ mod partial;
 pub(crate) use partial::retain_mixed;
 
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
-pub(crate) const MAX_CAPTURE_BYTES: usize = 8 * MAX_FILE_BYTES as usize;
-const MAX_ENTRIES: usize = 2048;
+// Ordinary repository capture limits (decoupled from the 8 MiB repeated Rust marker excerpt budget).
+pub(crate) const MAX_CAPTURE_BYTES: usize = 32 * MAX_FILE_BYTES as usize;
+const MAX_ENTRIES: usize = 16_384;
 const MAX_DEPTH: usize = 32;
 const EXCLUDED: &[&str] = &[
     ".git",
