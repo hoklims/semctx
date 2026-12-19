@@ -1,5 +1,4 @@
 mod guards;
-#[cfg(feature = "native-analysis-preview")]
 mod history;
 mod launchers;
 mod observations;
@@ -289,7 +288,6 @@ fn execute_verify_inner(
     let analyzed_facts_hash = semctx_index_publication::repository_facts_hash(&rows)
         .map_err(|error| coded("INTERNAL_ERROR", error))?;
     let is_qualified_profile = qualified::is_qualified(&config);
-    #[cfg(feature = "native-analysis-preview")]
     let staged = matches!(spec, source::SourceSpec::Staged);
     let is_staged_or_range = matches!(
         spec,
@@ -307,10 +305,8 @@ fn execute_verify_inner(
         NodeRangeSide::Old
     };
     let co_change_paths: Vec<String> = parsed.files.iter().map(|file| file.path.clone()).collect();
-    #[cfg(feature = "native-analysis-preview")]
     let mut removed = history::RemovedPaths::from_git(&config, &resolved, &parsed);
     // Neither end of a Git move is an unrelated historical co-change.
-    #[cfg(feature = "native-analysis-preview")]
     let co_change_paths = if removed.is_empty() {
         co_change_paths
     } else {
@@ -331,14 +327,11 @@ fn execute_verify_inner(
     report["range"] = json!(resolved.range);
     // A Git move has two paths even when another file supplies the only
     // content hunk. Later proof filtering must not erase either endpoint.
-    #[cfg(feature = "native-analysis-preview")]
     if resolved.provenance == source::Provenance::Proven && !is_qualified_profile {
         report["changedFiles"] = json!(parsed.scope_paths);
     }
 
-    let base = resolved.merge_base.as_deref();
-    #[cfg(feature = "native-analysis-preview")]
-    let base = base.or_else(|| {
+    let base = resolved.merge_base.as_deref().or_else(|| {
         resolved
             .resolved_head_sha
             .as_deref()
@@ -364,7 +357,6 @@ fn execute_verify_inner(
                 &rows,
                 &parsed,
                 report,
-                #[cfg(feature = "native-analysis-preview")]
                 &mut removed,
             )
         },
@@ -395,7 +387,6 @@ fn execute_verify_inner(
         #[cfg(feature = "native-analysis-preview")]
         checkout.as_ref(),
     );
-    #[cfg(feature = "native-analysis-preview")]
     if !removed.all_absent(&root) {
         removed = history::RemovedPaths::default();
         append_finding(
@@ -408,7 +399,10 @@ fn execute_verify_inner(
         );
     }
     #[cfg(feature = "native-analysis-preview")]
-    if staged {
+    let check_staged_working_tree = staged;
+    #[cfg(not(feature = "native-analysis-preview"))]
+    let check_staged_working_tree = staged && !removed.is_empty();
+    if check_staged_working_tree {
         let same = semctx_git_observation::git_output(
             &root,
             &[
@@ -434,7 +428,6 @@ fn execute_verify_inner(
             );
         }
     }
-    #[cfg(feature = "native-analysis-preview")]
     if !extra_breaks.is_empty()
         || status_report["canRunHighRiskControl"] != true
         || status_report["freshnessSeal"]["indexedHeadCommit"].as_str()
@@ -534,7 +527,7 @@ fn execute_verify_inner(
                     })
                     .collect();
                 push_preflight_findings(report, outside, BTreeSet::new(), None);
-                removed.disclose(report, &rows);
+                removed.disclose(report, &rows, None);
             }
         } else {
             append_finding(
@@ -568,8 +561,19 @@ fn execute_verify_inner(
                 == resolved.resolved_head_sha.as_deref())
         .then_some(&resolved);
         #[cfg(feature = "native-analysis-preview")]
-        if health_report.reproduced && health_report.report["binding"]["status"] == "valid" {
-            removed.disclose(report, &rows);
+        let can_disclose_removed =
+            health_report.reproduced && health_report.report["binding"]["status"] == "valid";
+        #[cfg(not(feature = "native-analysis-preview"))]
+        let can_disclose_removed = health_report.report["binding"]["status"] == "valid"
+            && health_report.report["freshness"]["canRunHighRiskControl"] == true;
+        if can_disclose_removed {
+            removed.disclose(
+                report,
+                &rows,
+                health_report.report["candidates"]
+                    .as_array()
+                    .map(Vec::as_slice),
+            );
         }
         apply_health_preflight(
             report,
@@ -578,7 +582,6 @@ fn execute_verify_inner(
             &health_report,
             &parsed,
             bound_range,
-            #[cfg(feature = "native-analysis-preview")]
             &removed,
         )?;
         if is_qualified_profile {
@@ -595,7 +598,6 @@ fn execute_verify_inner(
             qualified::apply_qualified_admission(report, &qctx)?;
         }
     }
-    #[cfg(feature = "native-analysis-preview")]
     if !removed.all_absent(&root) {
         return Err(coded(
             "GIT_ERROR",
@@ -873,7 +875,7 @@ fn apply_health_preflight(
     observation: &health::Observation,
     parsed: &ParsedDiffChanges,
     bound_range: Option<&source::ResolvedSource>,
-    #[cfg(feature = "native-analysis-preview")] removed: &history::RemovedPaths,
+    removed: &history::RemovedPaths,
 ) -> Result<(), Failure> {
     let health = &observation.report;
     // Even a valid historical binding cannot authorize excluded or empty diffs.
@@ -893,7 +895,6 @@ fn apply_health_preflight(
         // The current health replay already rechecked the seal. A proven
         // preimage, confirmed absent before and after the replay, does not
         // require rediscovering the live workspace a second time.
-        #[cfg(feature = "native-analysis-preview")]
         if health_ok && removed.covers_preimage(path, candidates) {
             return false;
         }
@@ -941,12 +942,13 @@ fn apply_health_preflight(
     let mut partial_negative_paths = BTreeSet::new();
     for path in expected_paths {
         let Some(candidate) = candidates.iter().find(|entry| entry["path"] == path) else {
-            #[cfg(feature = "native-analysis-preview")]
             if health_ok
-                && removed.covers_preimage(&path, candidates)
+                && let Some(coverage) = removed.covered_preimage(&path, candidates)
                 && !live_candidates.iter().any(|entry| entry["relPath"] == path)
             {
-                partial_negative_paths.insert(path);
+                if coverage.requires_partial_negative_warning() {
+                    partial_negative_paths.insert(path);
+                }
                 continue;
             }
             let launcher = launchers::PATHS.contains(&path.as_str());

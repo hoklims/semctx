@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createDefaultConfig } from "@semantic-context/core";
+import { createDefaultConfig, createGlobSelectionConfig, type SemctxConfigV2 } from "@semantic-context/core";
 import { initWorkspace } from "@semantic-context/repository-store";
 import { indexRepository, runVerify } from "../src";
 
@@ -232,4 +232,122 @@ describe("a pull request that must keep passing", () => {
     const result = verifyPullRequest((root) => write(root, "src/extra.ts", "export function extra(): number {\n  return 3;\n}\n"));
     expect(result.verdict).toBe("PASS");
   });
+});
+
+describe("v2 globs-v1 deleted and renamed paths after reindex", () => {
+  function v2Repository(python: "on" | "off" = "on"): string {
+    const root = mkdtempSync(join(tmpdir(), "semctx-v2-removed-"));
+    roots.push(root);
+    write(root, ".gitignore", ".semctx/\n");
+    write(root, "src/money.ts", MONEY);
+    write(root, "src/cart.ts", CART);
+    write(root, "src/helper.ts", HELPER);
+    write(root, "src/job.py", "def run_job():\n    return 1\n");
+    write(root, "docs/guide.md", "---\ntype: doc\n---\n# Guide\n");
+    write(root, "migrations/001_init.sql", "CREATE TABLE orders (id INTEGER PRIMARY KEY);\n");
+    write(root, "README.txt", "excluded readme\n");
+    git(root, "init", "-q", "-b", "main");
+    git(root, "add", ".");
+    git(root, "commit", "-q", "-m", "v2 base");
+    const config: SemctxConfigV2 = {
+      ...createGlobSelectionConfig(root),
+      include: ["src/**/*.{ts,js,py}", "docs/**/*.md", "migrations/**/*.sql"],
+      exclude: ["discard/**"],
+      docsDirs: ["docs"],
+      languages: {
+        typescript: "on",
+        javascript: "on",
+        python,
+        markdown: "on",
+        sql: "on",
+      },
+    };
+    initWorkspace(root, config);
+    indexRepository(root, "2026-10-11T10:00:00.000Z");
+    return root;
+  }
+
+  function verifyV2Range(edit: (root: string) => void, python: "on" | "off" = "on") {
+    const root = v2Repository(python);
+    git(root, "checkout", "-q", "-b", "pr");
+    edit(root);
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "pr");
+    indexRepository(root, "2026-10-11T10:01:00.000Z");
+    return runVerify(root, { kind: "range", base: "main" }).result;
+  }
+
+  it("warns instead of blocking when deleting an unguarded TS file in range and working-tree after reindex", () => {
+    const rangeResult = verifyV2Range((root) => git(root, "rm", "-q", "src/helper.ts"));
+    expect(rangeResult.verdict).toBe("WARN");
+    expect(rangeResult.findings.some((f) => f.severity === "block")).toBe(false);
+
+    const wtRoot = v2Repository();
+    git(wtRoot, "rm", "-q", "src/helper.ts");
+    indexRepository(wtRoot, "2026-10-11T10:01:00.000Z");
+    const wtResult = runVerify(wtRoot, { kind: "working-tree" }).result;
+    expect(wtResult.verdict).toBe("WARN");
+    expect(wtResult.findings.some((f) => f.severity === "block")).toBe(false);
+  }, 20_000);
+
+  it("blocks deleting a file with @invariant on invariant_touched_without_test rather than blocking analysis_scope_incomplete", () => {
+    const result = verifyV2Range((root) => git(root, "rm", "-q", "src/money.ts"));
+    expect(result.verdict).toBe("BLOCK");
+    expect(result.findings.some((f) => f.rule === "invariant_touched_without_test" && f.severity === "block")).toBe(true);
+    expect(result.findings.some((f) => f.rule === "analysis_scope_incomplete" && f.severity === "block")).toBe(false);
+  }, 20_000);
+
+  it("warns without false blocks on git mv across TS, Python, Markdown, and SQL after reindex", () => {
+    const result = verifyV2Range((root) => {
+      git(root, "mv", "src/cart.ts", "src/cart2.ts");
+      git(root, "mv", "src/job.py", "src/job2.py");
+      git(root, "mv", "docs/guide.md", "docs/guide2.md");
+      git(root, "mv", "migrations/001_init.sql", "migrations/002_init.sql");
+    });
+    expect(result.verdict).toBe("WARN");
+    expect(result.findings.some((f) => f.rule === "contract_changed_without_test")).toBe(true);
+    expect(result.findings.some((f) => f.severity === "block")).toBe(false);
+  }, 20_000);
+
+  it("passes deleting an excluded file (README.txt) after reindex", () => {
+    const result = verifyV2Range((root) => git(root, "rm", "-q", "README.txt"));
+    expect(result.verdict).toBe("PASS");
+    expect(result.findings).toEqual([]);
+  }, 20_000);
+
+  it("fails closed when deleting a disabled-language file, renaming to an excluded path, or verifying a provided patch", () => {
+    const disabledDelete = verifyV2Range((root) => git(root, "rm", "-q", "src/job.py"), "off");
+    expect(disabledDelete.verdict).toBe("BLOCK");
+    expect(disabledDelete.findings.some((f) => f.rule === "analysis_scope_incomplete" && f.severity === "block")).toBe(true);
+
+    const renameToExcluded = verifyV2Range((root) => {
+      mkdirSync(join(root, "discard"), { recursive: true });
+      git(root, "mv", "src/helper.ts", "discard/helper.ts");
+    });
+    expect(renameToExcluded.verdict).toBe("BLOCK");
+    expect(renameToExcluded.findings.some((f) => f.rule === "analysis_scope_incomplete" && f.severity === "block")).toBe(true);
+
+    const root = v2Repository();
+    git(root, "rm", "-q", "src/helper.ts");
+    git(root, "commit", "-q", "-m", "delete helper");
+    indexRepository(root, "2026-10-11T10:01:00.000Z");
+    const provided = runVerify(root, {
+      kind: "provided",
+      head: "HEAD",
+      diffText: [
+        "diff --git a/src/helper.ts b/src/helper.ts",
+        "deleted file mode 100644",
+        "index 1111111..0000000",
+        "--- a/src/helper.ts",
+        "+++ /dev/null",
+        "@@ -1,3 +0,0 @@",
+        "-export function helper(x: number): number {",
+        "-  return x + 1;",
+        "-}",
+        "",
+      ].join("\n"),
+    }).result;
+    expect(provided.verdict).toBe("BLOCK");
+    expect(provided.findings.some((f) => f.rule === "index_binding_stale" && f.severity === "block")).toBe(true);
+  }, 20_000);
 });
