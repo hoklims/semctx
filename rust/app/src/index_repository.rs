@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -353,29 +353,176 @@ fn recordable_compiler_scopes(sidecar: &Value) -> bool {
         })
 }
 
-fn require_recordable_sources(sidecar: &Value, _workspace: &Value) -> Result<(), Failure> {
-    #[cfg(feature = "native-analysis-preview")]
-    if sidecar["ordinaryMixed"] == true
-        && (!recordable_compiler_scopes(sidecar)
-            || _workspace["diagnostics"]
-                .as_array()
-                .is_none_or(|rows| !rows.is_empty()))
-    {
-        return Err(coded(
-            "INVALID_TASK_INPUT",
-            "incomplete ordinary sources cannot record verification",
-        ));
+#[cfg(feature = "native-analysis-preview")]
+fn non_recordable_compiler_paths(sidecar: &Value) -> Vec<String> {
+    let mut admitted = BTreeMap::new();
+    let Some(profiles) = sidecar["capabilityProfiles"].as_array() else {
+        return Vec::new();
+    };
+    for profile in profiles {
+        let scope = &profile["scope"];
+        let resolution = match scope["language"].as_str() {
+            Some("typescript") => "typescript-static-r0-v1",
+            Some("javascript") => "javascript-static-r0-v1",
+            _ => continue,
+        };
+        let Some(key) = scope["selectedPathSetDigest"].as_str() else {
+            return Vec::new();
+        };
+        if profile["completenessClaim"] != "producer-declared"
+            || profile["resolutionSemantics"] != resolution
+            || profile["producer"].is_null()
+        {
+            continue;
+        }
+        let value = (scope, &profile["producer"]);
+        if admitted
+            .insert(key, value)
+            .is_some_and(|prev| prev != value)
+        {
+            return Vec::new();
+        }
     }
-    if sidecar["ordinaryMixed"] == true
-        && sidecar["discoveryLedger"].as_array().is_none_or(|entries| {
-            entries
-                .iter()
-                .any(|e| e["selectionDecision"] == "selected" && e["analysisOutcome"] != "analyzed")
-        })
+    let mut paths = BTreeSet::new();
+    for entry in sidecar["discoveryLedger"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|e| e["selectionDecision"] == "selected")
     {
+        let scope = &entry["scope"];
+        if !matches!(
+            scope["language"].as_str(),
+            Some("javascript" | "typescript")
+        ) {
+            continue;
+        }
+        if scope["selectedPathSetDigest"]
+            .as_str()
+            .and_then(|k| admitted.get(k))
+            != Some(&(scope, &entry["selectedProducer"]))
+        {
+            let label = scope["selectedPaths"][0]
+                .as_str()
+                .or_else(|| entry["candidateIdentity"].as_str())
+                .unwrap_or("<unknown>");
+            paths.insert(label.to_owned());
+        }
+    }
+    paths.into_iter().collect()
+}
+
+fn summarize_items(items: &[String], limit: usize) -> String {
+    if items.len() <= limit {
+        items.join(", ")
+    } else {
+        format!(
+            "{} (+{} more)",
+            items[..limit].join(", "),
+            items.len() - limit
+        )
+    }
+}
+
+fn summarize_workspace_diagnostics(rows: &[Value]) -> String {
+    let mut codes = BTreeSet::new();
+    let mut roots = BTreeSet::new();
+    let mut manifests = BTreeSet::new();
+    for issue in rows {
+        if let Some(code) = issue["code"].as_str().filter(|s| !s.is_empty()) {
+            codes.insert(code.to_owned());
+        }
+        for root in issue["roots"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            let label = if root == "." {
+                "the repository root"
+            } else {
+                root
+            };
+            roots.insert(label.to_owned());
+        }
+        for path in issue["evidence"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item["manifestPath"].as_str())
+            .filter(|s| !s.is_empty())
+        {
+            manifests.insert(path.to_owned());
+        }
+    }
+    let mut detail = if codes.is_empty() {
+        "AMBIGUOUS_LAYOUT".to_owned()
+    } else {
+        codes.into_iter().collect::<Vec<_>>().join(", ")
+    };
+    if !roots.is_empty() {
+        let list: Vec<_> = roots.into_iter().collect();
+        detail.push_str(&format!(" in {}", summarize_items(&list, 5)));
+    }
+    if !manifests.is_empty() {
+        let list: Vec<_> = manifests.into_iter().collect();
+        detail.push_str(&format!(" (manifests: {})", summarize_items(&list, 5)));
+    }
+    detail
+}
+
+fn require_recordable_sources(sidecar: &Value, workspace: &Value) -> Result<(), Failure> {
+    if sidecar["ordinaryMixed"] != true {
+        return Ok(());
+    }
+    let mut causes = Vec::new();
+    match workspace["diagnostics"].as_array() {
+        None => causes.push("missing workspace diagnostics".to_owned()),
+        Some(rows) if !rows.is_empty() => causes.push(summarize_workspace_diagnostics(rows)),
+        Some(_) => {}
+    }
+    match sidecar["discoveryLedger"].as_array() {
+        None => causes.push("missing discovery ledger".to_owned()),
+        Some(entries) => {
+            let mut unanalyzed = Vec::new();
+            for entry in entries.iter().filter(|e| {
+                e["selectionDecision"] == "selected" && e["analysisOutcome"] != "analyzed"
+            }) {
+                let path = entry["scope"]["selectedPaths"][0]
+                    .as_str()
+                    .or_else(|| entry["candidateIdentity"].as_str())
+                    .unwrap_or("<unknown>");
+                let outcome = entry["analysisOutcome"].as_str().unwrap_or("unknown");
+                unanalyzed.push(format!("{path} ({outcome})"));
+            }
+            if !unanalyzed.is_empty() {
+                causes.push(format!(
+                    "non-analyzed candidates: {}",
+                    summarize_items(&unanalyzed, 5)
+                ));
+            }
+        }
+    }
+    #[cfg(feature = "native-analysis-preview")]
+    if !recordable_compiler_scopes(sidecar) {
+        let paths = non_recordable_compiler_paths(sidecar);
+        if paths.is_empty() {
+            causes.push("non-recordable compiler capability scope".to_owned());
+        } else {
+            causes.push(format!(
+                "non-recordable compiler scope: {}",
+                summarize_items(&paths, 5)
+            ));
+        }
+    }
+    if !causes.is_empty() {
         return Err(coded(
             "INVALID_TASK_INPUT",
-            "incomplete ordinary sources cannot record verification",
+            format!(
+                "incomplete ordinary sources cannot record verification: {}. Run semctx index-health --json for details.",
+                causes.join("; ")
+            ),
         ));
     }
     Ok(())
@@ -676,4 +823,88 @@ fn payload(
         "nodeKinds": counts(nodes)?, "claimKinds": counts(claims)?, "unresolvedReferences": references,
         "freshnessSeal": seal, "parallelism": parallelism,
     }))
+}
+
+#[cfg(test)]
+mod recordable_source_tests {
+    use super::*;
+
+    fn clean_ordinary_mixed() -> (Value, Value) {
+        let producer = json!({"identity": "@semantic-context/ts-analyzer/experimental-native-r0", "version": "5.9.3"});
+        let scope = json!({
+            "language": "typescript",
+            "selectedPaths": ["src/index.ts"],
+            "selectedPathSetDigest": "sha256:aaa"
+        });
+        let sidecar = json!({
+            "ordinaryMixed": true,
+            "capabilityProfiles": [{
+                "scope": scope,
+                "producer": producer,
+                "completenessClaim": "producer-declared",
+                "resolutionSemantics": "typescript-static-r0-v1"
+            }],
+            "discoveryLedger": [{
+                "candidateIdentity": "typescript:src/index.ts",
+                "scope": scope,
+                "selectionDecision": "selected",
+                "analysisOutcome": "analyzed",
+                "selectedProducer": producer
+            }]
+        });
+        let workspace = json!({"diagnostics": []});
+        (sidecar, workspace)
+    }
+
+    #[test]
+    fn require_recordable_sources_names_ambiguous_layout_and_diagnostic_command() {
+        let (sidecar, mut workspace) = clean_ordinary_mixed();
+        assert!(require_recordable_sources(&sidecar, &workspace).is_ok());
+
+        workspace["diagnostics"] = json!([{
+            "code": "AMBIGUOUS_LAYOUT",
+            "roots": ["packages/alpha", "packages/beta"],
+            "message": "Workspace identity 'shared' is ambiguous.",
+            "evidence": [
+                {"manifestPath": "packages/alpha/package.json", "field": "name", "value": "shared"},
+                {"manifestPath": "packages/beta/package.json", "field": "name", "value": "shared"}
+            ]
+        }]);
+        let err = require_recordable_sources(&sidecar, &workspace)
+            .unwrap_err()
+            .to_string();
+        for expected in [
+            "incomplete ordinary sources cannot record verification",
+            "AMBIGUOUS_LAYOUT",
+            "packages/alpha, packages/beta",
+            "packages/alpha/package.json, packages/beta/package.json",
+            "semctx index-health --json",
+        ] {
+            assert!(err.contains(expected), "{expected} missing in {err}");
+        }
+    }
+
+    #[test]
+    fn require_recordable_sources_names_unanalyzed_candidates_and_diagnostic_command() {
+        let (mut sidecar, workspace) = clean_ordinary_mixed();
+        sidecar["discoveryLedger"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "candidateIdentity": "typescript:src/types.d.ts",
+                "scope": {"language": "typescript", "selectedPaths": ["src/types.d.ts"]},
+                "selectionDecision": "selected",
+                "analysisOutcome": "unsupported"
+            }));
+        let err = require_recordable_sources(&sidecar, &workspace)
+            .unwrap_err()
+            .to_string();
+        for expected in [
+            "incomplete ordinary sources cannot record verification",
+            "src/types.d.ts (unsupported)",
+            "semctx index-health --json",
+        ] {
+            assert!(err.contains(expected), "{expected} missing in {err}");
+        }
+    }
 }

@@ -982,9 +982,7 @@ fn apply_health_preflight(
             partial_negative_paths.insert(path);
         }
     }
-    let workspace = (cfg!(feature = "native-analysis-preview")
-        && config["selectionMode"] == "globs-v1")
-        .then_some(&health["workspace"]);
+    let workspace = (config["selectionMode"] == "globs-v1").then_some(&health["workspace"]);
     push_preflight_findings(report, blocking_paths, partial_negative_paths, workspace);
     Ok(())
 }
@@ -1434,6 +1432,37 @@ mod live_exclusion_tests {
             let mut row = excluded.clone();
             row[field] = json!(value);
             assert!(!live_excludes_path(&[row], path));
+        }
+    }
+
+    #[test]
+    fn ambiguous_layout_guidance_names_roots_and_manifests_in_shipping_builds() {
+        let mut report = json!({"findings": []});
+        let blocking = BTreeSet::from(["packages/alpha/src/value.ts".to_owned()]);
+        let workspace = json!({
+            "diagnostics": [{
+                "code": "AMBIGUOUS_LAYOUT",
+                "roots": ["packages/alpha", "packages/beta"],
+                "message": "Workspace identity '@scope/alpha' is ambiguous.",
+                "evidence": [
+                    {"manifestPath": "packages/alpha/package.json", "field": "name", "value": "@scope/alpha"},
+                    {"manifestPath": "packages/beta/package.json", "field": "name", "value": "@scope/alpha"}
+                ]
+            }]
+        });
+        push_preflight_findings(&mut report, blocking, BTreeSet::new(), Some(&workspace));
+        let message = report["findings"][0]["message"].as_str().unwrap();
+        for expected in [
+            "packages/alpha/src/value.ts",
+            "AMBIGUOUS_LAYOUT",
+            "packages/alpha, packages/beta",
+            "packages/alpha/package.json, packages/beta/package.json",
+            "semctx index",
+        ] {
+            assert!(
+                message.contains(expected),
+                "{expected} missing in {message}"
+            );
         }
     }
 }

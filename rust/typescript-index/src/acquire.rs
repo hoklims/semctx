@@ -204,7 +204,7 @@ fn selection(source: &str, root: &str) -> Result<Selection, String> {
     })
 }
 
-fn compiler_configuration(name: &str) -> bool {
+pub(crate) fn compiler_configuration(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     name == "package.json"
         || name == "node_modules"

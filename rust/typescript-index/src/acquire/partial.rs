@@ -49,7 +49,8 @@ pub(crate) fn retain_mixed(
             }
         }
         let name = path.rsplit('/').next().unwrap_or(path);
-        let configuration = compiler_configuration(name) && name != "node_modules"
+        let configuration = (compiler_configuration(name) && name != "node_modules")
+            || name == "pnpm-workspace.yaml"
             || name == "pyproject.toml" && config["languages"]["python"] == "on"
             || name == "Cargo.toml" && config["languages"]["rust"] == "on";
         if row["selectionDecision"] == "selected" {
@@ -344,6 +345,7 @@ mod tests {
         fs::create_dir(root.join("hidden")).unwrap();
         let hidden = [
             "hidden/package.json",
+            "hidden/pnpm-workspace.yaml",
             "hidden/tsconfig.json",
             "hidden/Cargo.toml",
             "hidden/pyproject.toml",
@@ -375,6 +377,50 @@ mod tests {
         assert!(
             retain_mixed(&root, &config, &discovery, true, true)
                 .is_err_and(|e| e.starts_with("dependency outside captured inventory:"))
+        );
+    }
+
+    #[test]
+    fn captures_pnpm_workspace_yaml_in_mixed_mode_and_refuses_excluded_in_ordinary() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = normal_root(temp.path().canonicalize().unwrap()).unwrap();
+        let config = json!({"repositoryRoot":root, "version":2, "selectionMode":"globs-v1",
+            "languages":{"typescript":"on","javascript":"on"}});
+        fs::write(root.join("main.ts"), "export const x = 1;").unwrap();
+        fs::write(
+            root.join("pnpm-workspace.yaml"),
+            "packages:\n  - 'packages/*'\n",
+        )
+        .unwrap();
+        let discovery = json!({
+            "candidates": [
+                {"relPath":"main.ts","language":"typescript","selectionDecision":"selected","reason":"SELECTED"},
+                {"relPath":"pnpm-workspace.yaml","language":"unknown","selectionDecision":"excluded","analysisOutcome":"not_applicable","reason":"INCLUDE_MISS"}
+            ],
+            "files": [{"relPath":"main.ts","language":"typescript","role":"source","content":"export const x = 1;"}],
+            "dependencies": []
+        });
+        for partial in [false, true] {
+            let captured = retain_mixed(&root, &config, &discovery, true, partial).unwrap();
+            assert!(
+                captured
+                    .files
+                    .keys()
+                    .any(|name| name.ends_with("/pnpm-workspace.yaml"))
+            );
+        }
+        let mut excluded = discovery;
+        excluded["candidates"][1]["reason"] = json!("EXCLUDE_MATCH");
+        assert!(
+            retain_mixed(&root, &config, &excluded, true, false)
+                .is_err_and(|e| e.starts_with("outside captured compiler scope:"))
+        );
+        let partial_excluded = retain_mixed(&root, &config, &excluded, true, true).unwrap();
+        assert!(
+            !partial_excluded
+                .files
+                .keys()
+                .any(|name| name.ends_with("/pnpm-workspace.yaml"))
         );
     }
 }
