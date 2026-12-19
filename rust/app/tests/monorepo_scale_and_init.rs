@@ -453,6 +453,7 @@ fn setup_polyglot_dry_run_and_apply_agree_on_glob_character_class_exclusions() {
     init_git_repo(root);
     fs::write(root.join(".gitignore"), ".semctx/\n").unwrap();
     fs::create_dir_all(root.join("apps/web/src")).unwrap();
+    fs::create_dir_all(root.join("crates/alpha/src")).unwrap();
     fs::create_dir_all(root.join("crates/core/src")).unwrap();
     fs::create_dir_all(root.join("crates/-keep/src")).unwrap();
     fs::create_dir_all(root.join("crates/z-keep/src")).unwrap();
@@ -462,6 +463,7 @@ fn setup_polyglot_dry_run_and_apply_agree_on_glob_character_class_exclusions() {
     )
     .unwrap();
     for (dir, pkg) in [
+        ("crates/alpha", "alpha"),
         ("crates/core", "core"),
         ("crates/-keep", "dash_keep"),
         ("crates/z-keep", "z_keep"),
@@ -494,8 +496,10 @@ fn setup_polyglot_dry_run_and_apply_agree_on_glob_character_class_exclusions() {
     assert!(dry.stderr.is_empty(), "{dry:?}");
     let dry_report: Value = serde_json::from_slice(&dry.stdout).unwrap();
     assert_eq!(dry_report["kind"], "setup_plan");
-    // `crates/[!-z]*` excludes `crates/core` (c is neither `-` nor `z`) while keeping
-    // `crates/-keep`, `crates/z-keep`, and `apps/web/src/api.ts` — matching Bun.Glob.
+    // `crates/[!-z]*` excludes BOTH `crates/alpha` and `crates/core` (neither starts with
+    // `-` or `z`) while keeping `crates/-keep`, `crates/z-keep`, and `apps/web/src/api.ts`.
+    // Under the buggy `[^/-z]` regex, `alpha`/`core`/`z-keep` were all kept (`rust == 3`),
+    // so asserting `rust == 2` strictly discriminates fixed Bun.Glob parity.
     assert_eq!(dry_report["selection"]["selectedFiles"], 3);
     assert_eq!(
         dry_report["selection"]["selectedByLanguage"]["typescript"],

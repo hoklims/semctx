@@ -283,8 +283,7 @@ fn append_glob_regex(pattern: &str, out: &mut String, depth: usize) -> Result<Gl
                     push_escaped_regex_literal(next_ch, out);
                     index += 1 + next_ch.len_utf8();
                 } else {
-                    out.push_str("\\\\");
-                    index += 1;
+                    return Ok(GlobCompile::NeverMatch);
                 }
             }
             b'*' => {
@@ -472,7 +471,9 @@ fn split_brace_group(pattern: &str, open: usize) -> Result<Option<(Vec<&str>, us
             continue;
         }
         if in_class {
-            if ch == ']' && idx > class_body_start {
+            if ch == ']'
+                && (idx > class_body_start || !has_following_unescaped_bracket(pattern, idx + 1))
+            {
                 in_class = false;
             }
             continue;
@@ -506,6 +507,23 @@ fn split_brace_group(pattern: &str, open: usize) -> Result<Option<(Vec<&str>, us
         }
     }
     Ok(None)
+}
+
+fn has_following_unescaped_bracket(pattern: &str, from: usize) -> bool {
+    let mut escaped = false;
+    for ch in pattern[from..].chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' => escaped = true,
+            ']' => return true,
+            '}' | ',' => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 fn strip_recursive_suffix(pattern: &str) -> &str {
@@ -1064,23 +1082,38 @@ mod tests {
         assert!(escaped_bracket.is_match("packages/]/src/x.ts"));
         assert!(escaped_bracket.is_match("packages/b/src/x.ts"));
 
-        // Brace groups containing character classes.
+        // Brace groups containing character classes, including empty/invalid classes.
         let brace_with_class = compile_glob("packages/{[a,b],core}/src/*.ts").unwrap();
         assert!(brace_with_class.is_match("packages/a/src/index.ts"));
         assert!(brace_with_class.is_match("packages/,/src/index.ts"));
         assert!(brace_with_class.is_match("packages/core/src/index.ts"));
+        for pat in [
+            "packages/{a,[]}/src/*.ts",
+            "packages/{[],a}/src/*.ts",
+            "packages/{a,[!]}/src/*.ts",
+            "packages/{a,[^]}/src/*.ts",
+            "packages/{a,[z-a]}/src/*.ts",
+        ] {
+            let re = compile_glob(pat).unwrap();
+            assert!(
+                re.is_match("packages/a/src/x.ts"),
+                "valid sibling branch must survive in {pat}"
+            );
+        }
 
-        // Unclosed brackets/braces and empty classes match nothing (identical to Bun.Glob).
+        // Unclosed brackets/braces, trailing escape, and empty classes match nothing (identical to Bun.Glob).
         for never in [
             "packages/[unclosed/src/*.ts",
             "packages/{unclosed/src/*.ts",
             "packages/[]/src/*.ts",
             "packages/[!]/src/*.ts",
+            r"packages/a\",
         ] {
             let re = compile_glob(never).unwrap();
             assert!(!re.is_match("packages/[unclosed/src/x.ts"));
             assert!(!re.is_match("packages/{unclosed/src/x.ts"));
             assert!(!re.is_match("packages/a/src/x.ts"));
+            assert!(!re.is_match(r"packages/a\"));
         }
 
         // Deeply nested braces fail closed (`None`) without stack overflow or panic.
