@@ -12,7 +12,7 @@ pub use git_evidence::{
     capture_pre_commit_git_state, capture_recordable_git_observation,
     capture_recordable_verification_git_state, capture_restored_worktree_git_observation,
     capture_staged_git_observation, capture_staged_git_state, capture_verification_git_state,
-    is_recordable_git_refusal, stderr_is_only_crlf_conversion_warning,
+    check_recordable_git_inputs, is_recordable_git_refusal, stderr_is_only_crlf_conversion_warning,
 };
 
 #[cfg(unix)]

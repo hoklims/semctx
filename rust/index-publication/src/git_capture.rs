@@ -16,7 +16,14 @@ pub struct IndexGitState {
 }
 
 pub fn capture_index_git_state(root: &Path) -> io::Result<IndexGitState> {
-    capture(root, None)
+    capture(root, None, true)
+}
+
+/// Captures Git HEAD and working-diff state for freshness checks without
+/// running `git diff HEAD` for `tracked_patch` (which is only needed during
+/// index publication).
+pub fn capture_index_git_status(root: &Path) -> io::Result<IndexGitState> {
+    capture(root, None, false)
 }
 
 pub fn capture_index_git_state_during_publication(
@@ -44,10 +51,15 @@ pub fn capture_index_git_state_during_publication(
                 .ok_or_else(|| refuse("invalid staging path encoding"))?
                 .replace('\\', "/"),
         ),
+        true,
     )
 }
 
-fn capture(root: &Path, stage: Option<String>) -> io::Result<IndexGitState> {
+fn capture(
+    root: &Path,
+    stage: Option<String>,
+    include_tracked_patch: bool,
+) -> io::Result<IndexGitState> {
     let root = canonical_repository_path(root)?;
     let git_root = worktree_root(&root)?;
     if git_root.is_some() {
@@ -105,28 +117,32 @@ fn capture(root: &Path, stage: Option<String>) -> io::Result<IndexGitState> {
         {
             return Err(refuse("repository HEAD changed during Git capture"));
         }
-        // A restored file can have different stat data. Git diff may otherwise
-        // refresh the index even with optional locks disabled.
-        let patch = git(
-            &root,
-            &[
-                "-c",
-                "diff.autoRefreshIndex=false",
-                "diff",
-                "--binary",
-                "--full-index",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-renames",
-                "HEAD",
-                "--",
-                ".",
-            ],
-        )?;
-        if !patch.status.success() || !patch.stderr.is_empty() {
-            return Err(refuse("cannot capture tracked working diff"));
+        if !include_tracked_patch {
+            Vec::new()
+        } else {
+            // A restored file can have different stat data. Git diff may otherwise
+            // refresh the index even with optional locks disabled.
+            let patch = git(
+                &root,
+                &[
+                    "-c",
+                    "diff.autoRefreshIndex=false",
+                    "diff",
+                    "--binary",
+                    "--full-index",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-renames",
+                    "HEAD",
+                    "--",
+                    ".",
+                ],
+            )?;
+            if !patch.status.success() || !patch.stderr.is_empty() {
+                return Err(refuse("cannot capture tracked working diff"));
+            }
+            patch.stdout
         }
-        patch.stdout
     } else {
         let symbolic = git(&root, &["symbolic-ref", "--quiet", "HEAD"])?;
         let branch = std::str::from_utf8(&symbolic.stdout)
@@ -189,7 +205,7 @@ fn require_ordinary_attributes(root: &Path) -> io::Result<()> {
     // NUL-delimited stdin avoids command-line size limits without starting
     // a separate Git process for every 32 paths. Validate every returned
     // record against the exact inventory sent in this request.
-    for paths in paths.chunks(4096) {
+    for paths in paths.chunks(65_536) {
         let mut request = Vec::new();
         let mut expected = std::collections::BTreeSet::new();
         for path in paths {
@@ -222,7 +238,7 @@ fn require_ordinary_attributes(root: &Path) -> io::Result<()> {
                     "--stdin",
                 ],
                 request,
-                std::time::Duration::from_secs(5),
+                semctx_git_observation::DEFAULT_GIT_TIMEOUT,
                 MAX_CAPTURE_BYTES,
             )?
         };

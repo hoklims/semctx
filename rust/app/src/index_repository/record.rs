@@ -5,8 +5,8 @@ use semctx_canonical::digest_canonical;
 use semctx_index_publication::{canonical_repository_path, repository_facts_hash};
 use semctx_index_snapshot::{decode_repository_facts, read_checkpointed_index_health_snapshot};
 use semctx_verification_state_native::{
-    capture_recordable_verification_git_state, fingerprint_verification_source,
-    is_recordable_git_refusal, publish_first, replace_baseline_if,
+    capture_recordable_verification_git_state, check_recordable_git_inputs,
+    fingerprint_verification_source, is_recordable_git_refusal, publish_first, replace_baseline_if,
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -82,6 +82,9 @@ fn prepare_before(root_arg: &Path) -> Result<RecoveryContext, Failure> {
             "existing verification baseline cannot be captured for replacement",
         )
     })?;
+    // Fail fast before semantic lifecycle validation can hash the repository
+    // against an existing v3 baseline.
+    check_recordable_git_inputs(&root).map_err(map_recordable_git_error)?;
     let _semantics =
         IndexingSemantics::read(&root).map_err(|error| coded("CONFIG_INVALID", error))?;
     let before_git =

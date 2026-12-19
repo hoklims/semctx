@@ -210,7 +210,7 @@ fn capture_command(
         && let Some(result) = request_writer
     {
         result
-            .try_recv()
+            .recv_timeout(REAP_GRACE)
             .map_err(|_| io::Error::other("subprocess exited before request completion"))??;
     }
     output

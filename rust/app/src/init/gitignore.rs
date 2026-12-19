@@ -114,6 +114,33 @@ fn effective_policy(
             > recognized.iter().position(|line| *line == IGNORE_CHILDREN)
 }
 
+/// Returns `true` when `.gitignore` already contains an active rule ignoring the
+/// entire `.semctx` directory (`.semctx` or `.semctx/`) with no `!.semctx/`
+/// negation rules. Callers that respect a team's opt-out ignore policy use this
+/// to avoid deleting `.semctx/` and rewriting `.gitignore`.
+pub(crate) fn has_ignore_all_semctx(original: &str) -> bool {
+    let lines = split_lines(original);
+    let mut ignores_all = false;
+    for line in lines {
+        let rule = strip_cr(line).trim_end_matches(' ');
+        if matches!(rule, ".semctx" | ".semctx/") {
+            ignores_all = true;
+        } else if rule.starts_with("!.semctx/") {
+            return false;
+        }
+    }
+    ignores_all
+}
+
+/// Compute updated `.gitignore` contents while preserving an existing deliberate
+/// ignore-all `.semctx/` rule untouched.
+pub(crate) fn compute_gitignore_preserving_ignore_all(original: &str) -> (String, bool) {
+    if has_ignore_all_semctx(original) {
+        return (original.to_owned(), false);
+    }
+    compute_gitignore(original)
+}
+
 pub(crate) fn compute_gitignore(original: &str) -> (String, bool) {
     let lines = split_lines(original);
     let trimmed: Vec<_> = lines.iter().map(|line| trim(line)).collect();

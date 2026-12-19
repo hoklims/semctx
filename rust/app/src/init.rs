@@ -9,6 +9,8 @@ mod platform;
 #[cfg(all(unix, feature = "init-preset-dry-run-preview"))]
 #[path = "init/preset_preview.rs"]
 mod preset_preview;
+#[path = "init/workspaces.rs"]
+pub(crate) mod workspaces;
 
 #[cfg(all(
     windows,

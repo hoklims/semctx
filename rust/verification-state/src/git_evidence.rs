@@ -12,7 +12,7 @@ const MAX_SINGLE_PREIMAGE_BYTES: usize = 1024 * 1024;
 mod general;
 pub use general::{
     capture_recordable_verification_git_state, capture_verification_git_state,
-    is_recordable_git_refusal,
+    check_recordable_git_inputs, is_recordable_git_refusal,
 };
 
 #[derive(PartialEq, Eq)]
@@ -116,10 +116,41 @@ fn finish(hash: Sha256) -> String {
 }
 
 fn verify_attrs(root: &Path, entries: &[GitEntry<'_>]) -> io::Result<()> {
-    for chunk in entries.chunks(32) {
-        let mut args = vec!["check-attr", "--all", "-z", "--"];
-        args.extend(chunk.iter().map(|entry| entry.path));
-        let raw = git(root, &args)?;
+    for chunk in entries.chunks(65_536) {
+        let mut request = Vec::new();
+        let mut expected = std::collections::BTreeSet::new();
+        for entry in chunk {
+            expected.insert(entry.path);
+            request.extend_from_slice(entry.path.as_bytes());
+            request.push(0);
+        }
+        let raw = if chunk.len() <= 32 && request.len() <= 4096 {
+            let mut args = vec!["check-attr", "--all", "-z", "--"];
+            args.extend(chunk.iter().map(|entry| entry.path));
+            git(root, &args)?
+        } else {
+            let output = semctx_git_observation::git_object_output_with_stdin(
+                root,
+                &[
+                    "--no-optional-locks",
+                    "-c",
+                    "core.fsmonitor=false",
+                    "check-attr",
+                    "--all",
+                    "-z",
+                    "--stdin",
+                ],
+                request,
+                semctx_git_observation::DEFAULT_GIT_TIMEOUT,
+                MAX_CAPTURE_BYTES as usize,
+            )?;
+            if !output.status.success() || !stderr_is_only_crlf_conversion_warning(&output.stderr) {
+                return Err(io::Error::other(
+                    "Git verification command failed: check-attr",
+                ));
+            }
+            String::from_utf8(output.stdout).map_err(io::Error::other)?
+        };
         let mut fields = records(&raw)?;
         while let Some(path) = fields.next() {
             let Some(attribute) = fields.next() else {
@@ -128,7 +159,7 @@ fn verify_attrs(root: &Path, entries: &[GitEntry<'_>]) -> io::Result<()> {
             let Some(value) = fields.next() else {
                 return Err(refuse("incomplete Git attribute output"));
             };
-            if !chunk.iter().any(|entry| entry.path == path)
+            if !expected.contains(path)
                 || attribute.is_empty()
                 || value.is_empty()
                 || matches!(attribute, "filter" | "ident" | "working-tree-encoding")

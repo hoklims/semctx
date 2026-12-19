@@ -4,6 +4,13 @@ use serde_json::Value;
 use std::path::Path;
 
 pub(super) fn observe(root: &Path) -> Option<VerificationInputs> {
+    #[cfg(all(feature = "native-only", any(unix, windows)))]
+    if crate::index_repository::is_v2_config(root) {
+        return None;
+    }
+    if semctx_sql_index::legacy_sql_excluded_by_typescript(root) {
+        return None;
+    }
     let baseline = index_read::optional_baseline(root).ok()?;
     let git = capture_recordable_git_observation(root).ok()?;
     let clean = git.1.is_empty();

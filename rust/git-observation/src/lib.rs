@@ -41,7 +41,8 @@ pub fn within_isolated_process_group<T>(operation: impl FnOnce() -> T) -> io::Re
     }
 }
 
-const GIT_TIMEOUT: Duration = Duration::from_secs(5);
+pub const DEFAULT_GIT_TIMEOUT: Duration = Duration::from_secs(30);
+const GIT_TIMEOUT: Duration = DEFAULT_GIT_TIMEOUT;
 
 // A successful Git command can warn about a future checkout conversion.
 // Callers still decide which commands and results may carry this warning.

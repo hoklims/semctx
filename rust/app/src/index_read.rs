@@ -335,8 +335,8 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
         crate::index_record::mixed::assess_index_read(root, &version)
             .map(|observation| (observation.status, observation.plane))
     };
-    #[cfg(feature = "native-analysis-preview")]
-    if python_assessment.is_none() && crate::index_repository::ordinary_v2_globs(root) {
+    #[cfg(all(feature = "native-only", any(unix, windows)))]
+    if python_assessment.is_none() && crate::index_repository::is_v2_config(root) {
         return None;
     }
     if *command == "index-health" {
@@ -560,10 +560,18 @@ pub(crate) fn render_health_text(report: &Value, color: bool) -> Option<String> 
 }
 
 pub(crate) fn mcp_status(root: &Path) -> Option<Value> {
+    #[cfg(all(feature = "native-only", any(unix, windows)))]
+    if crate::index_repository::is_v2_config(root) {
+        return None;
+    }
     status_at(root, &tool_version()?).ok()
 }
 
 pub(crate) fn mcp_index_health(root: &Path) -> Option<Value> {
+    #[cfg(all(feature = "native-only", any(unix, windows)))]
+    if crate::index_repository::is_v2_config(root) {
+        return None;
+    }
     let (status, plane) = assess_index(root, &tool_version()?).ok()?;
     index_health(&status, &plane).ok()
 }
@@ -1046,6 +1054,9 @@ fn read_stale_hunks(
 }
 
 fn observe_stale_status(root: &Path, version: &str) -> Result<Value, Failure> {
+    if semctx_sql_index::legacy_sql_excluded_by_typescript(root) {
+        return Err("legacy SQL fast-path excluded by TypeScript sources".into());
+    }
     let git = semctx_verification_state_native::capture_recordable_git_observation(root)?;
     let capture = semctx_sql_index::capture(root)?;
     let stale = read_stale_sql_index(root, &git.0, &capture, version)?;
@@ -1151,6 +1162,9 @@ fn assess_index(root: &Path, version: &str) -> Result<(Value, Value), Failure> {
 
 #[cfg(feature = "native-only")]
 fn assess_setup_sql(root: &Path, version: &str) -> Result<(Value, Value), Failure> {
+    if semctx_sql_index::legacy_sql_excluded_by_typescript(root) {
+        return Err("legacy SQL setup fast-path excluded by TypeScript sources".into());
+    }
     if optional_baseline(root)?.is_some() {
         return Err("setup read requires no verification baseline".into());
     }
@@ -1201,10 +1215,38 @@ fn observe_setup_read_head(root: &Path) -> Result<Value, Failure> {
                 .ok_or("unsupported setup tracked path")
         })
         .collect::<Result<Vec<_>, _>>()?;
-    for paths in paths.chunks(32) {
-        let mut args = vec!["check-attr", "--all", "-z", "--"];
-        args.extend_from_slice(paths);
-        let attributes = git(&args)?;
+    for paths in paths.chunks(65_536) {
+        let mut request = Vec::new();
+        let mut expected = std::collections::BTreeSet::new();
+        for path in paths {
+            expected.insert(*path);
+            request.extend_from_slice(path.as_bytes());
+            request.push(0);
+        }
+        let attributes = if paths.len() <= 32 && request.len() <= 4096 {
+            let mut args = vec!["check-attr", "--all", "-z", "--"];
+            args.extend_from_slice(paths);
+            git(&args)?
+        } else {
+            let output = semctx_git_observation::git_object_output_with_stdin(
+                root,
+                &[
+                    "-c",
+                    "core.fsmonitor=false",
+                    "check-attr",
+                    "--all",
+                    "-z",
+                    "--stdin",
+                ],
+                request,
+                semctx_git_observation::DEFAULT_GIT_TIMEOUT,
+                256 * 1024 * 1024,
+            )?;
+            if !output.status.success() || !output.stderr.is_empty() {
+                return Err("setup Git observation refused".into());
+            }
+            String::from_utf8(output.stdout)?
+        };
         if attributes.is_empty() {
             continue;
         }
@@ -1216,7 +1258,7 @@ fn observe_setup_read_head(root: &Path) -> Result<Value, Failure> {
         let mut chunks = fields.chunks_exact(3);
         if !chunks.remainder().is_empty()
             || chunks.any(|entry| {
-                !paths.contains(&entry[0])
+                !expected.contains(entry[0])
                     || entry[1].is_empty()
                     || entry[2].is_empty()
                     || matches!(entry[1], "filter" | "ident" | "working-tree-encoding")
@@ -1281,6 +1323,9 @@ pub(crate) fn sealed_dirty_sql_graph_inputs(root: &Path, status: &Value) -> Opti
 }
 
 fn assess_sql(root: &Path, tool_version: &str) -> Result<SqlAssessment, Failure> {
+    if semctx_sql_index::legacy_sql_excluded_by_typescript(root) {
+        return Err("legacy SQL fast-path excluded by TypeScript sources".into());
+    }
     let verified = semctx_verification_state_native::capture_recordable_git_observation(root)?;
     let observed = semctx_sql_index::capture(root)?;
     let baseline = optional_baseline(root)?;
@@ -2531,6 +2576,9 @@ pub(crate) fn assess_markdown_relations(
     root: &Path,
     tool_version: &str,
 ) -> Result<(Value, Value), Failure> {
+    if semctx_sql_index::legacy_sql_excluded_by_typescript(root) {
+        return Err("legacy Markdown fast-path excluded by TypeScript sources".into());
+    }
     let root = semctx_index_publication::canonical_repository_path(root)?;
     let verified = semctx_verification_state_native::capture_clean_git_state(&root)?;
     let baseline = optional_baseline(&root)?;

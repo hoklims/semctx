@@ -175,6 +175,13 @@ pub(crate) fn load_config_json(root: &Path) -> Option<Value> {
     load_config(root).ok()
 }
 
+/// Fast-path guard so legacy v1 SQL/Markdown readers skip full Git
+/// observations when the repository is configured for config version 2.
+#[cfg(all(feature = "native-only", any(unix, windows)))]
+pub(crate) fn is_v2_config(root: &Path) -> bool {
+    load_config_json(root).is_some_and(|config| config["version"] == 2)
+}
+
 // The ordinary SQL and Markdown readers call project_workspace_config,
 // which requires v1. Avoid their full Git observations on ordinary v2 reads.
 // The general reader still obtains its own canonical root, config and seal.

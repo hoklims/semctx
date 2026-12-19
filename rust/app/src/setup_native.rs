@@ -244,11 +244,12 @@ fn plan_fresh_inner(root: &Path, polyglot: bool) -> Option<(Value, i32)> {
         }
         Ok(_) => {
             let contents = read_regular(&gitignore, 1024 * 1024).ok()?;
-            if gitignore::compute_gitignore(&contents).1 {
-                "update"
+            let changed = if polyglot {
+                gitignore::compute_gitignore_preserving_ignore_all(&contents).1
             } else {
-                "present"
-            }
+                gitignore::compute_gitignore(&contents).1
+            };
+            if changed { "update" } else { "present" }
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => "create",
         Err(_) => return None,

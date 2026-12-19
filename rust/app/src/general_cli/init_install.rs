@@ -54,6 +54,7 @@ fn run_init_inner(args: &ParsedArgs<'_>, allow_plain: bool, silent: bool) -> Opt
     let dry_run = args.flag_bool("dry-run");
     let force = args.flag_bool("force");
     let polyglot = args.flag_bool("polyglot");
+    let track_semantic = args.flag_bool("track-semantic");
     let preset = args.flag_string("preset");
     let preset_github_claude = preset == Some("github-claude");
     let with_gha = args.flag_bool("with-github-action") || preset_github_claude;
@@ -63,6 +64,7 @@ fn run_init_inner(args: &ParsedArgs<'_>, allow_plain: bool, silent: bool) -> Opt
         && !dry_run
         && !force
         && !polyglot
+        && !track_semantic
         && preset.is_none()
         && !with_gha
         && !with_claude
@@ -113,11 +115,13 @@ fn run_init_inner(args: &ParsedArgs<'_>, allow_plain: bool, silent: bool) -> Opt
         }
     ]);
 
-    let config = if polyglot || preset == Some("polyglot") {
+    let is_polyglot = polyglot || preset == Some("polyglot");
+    let include_globs = crate::init::workspaces::init_include_globs(&root, is_polyglot);
+    let config = if is_polyglot {
         json!({
             "version": 2,
             "selectionMode": "globs-v1",
-            "include": ["src/**/*.ts", "src/**/*.tsx", "src/**/*.js", "src/**/*.jsx", "src/**/*.py", "src/**/*.rs", "crates/**/*.rs"],
+            "include": include_globs,
             "exclude": ["node_modules", "dist", "target", ".git", ".semctx", "coverage"],
             "docsDirs": ["docs"],
             "migrationsDirs": ["migrations"],
@@ -136,7 +140,7 @@ fn run_init_inner(args: &ParsedArgs<'_>, allow_plain: bool, silent: bool) -> Opt
     } else {
         json!({
             "version": 1,
-            "include": ["src/**/*.ts"],
+            "include": include_globs,
             "exclude": ["node_modules", "dist", ".semctx", ".git", "coverage"],
             "docsDirs": ["docs"],
             "migrationsDirs": ["migrations"],
@@ -146,7 +150,19 @@ fn run_init_inner(args: &ParsedArgs<'_>, allow_plain: bool, silent: bool) -> Opt
         })
     };
 
-    let mut planned: Vec<String> = vec![".semctx/config.json".to_owned(), ".gitignore".to_owned()];
+    let gitignore_path = root.join(".gitignore");
+    let existing_gi = fs::read_to_string(&gitignore_path).unwrap_or_default();
+    let (next_gi, gi_changed) = if track_semantic {
+        crate::init::gitignore::compute_gitignore(&existing_gi)
+    } else {
+        crate::init::gitignore::compute_gitignore_preserving_ignore_all(&existing_gi)
+    };
+    let should_write_gi = !gitignore_path.exists() || gi_changed;
+
+    let mut planned: Vec<String> = vec![".semctx/config.json".to_owned()];
+    if should_write_gi {
+        planned.push(".gitignore".to_owned());
+    }
     if with_gha {
         planned.push(".github/workflows/semctx.yml".to_owned());
     }
@@ -187,11 +203,7 @@ fn run_init_inner(args: &ParsedArgs<'_>, allow_plain: bool, silent: bool) -> Opt
             return Some(emit_error("IO_ERROR", error.to_string()));
         }
     }
-    let gitignore_path = root.join(".gitignore");
-    let existing_gi = fs::read_to_string(&gitignore_path).unwrap_or_default();
-    let (next_gi, changed) = crate::init::gitignore::compute_gitignore(&existing_gi);
-    if (changed || !gitignore_path.exists())
-        && let Err(error) = write_atomic_regular(&gitignore_path, next_gi.as_bytes())
+    if should_write_gi && let Err(error) = write_atomic_regular(&gitignore_path, next_gi.as_bytes())
     {
         return Some(emit_error("IO_ERROR", error.to_string()));
     }

@@ -616,24 +616,13 @@ fn run_fresh_setup(
 fn smart_config_policy(canonical_root: &Path, polyglot: bool) -> Option<String> {
     let mut policy: Value = serde_json::from_str(&crate::init::setup_policy()?).ok()?;
     policy["repositoryRoot"] = json!(canonical_root.to_str()?);
+    let include = crate::init::workspaces::setup_include_globs(canonical_root, polyglot);
     if !polyglot {
-        policy["include"] = if canonical_root.join("packages").exists() {
-            json!(["packages/*/src/**/*.ts", "src/**/*.ts"])
-        } else {
-            json!(["src/**/*.ts"])
-        };
+        policy["include"] = json!(include);
     } else {
         policy["version"] = json!(2);
         policy["selectionMode"] = json!("globs-v1");
-        policy["include"] = json!([
-            "src/**/*.{ts,tsx,mts,cts,py}",
-            "packages/*/src/**/*.{ts,tsx,mts,cts,py}",
-            "apps/*/src/**/*.{ts,tsx,mts,cts,py}",
-            "test/**/*.{ts,tsx,mts,cts,py}",
-            "tests/**/*.{ts,tsx,mts,cts,py}",
-            "docs/**/*.{md,mdx}",
-            "migrations/**/*.{sql,ts,py}"
-        ]);
+        policy["include"] = json!(include);
         policy["testGlobs"] = json!([
             "**/*.{test,spec}.{ts,tsx,mts,cts}",
             "test/**/*.{ts,tsx,mts,cts,py}",
@@ -682,6 +671,7 @@ fn write_atomic_regular(parent: &Path, target: &Path, contents: &[u8]) -> io::Re
 fn ensure_initialized_scaffold(
     root: &Path,
     templates: &[(String, String)],
+    preserve_ignore_all: bool,
 ) -> io::Result<(usize, &'static str)> {
     let workspace = root.join(".semctx");
     match fs::symlink_metadata(&workspace) {
@@ -737,7 +727,11 @@ fn ensure_initialized_scaffold(
         }
         Ok(_) => {
             let existing = read_regular(&gitignore_path, 1024 * 1024)?;
-            let (next, changed) = gitignore::compute_gitignore(&existing);
+            let (next, changed) = if preserve_ignore_all {
+                gitignore::compute_gitignore_preserving_ignore_all(&existing)
+            } else {
+                gitignore::compute_gitignore(&existing)
+            };
             if changed {
                 write_atomic_regular(root, &gitignore_path, next.as_bytes())?;
                 "update"
@@ -815,10 +809,13 @@ fn run_general_setup(
                 if !allow_publication() {
                     return None;
                 }
-                let (created, ignore) = match ensure_initialized_scaffold(&canon, &templates) {
-                    Ok(done) => done,
-                    Err(error) => return Some(setup_error("CONFIG_INVALID", &error.to_string())),
-                };
+                let (created, ignore) =
+                    match ensure_initialized_scaffold(&canon, &templates, polyglot) {
+                        Ok(done) => done,
+                        Err(error) => {
+                            return Some(setup_error("CONFIG_INVALID", &error.to_string()));
+                        }
+                    };
                 if let Some(text) = progress {
                     text.heading();
                     text.success("config    ", "existing, kept", true);
@@ -866,8 +863,13 @@ fn run_general_setup(
                     ));
                 }
                 let policy = smart_config_policy(&canon, polyglot)?;
-                let (next_ignore, changed) =
-                    gitignore::compute_gitignore(gitignore_before.as_deref().unwrap_or_default());
+                let (next_ignore, changed) = if polyglot {
+                    gitignore::compute_gitignore_preserving_ignore_all(
+                        gitignore_before.as_deref().unwrap_or_default(),
+                    )
+                } else {
+                    gitignore::compute_gitignore(gitignore_before.as_deref().unwrap_or_default())
+                };
                 let action = match (gitignore_before.is_some(), changed) {
                     (false, _) => "create",
                     (true, true) => "update",
