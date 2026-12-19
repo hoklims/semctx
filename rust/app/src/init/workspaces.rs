@@ -13,12 +13,6 @@ pub(crate) struct DetectedWorkspaces {
     pub(crate) excludes: Vec<String>,
 }
 
-impl DetectedWorkspaces {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.js_ts.is_empty() && self.cargo.is_empty()
-    }
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct WorkspaceSelection {
     pub(crate) include: Vec<String>,
@@ -75,78 +69,31 @@ fn workspace_exclude_globs(excludes: &[String]) -> Vec<String> {
 }
 
 /// Build `include` and workspace `exclude` globs for `init` (`init --polyglot` /
-/// `init --preset` / `init --force`). Preserves existing defaults when no
-/// workspace manifests are present or when `src/` exists, derives valid monorepo
-/// globs from `package.json`, `pnpm-workspace.yaml`, or `Cargo.toml`, and
-/// preserves negative workspace entries as `exclude` globs.
+/// `init --preset` / `init --force`). Keeps JS/TS/Python baseline globs when no
+/// JS/TS workspace manifest is declared (even if Cargo workspaces exist), derives
+/// monorepo globs from `package.json`, `pnpm-workspace.yaml`, or `Cargo.toml`,
+/// and preserves negative workspace entries as `exclude` globs.
 pub(crate) fn init_workspace_selection(root: &Path, polyglot: bool) -> WorkspaceSelection {
     let workspaces = detect(root);
     let has_root_src = root.join("src").is_dir();
     let exclude = workspace_exclude_globs(&workspaces.excludes);
     let has_cargo = !workspaces.cargo.is_empty();
-    if workspaces.is_empty() {
-        let include = if polyglot {
-            vec![
-                "src/**/*.ts".to_owned(),
-                "src/**/*.tsx".to_owned(),
-                "src/**/*.js".to_owned(),
-                "src/**/*.jsx".to_owned(),
-                "src/**/*.py".to_owned(),
-                "src/**/*.rs".to_owned(),
-                "crates/**/*.rs".to_owned(),
-            ]
-        } else {
-            vec!["src/**/*.ts".to_owned()]
-        };
-        return WorkspaceSelection {
-            include,
-            exclude,
-            has_cargo,
-        };
-    }
-
     let mut globs = Vec::new();
 
-    if has_root_src {
-        if polyglot {
-            for ext in ["ts", "tsx", "js", "jsx", "py", "rs"] {
-                push_unique(&mut globs, format!("src/**/*.{ext}"));
-            }
-        } else {
-            push_unique(&mut globs, "src/**/*.ts".to_owned());
-        }
-    }
-
-    for pattern in &workspaces.js_ts {
-        let base = strip_recursive_suffix(pattern);
-        if polyglot {
-            for ext in ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"] {
-                push_unique(&mut globs, format!("{base}/**/*.{ext}"));
-            }
-        } else {
-            push_unique(&mut globs, format!("{base}/**/*.ts"));
-            push_unique(&mut globs, format!("{base}/**/*.tsx"));
-        }
+    if workspaces.js_ts.is_empty() {
+        append_init_baseline_js_py(root, polyglot, &mut globs);
+    } else {
+        append_init_declared_js_ts(&workspaces.js_ts, has_root_src, polyglot, &mut globs);
     }
 
     if polyglot {
-        for member in &workspaces.cargo {
-            let base = strip_recursive_suffix(member);
-            push_unique(&mut globs, format!("{base}/**/*.rs"));
-        }
-        if workspaces.cargo.is_empty() && root.join("crates").is_dir() {
-            push_unique(&mut globs, "crates/**/*.rs".to_owned());
-        }
-    }
-
-    if globs.is_empty() {
-        if polyglot {
-            for ext in ["ts", "tsx", "js", "jsx", "py", "rs"] {
-                push_unique(&mut globs, format!("src/**/*.{ext}"));
+        if !workspaces.cargo.is_empty() {
+            for member in &workspaces.cargo {
+                let base = strip_recursive_suffix(member);
+                push_unique(&mut globs, format!("{base}/**/*.rs"));
             }
+        } else if workspaces.js_ts.is_empty() || root.join("crates").is_dir() {
             push_unique(&mut globs, "crates/**/*.rs".to_owned());
-        } else {
-            push_unique(&mut globs, "src/**/*.ts".to_owned());
         }
     }
 
@@ -157,6 +104,53 @@ pub(crate) fn init_workspace_selection(root: &Path, polyglot: bool) -> Workspace
     }
 }
 
+fn append_init_baseline_js_py(root: &Path, polyglot: bool, globs: &mut Vec<String>) {
+    if polyglot {
+        for ext in ["ts", "tsx", "js", "jsx", "py"] {
+            push_unique(globs, format!("src/**/*.{ext}"));
+        }
+        push_unique(globs, "packages/*/src/**/*.{ts,tsx,mts,cts,py}".to_owned());
+        push_unique(globs, "apps/*/src/**/*.{ts,tsx,mts,cts,py}".to_owned());
+        push_unique(globs, "src/**/*.rs".to_owned());
+    } else {
+        if root.join("packages").exists() {
+            push_unique(globs, "packages/*/src/**/*.ts".to_owned());
+        }
+        if root.join("apps").exists() {
+            push_unique(globs, "apps/*/src/**/*.ts".to_owned());
+        }
+        push_unique(globs, "src/**/*.ts".to_owned());
+    }
+}
+
+fn append_init_declared_js_ts(
+    js_ts: &[String],
+    has_root_src: bool,
+    polyglot: bool,
+    globs: &mut Vec<String>,
+) {
+    if has_root_src {
+        if polyglot {
+            for ext in ["ts", "tsx", "js", "jsx", "py", "rs"] {
+                push_unique(globs, format!("src/**/*.{ext}"));
+            }
+        } else {
+            push_unique(globs, "src/**/*.ts".to_owned());
+        }
+    }
+    for pattern in js_ts {
+        let base = strip_recursive_suffix(pattern);
+        if polyglot {
+            for ext in ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "py"] {
+                push_unique(globs, format!("{base}/**/*.{ext}"));
+            }
+        } else {
+            push_unique(globs, format!("{base}/**/*.ts"));
+            push_unique(globs, format!("{base}/**/*.tsx"));
+        }
+    }
+}
+
 fn push_unique(globs: &mut Vec<String>, glob: String) {
     if !globs.contains(&glob) {
         globs.push(glob);
@@ -164,60 +158,26 @@ fn push_unique(globs: &mut Vec<String>, glob: String) {
 }
 
 /// Build `include`, workspace `exclude` globs, and Cargo presence for `setup`
-/// (`setup` / `setup --polyglot`).
+/// (`setup` / `setup --polyglot`). Decouples JS/Python glob derivation from
+/// Cargo workspace detection so Cargo-only workspaces keep the full baseline
+/// JS/TS/Python globs alongside Cargo member Rust globs.
 pub(crate) fn setup_workspace_selection(root: &Path, polyglot: bool) -> WorkspaceSelection {
     let workspaces = detect(root);
     let has_root_src = root.join("src").is_dir();
     let exclude = workspace_exclude_globs(&workspaces.excludes);
     let has_cargo = !workspaces.cargo.is_empty();
-    if workspaces.is_empty() {
-        let include = if !polyglot {
-            if root.join("packages").exists() {
-                vec![
-                    "packages/*/src/**/*.ts".to_owned(),
-                    "src/**/*.ts".to_owned(),
-                ]
-            } else {
-                vec!["src/**/*.ts".to_owned()]
-            }
-        } else {
-            vec![
-                "src/**/*.{ts,tsx,mts,cts,py}".to_owned(),
-                "packages/*/src/**/*.{ts,tsx,mts,cts,py}".to_owned(),
-                "apps/*/src/**/*.{ts,tsx,mts,cts,py}".to_owned(),
-                "test/**/*.{ts,tsx,mts,cts,py}".to_owned(),
-                "tests/**/*.{ts,tsx,mts,cts,py}".to_owned(),
-                "docs/**/*.{md,mdx}".to_owned(),
-                "migrations/**/*.{sql,ts,py}".to_owned(),
-            ]
-        };
-        return WorkspaceSelection {
-            include,
-            exclude,
-            has_cargo,
-        };
-    }
-
     let mut globs = Vec::new();
 
-    if has_root_src {
-        if polyglot {
-            push_unique(&mut globs, "src/**/*.{ts,tsx,mts,cts,py}".to_owned());
-            if has_cargo {
-                push_unique(&mut globs, "src/**/*.rs".to_owned());
-            }
-        } else {
-            push_unique(&mut globs, "src/**/*.ts".to_owned());
-        }
-    }
-
-    for pattern in &workspaces.js_ts {
-        let base = strip_recursive_suffix(pattern);
-        if polyglot {
-            push_unique(&mut globs, format!("{base}/**/*.{{ts,tsx,mts,cts,py}}"));
-        } else {
-            push_unique(&mut globs, format!("{base}/**/*.ts"));
-        }
+    if workspaces.js_ts.is_empty() {
+        append_setup_baseline_js_py(root, polyglot, has_cargo && has_root_src, &mut globs);
+    } else {
+        append_setup_declared_js_ts(
+            &workspaces.js_ts,
+            has_root_src,
+            polyglot,
+            has_cargo,
+            &mut globs,
+        );
     }
 
     if polyglot {
@@ -236,6 +196,147 @@ pub(crate) fn setup_workspace_selection(root: &Path, polyglot: bool) -> Workspac
         exclude,
         has_cargo,
     }
+}
+
+fn append_setup_baseline_js_py(
+    root: &Path,
+    polyglot: bool,
+    include_root_rust: bool,
+    globs: &mut Vec<String>,
+) {
+    if !polyglot {
+        if root.join("packages").exists() {
+            push_unique(globs, "packages/*/src/**/*.ts".to_owned());
+        }
+        push_unique(globs, "src/**/*.ts".to_owned());
+        return;
+    }
+    push_unique(globs, "src/**/*.{ts,tsx,mts,cts,py}".to_owned());
+    push_unique(globs, "packages/*/src/**/*.{ts,tsx,mts,cts,py}".to_owned());
+    push_unique(globs, "apps/*/src/**/*.{ts,tsx,mts,cts,py}".to_owned());
+    if include_root_rust {
+        push_unique(globs, "src/**/*.rs".to_owned());
+    }
+}
+
+fn append_setup_declared_js_ts(
+    js_ts: &[String],
+    has_root_src: bool,
+    polyglot: bool,
+    has_cargo: bool,
+    globs: &mut Vec<String>,
+) {
+    if has_root_src {
+        if polyglot {
+            push_unique(globs, "src/**/*.{ts,tsx,mts,cts,py}".to_owned());
+            if has_cargo {
+                push_unique(globs, "src/**/*.rs".to_owned());
+            }
+        } else {
+            push_unique(globs, "src/**/*.ts".to_owned());
+        }
+    }
+    for pattern in js_ts {
+        let base = strip_recursive_suffix(pattern);
+        if polyglot {
+            push_unique(globs, format!("{base}/**/*.{{ts,tsx,mts,cts,py}}"));
+        } else {
+            push_unique(globs, format!("{base}/**/*.ts"));
+        }
+    }
+}
+
+/// Compile a workspace `include`/`exclude` glob into a full-path regex matching
+/// normalized `/` relative paths (supporting `*`, `**`, `**/`, `?`, and `{a,b}`).
+pub(crate) fn compile_glob(pattern: &str) -> Option<regex::Regex> {
+    let normalized = pattern.replace('\\', "/");
+    let mut regex = String::from("^");
+    append_glob_regex(&normalized, &mut regex);
+    regex.push('$');
+    regex::Regex::new(&regex).ok()
+}
+
+fn append_glob_regex(pattern: &str, out: &mut String) {
+    let bytes = pattern.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'*' => {
+                if bytes.get(index + 1) == Some(&b'*') {
+                    if bytes.get(index + 2) == Some(&b'/') {
+                        out.push_str("(?:.*/)?");
+                        index += 3;
+                    } else {
+                        out.push_str(".*");
+                        index += 2;
+                    }
+                } else {
+                    out.push_str("[^/]*");
+                    index += 1;
+                }
+            }
+            b'?' => {
+                out.push_str("[^/]");
+                index += 1;
+            }
+            b'{' => {
+                if let Some((alternatives, end)) = split_brace_group(pattern, index) {
+                    append_brace_alternatives(&alternatives, out);
+                    index = end + 1;
+                } else {
+                    out.push_str("\\{");
+                    index += 1;
+                }
+            }
+            _ => {
+                let ch = pattern[index..].chars().next().unwrap_or_default();
+                if matches!(
+                    ch,
+                    '.' | '+' | '(' | ')' | '[' | ']' | '^' | '$' | '|' | '\\' | '}'
+                ) {
+                    out.push('\\');
+                }
+                out.push(ch);
+                index += ch.len_utf8();
+            }
+        }
+    }
+}
+
+fn append_brace_alternatives(alternatives: &[&str], out: &mut String) {
+    out.push_str("(?:");
+    for (alt_index, alt) in alternatives.iter().enumerate() {
+        if alt_index > 0 {
+            out.push('|');
+        }
+        append_glob_regex(alt, out);
+    }
+    out.push(')');
+}
+
+fn split_brace_group(pattern: &str, open: usize) -> Option<(Vec<&str>, usize)> {
+    let mut depth = 0usize;
+    let mut start = open + 1;
+    let mut alternatives = Vec::new();
+    for (offset, ch) in pattern[open..].char_indices() {
+        let idx = open + offset;
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    alternatives.push(&pattern[start..idx]);
+                    return Some((alternatives, idx));
+                }
+            }
+            ',' if depth == 1 => {
+                alternatives.push(&pattern[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn strip_recursive_suffix(pattern: &str) -> &str {
@@ -638,5 +739,95 @@ mod tests {
         assert!(selection.include.contains(&"crates/**/*.rs".to_owned()));
         assert!(selection.exclude.is_empty());
         assert!(!selection.has_cargo);
+    }
+
+    #[test]
+    fn cargo_only_mixed_monorepo_preserves_baseline_js_py_globs_alongside_cargo_rust() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("apps/web/src")).unwrap();
+        fs::create_dir_all(root.join("packages/lib/src")).unwrap();
+        fs::create_dir_all(root.join("crates/core/src")).unwrap();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"crates/experimental\"]\n",
+        )
+        .unwrap();
+        fs::write(root.join("apps/web/src/api.ts"), "export const api = 1;\n").unwrap();
+        fs::write(
+            root.join("packages/lib/src/user.ts"),
+            "export const user = 1;\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("packages/lib/src/feature.py"),
+            "def feature() -> int:\n    return 1\n",
+        )
+        .unwrap();
+        fs::write(root.join("crates/core/src/lib.rs"), "pub fn core() {}\n").unwrap();
+
+        let expected_files = [
+            "apps/web/src/api.ts",
+            "packages/lib/src/user.ts",
+            "packages/lib/src/feature.py",
+            "crates/core/src/lib.rs",
+        ];
+
+        for selection in [
+            init_workspace_selection(root, true),
+            setup_workspace_selection(root, true),
+        ] {
+            let includes: Vec<_> = selection
+                .include
+                .iter()
+                .map(|g| compile_glob(g).expect("valid include glob"))
+                .collect();
+            let excludes: Vec<_> = selection
+                .exclude
+                .iter()
+                .map(|g| compile_glob(g).expect("valid exclude glob"))
+                .collect();
+            #[cfg(feature = "native-only")]
+            {
+                assert!(selection.has_cargo);
+                assert!(selection.include.contains(&"crates/*/**/*.rs".to_owned()));
+                assert!(
+                    selection
+                        .exclude
+                        .contains(&"crates/experimental/**".to_owned())
+                );
+                assert!(
+                    excludes
+                        .iter()
+                        .any(|re| re.is_match("crates/experimental/src/lib.rs"))
+                );
+            }
+            for file in expected_files {
+                #[cfg(not(feature = "native-only"))]
+                if file.ends_with(".rs") {
+                    continue;
+                }
+                assert!(
+                    includes.iter().any(|re| re.is_match(file)),
+                    "missing include match for {file} in {:?}",
+                    selection.include
+                );
+                assert!(
+                    !excludes.iter().any(|re| re.is_match(file)),
+                    "unexpected exclude match for {file} in {:?}",
+                    selection.exclude
+                );
+            }
+        }
+
+        // Non-polyglot setup on Cargo-only monorepo keeps baseline packages/src TS globs.
+        let v1_setup = setup_workspace_selection(root, false);
+        assert_eq!(
+            v1_setup.include,
+            vec![
+                "packages/*/src/**/*.ts".to_owned(),
+                "src/**/*.ts".to_owned()
+            ]
+        );
     }
 }

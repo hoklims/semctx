@@ -30,6 +30,7 @@ const EXCLUDED_SEGMENTS: &[&str] = &[
     ".next",
 ];
 const EXCLUDED_SUBSTRINGS: &[&str] = &["node_modules", "dist", ".semctx", ".git", "coverage"];
+const DEFAULT_V2_EXCLUDES: &[&str] = &["node_modules", "dist", ".semctx", ".git", "coverage"];
 const MAX_TREE_ENTRIES: usize = 10_000;
 const MAX_SELECTED_BYTES: u64 = 16 * 1024 * 1024;
 const SCAFFOLD_FILES: &str = include_str!("../../assets/scaffold-files.json");
@@ -253,8 +254,9 @@ fn plan_fresh_inner(root: &Path, polyglot: bool) -> Option<(Value, i32)> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => "create",
         Err(_) => return None,
     };
-    let discovery = discover_with_polyglot(root, polyglot).ok()?;
-    let has_cargo = polyglot && !crate::init::workspaces::detect(root).cargo.is_empty();
+    let workspace_selection = crate::init::workspaces::setup_workspace_selection(root, polyglot);
+    let discovery = discover_with_polyglot(root, polyglot, &workspace_selection).ok()?;
+    let has_cargo = polyglot && workspace_selection.has_cargo;
     let projection = selection_with_polyglot(&discovery, polyglot, has_cargo);
     let paths = templates()?
         .into_iter()
@@ -338,10 +340,79 @@ fn conflict(root: &Path, message: &str, details: Value) -> (Value, i32) {
 }
 
 fn discover(root: &Path) -> io::Result<DiscoveryObservation> {
-    discover_with_polyglot(root, false)
+    let selection = crate::init::workspaces::setup_workspace_selection(root, false);
+    discover_with_polyglot(root, false, &selection)
 }
 
-fn discover_with_polyglot(root: &Path, polyglot: bool) -> io::Result<DiscoveryObservation> {
+fn compile_glob_list(patterns: impl Iterator<Item = String>) -> io::Result<Vec<regex::Regex>> {
+    patterns
+        .map(|pattern| crate::init::workspaces::compile_glob(&pattern).ok_or_else(unsupported))
+        .collect()
+}
+
+struct PolyglotMatchers {
+    includes: Vec<regex::Regex>,
+    excludes: Vec<regex::Regex>,
+    has_cargo: bool,
+}
+
+impl PolyglotMatchers {
+    fn from_selection(selection: &crate::init::workspaces::WorkspaceSelection) -> io::Result<Self> {
+        let includes = compile_glob_list(selection.include.iter().cloned())?;
+        let excludes = compile_glob_list(
+            DEFAULT_V2_EXCLUDES
+                .iter()
+                .map(|entry| (*entry).to_owned())
+                .chain(selection.exclude.iter().cloned()),
+        )?;
+        Ok(Self {
+            includes,
+            excludes,
+            has_cargo: selection.has_cargo,
+        })
+    }
+
+    fn classify(
+        &self,
+        relative: &str,
+        language: &str,
+    ) -> (bool, Option<AnalysisOutcome>, &'static str) {
+        let included =
+            !self.includes.is_empty() && self.includes.iter().any(|re| re.is_match(relative));
+        let excluded = self.excludes.iter().any(|re| re.is_match(relative));
+        if !included || excluded {
+            return (
+                false,
+                Some(AnalysisOutcome::NotApplicable),
+                if excluded {
+                    "EXCLUDE_MATCH"
+                } else {
+                    "INCLUDE_MISS"
+                },
+            );
+        }
+        let enabled = matches!(language, "typescript" | "python" | "markdown" | "sql")
+            || (self.has_cargo && language == "rust");
+        if enabled {
+            (true, None, "SELECTED")
+        } else {
+            (
+                false,
+                Some(AnalysisOutcome::Unsupported),
+                "LANGUAGE_UNSUPPORTED",
+            )
+        }
+    }
+}
+
+fn discover_with_polyglot(
+    root: &Path,
+    polyglot: bool,
+    workspace_selection: &crate::init::workspaces::WorkspaceSelection,
+) -> io::Result<DiscoveryObservation> {
+    let polyglot_matchers = polyglot
+        .then(|| PolyglotMatchers::from_selection(workspace_selection))
+        .transpose()?;
     let mut observed = DiscoveryObservation {
         files: Vec::new(),
         candidates: Vec::new(),
@@ -358,9 +429,9 @@ fn discover_with_polyglot(root: &Path, polyglot: bool) -> io::Result<DiscoveryOb
                 .to_str()
                 .filter(|part| !part.contains(['\\', ':']))
                 .ok_or_else(unsupported)?;
-            if EXCLUDED_SEGMENTS.contains(&name)
-                || EXCLUDED_SUBSTRINGS.iter().any(|part| name.contains(part))
-            {
+            let skip_segment = EXCLUDED_SEGMENTS.contains(&name)
+                || (!polyglot && EXCLUDED_SUBSTRINGS.iter().any(|part| name.contains(part)));
+            if skip_segment {
                 continue;
             }
             let relative = format!("{prefix}{name}");
@@ -377,11 +448,33 @@ fn discover_with_polyglot(root: &Path, polyglot: bool) -> io::Result<DiscoveryOb
                 return Err(unsupported());
             }
             let language = language(name);
-            let selected = if polyglot {
-                matches!(language, "typescript" | "python" | "markdown" | "sql")
-            } else {
-                matches!(language, "typescript" | "markdown" | "sql")
-            };
+            let (selected, selection_decision, analysis_outcome, reason) =
+                if let Some(matchers) = &polyglot_matchers {
+                    let (selected, outcome, reason) = matchers.classify(&relative, language);
+                    let decision =
+                        if selected || matches!(outcome, Some(AnalysisOutcome::Unsupported)) {
+                            SelectionDecision::Selected
+                        } else {
+                            SelectionDecision::Excluded
+                        };
+                    (selected, decision, outcome, reason)
+                } else {
+                    let selected = matches!(language, "typescript" | "markdown" | "sql");
+                    (
+                        selected,
+                        if selected {
+                            SelectionDecision::Selected
+                        } else {
+                            SelectionDecision::Excluded
+                        },
+                        (!selected).then_some(AnalysisOutcome::NotApplicable),
+                        if selected {
+                            "SELECTED"
+                        } else {
+                            "LEGACY_UNSUPPORTED_EXTENSION"
+                        },
+                    )
+                };
             if selected {
                 let source = read_regular(&entry.path(), selected_bytes)?;
                 selected_bytes -= source.len() as u64;
@@ -393,21 +486,18 @@ fn discover_with_polyglot(root: &Path, polyglot: bool) -> io::Result<DiscoveryOb
             observed.candidates.push(DiscoveryCandidate {
                 rel_path: relative,
                 language: language.to_owned(),
-                selection_decision: if selected {
-                    SelectionDecision::Selected
-                } else {
-                    SelectionDecision::Excluded
-                },
-                analysis_outcome: (!selected).then_some(AnalysisOutcome::NotApplicable),
-                reason: if selected {
-                    "SELECTED"
-                } else {
-                    "LEGACY_UNSUPPORTED_EXTENSION"
-                }
-                .to_owned(),
+                selection_decision,
+                analysis_outcome,
+                reason: reason.to_owned(),
             });
         }
     }
+    observed
+        .files
+        .sort_by(|left, right| left.rel_path.cmp(&right.rel_path));
+    observed
+        .candidates
+        .sort_by(|left, right| left.rel_path.cmp(&right.rel_path));
     Ok(observed)
 }
 

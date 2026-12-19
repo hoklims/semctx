@@ -213,6 +213,7 @@ pub fn summarize_setup_selection(
     let files = &discovery.files;
     let candidates = &discovery.candidates;
     let mut selected_by_language = [0usize; 5];
+    let mut rust = 0usize;
     for file in files {
         let index = match file.language.as_str() {
             "typescript" => 0,
@@ -220,6 +221,10 @@ pub fn summarize_setup_selection(
             "python" => 2,
             "markdown" => 3,
             "sql" => 4,
+            "rust" => {
+                rust += 1;
+                continue;
+            }
             _ => continue,
         };
         selected_by_language[index] += 1;
@@ -238,13 +243,124 @@ pub fn summarize_setup_selection(
             _ => (),
         }
     }
+    let mut by_language = serde_json::Map::new();
+    by_language.insert("typescript".to_owned(), json!(typescript));
+    by_language.insert("javascript".to_owned(), json!(javascript));
+    by_language.insert("python".to_owned(), json!(python));
+    by_language.insert("markdown".to_owned(), json!(markdown));
+    by_language.insert("sql".to_owned(), json!(sql));
+    if config.languages.get("rust").map(String::as_str) == Some("on") {
+        by_language.insert("rust".to_owned(), json!(rust));
+    }
     json!({
         "scope": scope,
         "selectedFiles": files.len(),
-        "selectedByLanguage": {
-            "typescript": typescript, "javascript": javascript, "python": python,
-            "markdown": markdown, "sql": sql
-        },
+        "selectedByLanguage": Value::Object(by_language),
         "excluded": excluded, "disabled": disabled, "unsupported": unsupported, "failed": failed
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_rust_files_in_selected_by_language_when_rust_is_enabled() {
+        let config = SetupSelectionConfig {
+            version: 2,
+            languages: [
+                ("typescript", "on"),
+                ("python", "on"),
+                ("markdown", "on"),
+                ("sql", "on"),
+                ("rust", "on"),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect(),
+        };
+        let discovery = DiscoveryObservation {
+            files: vec![
+                SelectedFile {
+                    rel_path: "apps/web/src/api.ts".to_owned(),
+                    language: "typescript".to_owned(),
+                },
+                SelectedFile {
+                    rel_path: "packages/lib/src/user.ts".to_owned(),
+                    language: "typescript".to_owned(),
+                },
+                SelectedFile {
+                    rel_path: "packages/lib/src/feature.py".to_owned(),
+                    language: "python".to_owned(),
+                },
+                SelectedFile {
+                    rel_path: "crates/core/src/lib.rs".to_owned(),
+                    language: "rust".to_owned(),
+                },
+            ],
+            candidates: vec![
+                DiscoveryCandidate {
+                    rel_path: "apps/web/src/api.ts".to_owned(),
+                    language: "typescript".to_owned(),
+                    selection_decision: SelectionDecision::Selected,
+                    analysis_outcome: None,
+                    reason: "SELECTED".to_owned(),
+                },
+                DiscoveryCandidate {
+                    rel_path: "packages/lib/src/user.ts".to_owned(),
+                    language: "typescript".to_owned(),
+                    selection_decision: SelectionDecision::Selected,
+                    analysis_outcome: None,
+                    reason: "SELECTED".to_owned(),
+                },
+                DiscoveryCandidate {
+                    rel_path: "packages/lib/src/feature.py".to_owned(),
+                    language: "python".to_owned(),
+                    selection_decision: SelectionDecision::Selected,
+                    analysis_outcome: None,
+                    reason: "SELECTED".to_owned(),
+                },
+                DiscoveryCandidate {
+                    rel_path: "crates/core/src/lib.rs".to_owned(),
+                    language: "rust".to_owned(),
+                    selection_decision: SelectionDecision::Selected,
+                    analysis_outcome: None,
+                    reason: "SELECTED".to_owned(),
+                },
+            ],
+        };
+        let summary = summarize_setup_selection(&config, &discovery);
+        assert_eq!(summary["selectedFiles"], 4);
+        assert_eq!(
+            summary["selectedByLanguage"],
+            json!({
+                "typescript": 2,
+                "javascript": 0,
+                "python": 1,
+                "markdown": 0,
+                "sql": 0,
+                "rust": 1
+            })
+        );
+    }
+
+    #[test]
+    fn omits_rust_key_when_rust_is_not_enabled() {
+        let config = SetupSelectionConfig {
+            version: 2,
+            languages: [("typescript", "on"), ("python", "on")]
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect(),
+        };
+        let discovery = DiscoveryObservation {
+            files: vec![SelectedFile {
+                rel_path: "src/main.ts".to_owned(),
+                language: "typescript".to_owned(),
+            }],
+            candidates: vec![],
+        };
+        let summary = summarize_setup_selection(&config, &discovery);
+        assert!(summary["selectedByLanguage"].get("rust").is_none());
+    }
 }

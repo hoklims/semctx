@@ -1470,4 +1470,81 @@ mod tests {
         assert!(js_policy["languages"].get("rust").is_none());
         Ok(())
     }
+
+    #[test]
+    fn smart_config_policy_covers_mixed_cargo_only_ts_python_monorepo() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        fs::create_dir_all(root.join("apps/web/src"))?;
+        fs::create_dir_all(root.join("packages/lib/src"))?;
+        fs::create_dir_all(root.join("crates/core/src"))?;
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"crates/experimental\"]\n",
+        )?;
+        fs::write(root.join("apps/web/src/api.ts"), "export const api = 1;\n")?;
+        fs::write(
+            root.join("packages/lib/src/user.ts"),
+            "export interface User { id: string }\n",
+        )?;
+        fs::write(
+            root.join("packages/lib/src/feature.py"),
+            "def feature() -> int:\n    return 1\n",
+        )?;
+        fs::write(
+            root.join("crates/core/src/lib.rs"),
+            "pub fn core() -> bool { true }\n",
+        )?;
+
+        let rendered = smart_config_policy(root, true).expect("polyglot policy");
+        let policy: Value = serde_json::from_str(&rendered).expect("valid policy json");
+        assert_eq!(policy["version"], 2);
+        assert_eq!(policy["selectionMode"], "globs-v1");
+        assert_eq!(policy["languages"]["typescript"], json!("on"));
+        assert_eq!(policy["languages"]["python"], json!("on"));
+        assert_eq!(policy["languages"]["rust"], json!("on"));
+
+        let includes: Vec<_> = policy["include"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| {
+                crate::init::workspaces::compile_glob(value.as_str().unwrap())
+                    .expect("valid include glob")
+            })
+            .collect();
+        let excludes: Vec<_> = policy["exclude"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| {
+                crate::init::workspaces::compile_glob(value.as_str().unwrap())
+                    .expect("valid exclude glob")
+            })
+            .collect();
+
+        for file in [
+            "apps/web/src/api.ts",
+            "packages/lib/src/user.ts",
+            "packages/lib/src/feature.py",
+            "crates/core/src/lib.rs",
+        ] {
+            assert!(
+                includes.iter().any(|re| re.is_match(file)),
+                "smart_config_policy include did not cover {file}: {}",
+                policy["include"]
+            );
+            assert!(
+                !excludes.iter().any(|re| re.is_match(file)),
+                "smart_config_policy exclude unexpectedly rejected {file}: {}",
+                policy["exclude"]
+            );
+        }
+        assert!(
+            excludes
+                .iter()
+                .any(|re| re.is_match("crates/experimental/src/lib.rs"))
+        );
+        Ok(())
+    }
 }

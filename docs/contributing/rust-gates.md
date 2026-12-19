@@ -164,7 +164,7 @@ Quality runs once in the contract lane. Runtime integration checks and worker eq
 once per applicable OS, while all selected test shards remain required. In PR and `main` CI
 (`.github/workflows/ci.yml` + `scripts/ci-classify.mjs`), Bun suites partition into six full Ubuntu
 shards (`1/6`..`6/6`) and, whenever Windows verification is active, three Windows OS-boundary
-shards (`1/3`..`3/3`) executing the configured 72 OS-boundary files via
+shards (`1/3`..`3/3`) executing the configured 74 OS-boundary files via
 `scripts/ci-run-os-boundaries.mjs`. The maintained list lives in
 [`tools/gates/src/os_boundaries.rs`](../../tools/gates/src/os_boundaries.rs); it does not discover
 future OS-sensitive tests automatically.
@@ -172,12 +172,14 @@ future OS-sensitive tests automatically.
 Pre-merge Windows verification (`windows-latest` in `os_matrix`, plus the three Windows
 OS-boundary Bun shards when `run_bun` is active) runs automatically on `push` to `main`,
 `workflow_dispatch`, CI/toolchain edits, and any PR touching Windows-specific or OS-boundary paths
-(such as paths containing `windows` as a filename/segment token, `rust/app/src/anchored_local_read*`,
+(such as `*.ps1` scripts including `scripts/install.ps1`, paths containing `windows` as a
+filename/segment token, `rust/app/src/anchored_local_read*`,
 `rust/app/src/cli_control/input_file.rs`, `rust/app/src/cli_control/bind_scope*`,
 `rust/app/src/semantic_slice/bind_scope.rs`, `rust/index-write/`, `rust/verification-state/`,
 `rust/git-observation/`, `rust/index-publication/`, `rust/mcp-root/`,
-`tools/gates/src/os_boundaries.rs`, `tools/gates/src/process.rs`, packaging/build scripts, and
-core TypeScript path/process/workspace boundary files). Purely documentation or non-Windows PRs
+`tools/gates/src/os_boundaries.rs`, `tools/gates/src/process.rs`, packaging/build/installer scripts
+and their tests (`scripts/test/direct-installers.test.ts`, `scripts/test/cli-launcher-cache.test.ts`),
+and core TypeScript path/process/workspace boundary files). Purely documentation or non-Windows PRs
 stay Ubuntu-only to preserve the ADR 0031 latency reduction.
 
 On same-repository PRs, the `native-preview` comparison matrix (called via GitHub's self-repository

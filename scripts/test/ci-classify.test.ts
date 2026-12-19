@@ -113,6 +113,9 @@ describe("ci-classify", () => {
       "scripts/build-cli-package.ts",
       "scripts/build-native-product.ts",
       "scripts/build-plugin-runtime.ts",
+      "scripts/install.ps1",
+      "scripts/test/cli-launcher-cache.test.ts",
+      "scripts/test/direct-installers.test.ts",
       "packages/semantic-engine/src/paths.ts",
       "packages/app-services/src/bounded-process.ts",
       "packages/app-services/src/git-process.ts",
@@ -273,12 +276,35 @@ describe("ci-classify", () => {
     expect(isDocumentationPath("docs/data.json")).toBe(false);
   });
 
+  test("triggers Windows pre-merge and Bun shards when scripts/install.ps1 or any .ps1 script changes", () => {
+    const installPlan = classifyChanges({
+      event: "pull_request",
+      paths: ["scripts/install.ps1"],
+    });
+    expect(installPlan.mode).toBe("scoped");
+    expect(installPlan.run_bun).toBe(true);
+    expect(installPlan.os_matrix).toEqual(["ubuntu-latest", "windows-latest"]);
+    expect(installPlan.bun_matrix.include.filter((l: { os: string }) => l.os === "windows-latest")).toHaveLength(3);
+
+    const rustPs1Plan = classifyChanges({
+      event: "pull_request",
+      paths: ["rust/tools/helper.ps1"],
+    });
+    expect(rustPs1Plan.run_bun).toBe(true);
+    expect(rustPs1Plan.os_matrix).toEqual(["ubuntu-latest", "windows-latest"]);
+    expect(rustPs1Plan.bun_matrix.include.filter((l: { os: string }) => l.os === "windows-latest")).toHaveLength(3);
+    expect(isWindowsTriggerPath("scripts/install.ps1")).toBe(true);
+    expect(isWindowsTriggerPath("tools/custom-check.PS1")).toBe(true);
+  });
+
   test("verifies positive libtest summaries and OS boundary test discovery", () => {
     expect(hasPositiveLibtestSummary("test result: ok. 12 passed; 0 failed; 0 ignored;")).toBe(true);
     expect(hasPositiveLibtestSummary("test result: ok. 0 passed; 0 failed; 0 ignored;")).toBe(false);
     expect(hasPositiveLibtestSummary("test result: FAILED. 1 passed; 1 failed;")).toBe(false);
     const boundaries = readOsBoundaryTests(repoRoot);
     expect(boundaries.length).toBeGreaterThan(50);
+    expect(boundaries).toContain("scripts/test/direct-installers.test.ts");
+    expect(boundaries).toContain("scripts/test/cli-launcher-cache.test.ts");
     expect(privateFeatureSuites("crates").map((s) => s.label)).toEqual([
       "rust/rust-extract/Cargo.toml (semctx-rust-extract --features pinned-wasm)",
       "rust/typescript-index/Cargo.toml (semctx-typescript-index --features partial-rust)",
