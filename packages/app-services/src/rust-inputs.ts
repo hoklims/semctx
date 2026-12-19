@@ -20,12 +20,14 @@ export function rustMembershipByPath(
     range: { startOffset: number; endOffset: number; startLine: number; endLine: number } }[],
 ): { editionsByPath: Map<string, string>; testPaths: Set<string>;
   ambiguousPaths: Set<string>;
+  unsupportedEditionPaths: Set<string>;
   moduleLinks: { parent: string; child: string; range: { startOffset: number; endOffset: number; startLine: number; endLine: number } }[] } {
   const selected = new Set(paths);
   const source = new Map(files.map((file) => [file.path, file.content]));
   const editionsByPath = new Map<string, string>();
   const testPaths = new Set<string>();
   const ambiguousPaths = new Set<string>();
+  const unsupportedEditionPaths = new Set<string>();
   const worldsByPath = new Map<string, string>();
   const moduleLinks: { parent: string; child: string; range: { startOffset: number; endOffset: number; startLine: number; endLine: number } }[] = [];
   const manifests = files.flatMap((file) => {
@@ -65,9 +67,16 @@ export function rustMembershipByPath(
       || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version)) continue;
     if (["autolib", "autobins", "autotests", "autoexamples", "autobenches"].some((flag) =>
       packageFields[flag] !== undefined && typeof packageFields[flag] !== "boolean")) continue;
-    const edition = inheritedField("edition");
-    if (edition !== "2018" && edition !== "2021" && edition !== "2024") continue;
+    const buildField = packageFields["build"];
+    if (buildField !== undefined && typeof buildField !== "boolean" && typeof buildField !== "string") continue;
     const within = (path: string): boolean => root === "" || path.startsWith(`${root}/`);
+    const edition = inheritedField("edition");
+    if (edition !== "2018" && edition !== "2021" && edition !== "2024") {
+      for (const candidatePath of paths) {
+        if (within(candidatePath)) unsupportedEditionPaths.add(candidatePath);
+      }
+      continue;
+    }
     const target = (value: string): string | undefined => {
       if (posix.isAbsolute(value) || /^[A-Za-z]:/.test(value) || value.includes("\\")) return undefined;
       const path = posix.normalize(posix.join(root, value));
@@ -106,6 +115,13 @@ export function rustMembershipByPath(
       if (path !== undefined) addTarget(path, false, conventionalPath === "src/lib.rs"
         ? `lib:${(packageFields["name"] as string).replaceAll("-", "_")}` : `bin:${packageFields["name"]}`);
     }
+    if (typeof buildField === "string") {
+      const buildPath = target(buildField);
+      if (buildPath !== undefined) addTarget(buildPath, false, "build:build-script-build", true);
+    } else if (buildField !== false) {
+      const buildPath = target("build.rs");
+      if (buildPath !== undefined) addTarget(buildPath, false, "build:build-script-build", false);
+    }
     for (const relativePath of paths.filter(within).map((path) => posix.relative(root, path))) {
       const directory = automaticDirectories.find(([candidate, flag]) =>
         packageFields[flag] !== false && new RegExp(`^${candidate}/[^/]+(?:\\.rs|/main\\.rs)$`).test(relativePath))?.[0];
@@ -141,11 +157,11 @@ export function rustMembershipByPath(
       if (targetPaths.has(target.path)) ambiguousPaths.add(target.path);
       targetPaths.add(target.path);
     }
-    const pending: [string, boolean, string][] = [...targets].map(([world, target]) =>
-      [target.path, target.isTest, `${manifest.path}:${world}`]);
+    const pending: [string, boolean, string, boolean][] = [...targets].map(([world, target]) =>
+      [target.path, target.isTest, `${manifest.path}:${world}`, true]);
     const processed = new Set<string>();
     while (pending.length > 0) {
-      const [path, isTest, world] = pending.pop()!;
+      const [path, isTest, world, isTargetRoot] = pending.pop()!;
       const previousWorld = worldsByPath.get(path);
       if (previousWorld !== undefined && previousWorld !== world) ambiguousPaths.add(path);
       worldsByPath.set(path, world);
@@ -159,21 +175,22 @@ export function rustMembershipByPath(
         if (contents === undefined || module.attributes.some((attribute) => /^#\[\s*(?:path\s*=|cfg(?:_attr)?\s*\()/.test(attribute))
           || !/;\s*$/.test(contents.slice(module.range.startOffset, module.range.endOffset))) continue;
         const base = posix.basename(path, ".rs");
-        const baseDirectory = ["lib", "main", "mod"].includes(base) ? posix.dirname(path) : posix.join(posix.dirname(path), base);
+        const baseDirectory = isTargetRoot || ["lib", "main", "mod"].includes(base) ? posix.dirname(path) : posix.join(posix.dirname(path), base);
         const ancestors = module.scope.map((name) => modules.find((item) => item.relPath === path && item.rustKind === "mod_item"
           && item.name === name && item.range.startOffset < module.range.startOffset && item.range.endOffset >= module.range.endOffset));
         if (ancestors.some((ancestor) => ancestor === undefined || ancestor.attributes.some((attribute) => /^#\[\s*(?:path\s*=|cfg(?:_attr)?\s*\()/.test(attribute)))) continue;
         const directory = posix.join(baseDirectory, ...module.scope);
-        const candidates = [`${directory}/${module.name}.rs`, `${directory}/${module.name}/mod.rs`]
+        const candidates = [posix.join(directory, `${module.name}.rs`), posix.join(directory, module.name, "mod.rs")]
           .filter((candidate) => within(candidate) && selected.has(candidate));
         if (candidates.length === 1) {
-          pending.push([candidates[0]!, isTest, world]);
+          pending.push([candidates[0]!, isTest, world, false]);
           moduleLinks.push({ parent: path, child: candidates[0]!, range: module.range });
         }
       }
     }
   }
-  return { editionsByPath, testPaths, ambiguousPaths, moduleLinks };
+  for (const resolvedPath of editionsByPath.keys()) unsupportedEditionPaths.delete(resolvedPath);
+  return { editionsByPath, testPaths, ambiguousPaths, unsupportedEditionPaths, moduleLinks };
 }
 
 export function captureRustInputs(config: SemctxConfig, retained?: ReadonlyMap<string, string>): RustInputCapture {

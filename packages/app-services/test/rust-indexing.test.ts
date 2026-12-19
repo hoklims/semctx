@@ -1156,3 +1156,84 @@ test("refuses structural Rust authority for a manifest with an invalid package v
   expect(runtime.sidecar.discoveryLedger.find((item) => item.scope.selectedPaths.includes("src/lib.rs"))?.analysisOutcome).toBe("unsupported");
   expect(runtime.analysis.graph.nodes.some((node) => node.name === "value")).toBe(false);
 });
+
+test("Cargo build scripts follow package.build conventions (default, explicit, false, invalid)", () => {
+  const defaultBuild = structuralRustFixture({
+    "Cargo.toml": '[package]\nname = "bounded"\nversion = "0.1.0"\nedition = "2024"\n',
+    "build.rs": "fn main() {}\n",
+    "src/lib.rs": "pub fn lib_fn() {}\n",
+  });
+  expect(defaultBuild.sidecar.discoveryLedger.find((item) => item.scope.selectedPaths.includes("build.rs")))
+    .toMatchObject({ analysisOutcome: "analyzed", scope: { dialectVersion: "2024" } });
+
+  const explicitBuild = structuralRustFixture({
+    "Cargo.toml": '[package]\nname = "bounded"\nversion = "0.1.0"\nedition = "2024"\nbuild = "scripts/gen.rs"\n',
+    "build.rs": "fn ghost() {}\n",
+    "scripts/gen.rs": "fn main() {}\n",
+    "src/lib.rs": "pub fn lib_fn() {}\n",
+  });
+  expect(explicitBuild.sidecar.discoveryLedger.find((item) => item.scope.selectedPaths.includes("scripts/gen.rs"))?.analysisOutcome).toBe("analyzed");
+  expect(explicitBuild.sidecar.discoveryLedger.find((item) => item.scope.selectedPaths.includes("build.rs"))?.analysisOutcome).toBe("unsupported");
+
+  const disabledBuild = structuralRustFixture({
+    "Cargo.toml": '[package]\nname = "bounded"\nversion = "0.1.0"\nedition = "2024"\nbuild = false\n',
+    "build.rs": "fn disabled() {}\n",
+    "src/lib.rs": "pub fn lib_fn() {}\n",
+  });
+  expect(disabledBuild.sidecar.discoveryLedger.find((item) => item.scope.selectedPaths.includes("build.rs"))?.analysisOutcome).toBe("unsupported");
+
+  const invalidBuild = structuralRustFixture({
+    "Cargo.toml": '[package]\nname = "bounded"\nversion = "0.1.0"\nedition = "2024"\nbuild = 123\n',
+    "src/lib.rs": "pub fn lib_fn() {}\n",
+  });
+  expect(invalidBuild.sidecar.discoveryLedger.find((item) => item.scope.selectedPaths.includes("src/lib.rs"))?.analysisOutcome).toBe("unsupported");
+
+  const defaultBuildWithModule = structuralRustFixture({
+    "Cargo.toml": '[package]\nname = "bounded"\nversion = "0.1.0"\nedition = "2024"\n',
+    "build.rs": "mod helper;\nfn main() { helper::run(); }\n",
+    "helper.rs": "mod leaf;\npub fn run() { leaf::step(); }\n",
+    "helper/leaf.rs": "pub fn step() {}\n",
+    "src/lib.rs": "pub fn lib_fn() {}\n",
+  });
+  expect(defaultBuildWithModule.sidecar.discoveryLedger.find((item) => item.scope.selectedPaths.includes("helper.rs"))?.analysisOutcome).toBe("analyzed");
+  expect(defaultBuildWithModule.sidecar.discoveryLedger.find((item) => item.scope.selectedPaths.includes("helper/leaf.rs"))?.analysisOutcome).toBe("analyzed");
+  expect(defaultBuildWithModule.analysis.graph.edges).toContainEqual(expect.objectContaining({
+    kind: "imports", from: "mod:build.rs", to: "mod:helper.rs",
+  }));
+  expect(defaultBuildWithModule.analysis.graph.edges).toContainEqual(expect.objectContaining({
+    kind: "imports", from: "mod:helper.rs", to: "mod:helper/leaf.rs",
+  }));
+
+  const explicitBuildWithModule = structuralRustFixture({
+    "Cargo.toml": '[package]\nname = "bounded"\nversion = "0.1.0"\nedition = "2024"\nbuild = "scripts/gen.rs"\n',
+    "scripts/gen.rs": "mod helper;\nfn main() { helper::run(); }\n",
+    "scripts/helper.rs": "pub fn run() {}\n",
+    "scripts/gen/helper.rs": "pub fn decoy() {}\n",
+    "src/lib.rs": "pub fn lib_fn() {}\n",
+  });
+  expect(explicitBuildWithModule.sidecar.discoveryLedger.find((item) => item.scope.selectedPaths.includes("scripts/helper.rs"))?.analysisOutcome).toBe("analyzed");
+  expect(explicitBuildWithModule.sidecar.discoveryLedger.find((item) => item.scope.selectedPaths.includes("scripts/gen/helper.rs"))?.analysisOutcome).toBe("unsupported");
+  expect(explicitBuildWithModule.analysis.graph.edges).toContainEqual(expect.objectContaining({
+    kind: "imports", from: "mod:scripts/gen.rs", to: "mod:scripts/helper.rs",
+  }));
+});
+
+test("distinguishes RUST_CRATE_MEMBERSHIP_UNPROVEN from RUST_EDITION_UNSUPPORTED", () => {
+  const cfgModuleInSupportedCrate = structuralRustFixture({
+    "Cargo.toml": '[package]\nname = "bounded"\nversion = "0.1.0"\nedition = "2024"\n',
+    "src/lib.rs": "#[cfg(windows)] mod gui;\n",
+    "src/gui.rs": "pub fn render() {}\n",
+  });
+  const guiEntry = cfgModuleInSupportedCrate.sidecar.discoveryLedger.find((item) => item.scope.selectedPaths.includes("src/gui.rs"));
+  expect(guiEntry?.analysisOutcome).toBe("unsupported");
+  expect(guiEntry?.analysisReasons).toContain("RUST_CRATE_MEMBERSHIP_UNPROVEN");
+  expect(guiEntry?.analysisReasons).not.toContain("RUST_EDITION_UNSUPPORTED");
+
+  const unsupportedEditionCrate = structuralRustFixture({
+    "Cargo.toml": '[package]\nname = "legacy"\nversion = "0.1.0"\nedition = "2015"\n',
+    "src/lib.rs": "pub fn legacy() {}\n",
+  });
+  const legacyEntry = unsupportedEditionCrate.sidecar.discoveryLedger.find((item) => item.scope.selectedPaths.includes("src/lib.rs"));
+  expect(legacyEntry?.analysisOutcome).toBe("unsupported");
+  expect(legacyEntry?.analysisReasons).toContain("RUST_EDITION_UNSUPPORTED");
+});
