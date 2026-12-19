@@ -1489,7 +1489,6 @@ mod live_exclusion_tests {
             &observation,
             &parsed,
             None,
-            #[cfg(feature = "native-analysis-preview")]
             &history::RemovedPaths::default(),
         )
         .unwrap();
@@ -1516,7 +1515,6 @@ mod live_exclusion_tests {
             &observation,
             &parsed,
             None,
-            #[cfg(feature = "native-analysis-preview")]
             &history::RemovedPaths::default(),
         )
         .unwrap();
