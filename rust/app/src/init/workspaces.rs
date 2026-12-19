@@ -348,7 +348,11 @@ fn parse_pnpm_workspace_yaml(root: &Path) -> Vec<WorkspaceEntry> {
             };
             let rest = strip_yaml_comment(rest).trim();
             if let Some(inline) = rest.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-                results.extend(inline.split(',').filter_map(parse_yaml_entry));
+                results.extend(
+                    split_yaml_flow_items(inline)
+                        .into_iter()
+                        .filter_map(parse_yaml_entry),
+                );
                 in_packages = false;
             } else {
                 in_packages = true;
@@ -356,6 +360,32 @@ fn parse_pnpm_workspace_yaml(root: &Path) -> Vec<WorkspaceEntry> {
         }
     }
     results
+}
+
+fn split_yaml_flow_items(input: &str) -> Vec<&str> {
+    let mut items = Vec::new();
+    let mut start = 0;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for (idx, ch) in input.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_double => escaped = true,
+            '\'' if !in_double => in_single = !in_single,
+            '"' if !in_single => in_double = !in_double,
+            ',' if !in_single && !in_double => {
+                items.push(&input[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    items.push(&input[start..]);
+    items
 }
 
 fn strip_yaml_comment(input: &str) -> &str {
@@ -490,6 +520,21 @@ mod tests {
                     .contains(&"crates/experimental/**".to_owned())
             );
         }
+    }
+
+    #[test]
+    fn detects_pnpm_workspace_flow_sequence_with_quoted_commas() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(
+            root.join("pnpm-workspace.yaml"),
+            "packages: ['{apps,libs}/*', \"!libs/deprecated\"] # inline flow\n",
+        )
+        .unwrap();
+
+        let detected = detect(root);
+        assert_eq!(detected.js_ts, vec!["{apps,libs}/*"]);
+        assert_eq!(detected.excludes, vec!["libs/deprecated"]);
     }
 
     #[test]
