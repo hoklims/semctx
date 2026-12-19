@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
-import { classifyChanges, isDocumentationPath, isValidPath } from "../ci-classify.mjs";
+import {
+  classifyChanges,
+  isDocumentationPath,
+  isNativePreviewTriggerPath,
+  isValidPath,
+  isWindowsTriggerPath,
+} from "../ci-classify.mjs";
 import { hasPositiveLibtestSummary, privateFeatureSuites } from "../ci-rust-product-test.mjs";
 import { readOsBoundaryTests } from "../ci-run-os-boundaries.mjs";
 
@@ -20,14 +26,28 @@ describe("ci-classify", () => {
     expect(plan.run_tools_core).toBe(false);
     expect(plan.run_tools_r0).toBe(false);
     expect(plan.run_tools_ts7).toBe(false);
+    expect(plan.run_native_preview).toBe(false);
     expect(plan.os_matrix).toEqual(["ubuntu-latest"]);
     expect(plan.bun_matrix.include.length).toBeGreaterThan(0);
   });
 
-  test("scopes rust/** PRs to Rust product + native qualification on Linux only", () => {
+  test("keeps docs-only Windows markdown changes Ubuntu-only", () => {
     const plan = classifyChanges({
       event: "pull_request",
-      paths: ["rust/verify-diff/src/lib.rs", "docs/adr/0031-change-scoped-ci-gates.md"],
+      paths: ["WINDOWS-IMPLEMENTATION.md", "docs/contributing/rust-gates.md"],
+    });
+    expect(plan.mode).toBe("docs");
+    expect(plan.run_rust_product).toBe(false);
+    expect(plan.run_bun).toBe(false);
+    expect(plan.run_native_preview).toBe(false);
+    expect(plan.os_matrix).toEqual(["ubuntu-latest"]);
+    expect(plan.bun_matrix.include.every((lane: { os: string }) => lane.os === "ubuntu-latest")).toBe(true);
+  });
+
+  test("scopes non-OS rust/** PRs to Rust product + native qualification on Linux only", () => {
+    const plan = classifyChanges({
+      event: "pull_request",
+      paths: ["rust/verify-diff/src/lib.rs", "docs/adr/0031-change-scoped-ci-gates.md", "WINDOWS-IMPLEMENTATION.md"],
     });
     expect(plan.mode).toBe("scoped");
     expect(plan.run_rust_product).toBe(true);
@@ -36,7 +56,103 @@ describe("ci-classify", () => {
     expect(plan.run_tools_core).toBe(false);
     expect(plan.run_tools_r0).toBe(false);
     expect(plan.run_tools_ts7).toBe(false);
+    expect(plan.run_native_preview).toBe(false);
     expect(plan.os_matrix).toEqual(["ubuntu-latest"]);
+    expect(plan.bun_matrix.include.every((lane: { os: string }) => lane.os === "ubuntu-latest")).toBe(true);
+  });
+
+  test("triggers Windows pre-merge in scoped mode for Windows and OS-boundary Rust paths", () => {
+    for (const path of [
+      "rust/app/src/anchored_local_read/windows.rs",
+      "rust/app/src/anchored_local_read.rs",
+      "rust/index-write/src/windows_first.rs",
+      "rust/index-write/src/lib.rs",
+      "rust/verification-state/src/replace.rs",
+      "rust/app/src/cli_control/input_file.rs",
+      "rust/app/src/cli_control/bind_scope.rs",
+      "rust/app/src/cli_control/bind_scope_windows.rs",
+      "rust/app/src/semantic_slice/bind_scope.rs",
+      "rust/app/src/init/windows.rs",
+      "rust/git-observation/src/capture.rs",
+      "rust/index-publication/src/publication.rs",
+      "rust/mcp-root/src/lib.rs",
+    ]) {
+      const plan = classifyChanges({ event: "pull_request", paths: [path] });
+      expect(plan.mode, path).toBe("scoped");
+      expect(plan.run_rust_product, path).toBe(true);
+      expect(plan.run_native_qualify, path).toBe(true);
+      expect(plan.run_bun, path).toBe(false);
+      expect(plan.os_matrix, path).toEqual(["ubuntu-latest", "windows-latest"]);
+      expect(plan.bun_matrix.include.every((lane: { os: string }) => lane.os === "ubuntu-latest"), path).toBe(true);
+    }
+  });
+
+  test("triggers Windows OS-boundary Bun shards when OS-boundary Bun or packaging paths change", () => {
+    for (const path of [
+      "scripts/build-cli-package.ts",
+      "scripts/build-native-product.ts",
+      "scripts/build-plugin-runtime.ts",
+      "packages/semantic-engine/src/paths.ts",
+      "packages/app-services/src/bounded-process.ts",
+      "packages/app-services/src/git-process.ts",
+      "packages/mcp-server/src/repository-root.ts",
+      "packages/repository-store/src/workspace.ts",
+      "packages/core/src/path.ts",
+    ]) {
+      const plan = classifyChanges({ event: "pull_request", paths: [path] });
+      expect(plan.mode, path).toBe("scoped");
+      expect(plan.run_bun, path).toBe(true);
+      expect(plan.os_matrix, path).toEqual(["ubuntu-latest", "windows-latest"]);
+      expect(plan.bun_matrix.include.filter((l: { os: string }) => l.os === "ubuntu-latest"), path).toHaveLength(6);
+      expect(plan.bun_matrix.include.filter((l: { os: string }) => l.os === "windows-latest"), path).toHaveLength(3);
+    }
+  });
+
+  test("triggers Windows pre-merge for tools/gates OS-boundary and process files while keeping main.rs Ubuntu-only", () => {
+    for (const path of ["tools/gates/src/os_boundaries.rs", "tools/gates/src/process.rs"]) {
+      const plan = classifyChanges({ event: "pull_request", paths: [path] });
+      expect(plan.mode, path).toBe("scoped");
+      expect(plan.run_tools_core, path).toBe(true);
+      expect(plan.run_bun, path).toBe(false);
+      expect(plan.os_matrix, path).toEqual(["ubuntu-latest", "windows-latest"]);
+    }
+    const gatesMain = classifyChanges({ event: "pull_request", paths: ["tools/gates/src/main.rs"] });
+    expect(gatesMain.os_matrix).toEqual(["ubuntu-latest"]);
+  });
+
+  test("preserves Windows trigger when combined with full-trigger manifests", () => {
+    const plan = classifyChanges({
+      event: "pull_request",
+      paths: ["package.json", "rust/index-write/src/windows_first.rs"],
+    });
+    expect(plan.mode).toBe("full");
+    expect(plan.os_matrix).toEqual(["ubuntu-latest", "windows-latest"]);
+    expect(plan.bun_matrix.include.filter((l: { os: string }) => l.os === "windows-latest")).toHaveLength(3);
+  });
+
+  test("triggers run_native_preview for native-preview paths regardless of branch name", () => {
+    for (const path of [
+      "rust/typescript-index/src/preview.rs",
+      "rust/typescript-index/examples/qualify_bundle.py",
+      "rust/app/src/index_repository/verify/native_preview.rs",
+      "rust/app/tests/index_repository/verify/native_preview.rs",
+      "rust/app/tests/mcp_native_preview.rs",
+      "rust/app/src/index_repository/backend.rs",
+      ".github/workflows/native-analysis-comparison.yml",
+    ]) {
+      const plan = classifyChanges({ event: "pull_request", paths: [path] });
+      expect(plan.run_native_preview, path).toBe(true);
+    }
+
+    const unrelated = classifyChanges({
+      event: "pull_request",
+      paths: ["rust/verify-diff/src/lib.rs"],
+    });
+    expect(unrelated.run_native_preview).toBe(false);
+    expect(isNativePreviewTriggerPath("docs/adr/0031-change-scoped-ci-gates.md")).toBe(false);
+    expect(isWindowsTriggerPath("WINDOWS-IMPLEMENTATION.md")).toBe(false);
+    expect(isWindowsTriggerPath("rust/verify-diff/src/lib.rs")).toBe(false);
+    expect(isWindowsTriggerPath("rust/app/src/anchored_local_read/windows.rs")).toBe(true);
   });
 
   test("scopes packages/** and apps/** PRs to Bun suite + native qualification", () => {
@@ -167,9 +283,15 @@ describe("ci-classify", () => {
       ],
       { cwd: repoRoot, encoding: "utf8" },
     );
-    const parsed = JSON.parse(out) as { mode: string; os_matrix: string; run_rust_product: string };
+    const parsed = JSON.parse(out) as {
+      mode: string;
+      os_matrix: string;
+      run_rust_product: string;
+      run_native_preview: string;
+    };
     expect(parsed.mode).toBe("full");
     expect(parsed.run_rust_product).toBe("true");
+    expect(parsed.run_native_preview).toBe("false");
     expect(JSON.parse(parsed.os_matrix)).toEqual(["ubuntu-latest", "windows-latest"]);
   });
 });

@@ -34,7 +34,8 @@ jobs:
       run_tools_ts7: ${{ steps.plan.outputs.run_tools_ts7 }}
       os_matrix: ${{ steps.plan.outputs.os_matrix }}
       bun_matrix: ${{ steps.plan.outputs.bun_matrix }}
-      native_preview: ${{ github.event_name == 'pull_request' && github.repository == 'hoklims/semctx' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'codex/semctx-native-analysis-') && 'required' || 'not_applicable' }}
+      run_native_preview: ${{ steps.plan.outputs.run_native_preview }}
+      native_preview: ${{ github.event_name == 'pull_request' && github.repository == 'hoklims/semctx' && github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'codex/semctx-native-analysis-') || steps.plan.outputs.run_native_preview == 'true') && 'required' || 'not_applicable' }}
     env:
       SEMCTX_VERIFY_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
       SEMCTX_VERIFY_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}

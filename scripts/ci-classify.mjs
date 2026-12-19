@@ -40,7 +40,45 @@ const WINDOWS_PR_TRIGGER_EXACT = new Set([
   "scripts/ci-rust-product-test.mjs",
   "scripts/ci-run-os-boundaries.mjs",
   "rust-toolchain.toml",
+  "rust/app/src/anchored_local_read.rs",
+  "rust/app/src/cli_control/input_file.rs",
+  "rust/app/src/cli_control/bind_scope.rs",
+  "rust/app/src/semantic_slice/bind_scope.rs",
+  "tools/gates/src/os_boundaries.rs",
+  "tools/gates/src/process.rs",
+  "scripts/build-cli-package.ts",
+  "scripts/build-native-product.ts",
+  "scripts/build-plugin-runtime.ts",
+  "packages/semantic-engine/src/paths.ts",
+  "packages/semantic-engine/test/path-safety.test.ts",
+  "packages/app-services/src/bounded-process.ts",
+  "packages/app-services/src/git-process.ts",
+  "packages/mcp-server/src/repository-root.ts",
+  "packages/repository-store/src/workspace.ts",
 ]);
+
+const WINDOWS_PR_TRIGGER_PREFIXES = [
+  "rust/app/src/anchored_local_read/",
+  "rust/app/src/cli_control/bind_scope",
+  "rust/index-write/",
+  "rust/verification-state/",
+  "rust/git-observation/",
+  "rust/index-publication/",
+  "rust/mcp-root/",
+  "packages/core/src/path",
+];
+
+const NATIVE_PREVIEW_TRIGGER_EXACT = new Set([
+  "rust/app/src/index_repository/backend.rs",
+  "rust/app/tests/mcp_native_preview.rs",
+  ".github/workflows/native-analysis-comparison.yml",
+]);
+
+const NATIVE_PREVIEW_TRIGGER_PREFIXES = [
+  "rust/typescript-index/",
+  "rust/app/src/index_repository/verify/native_preview",
+  "rust/app/tests/index_repository/verify/native_preview",
+];
 
 const BUN_EXACT_PATHS = new Set([
   "compatibility.json",
@@ -90,6 +128,19 @@ export function isDocumentationPath(path) {
   return false;
 }
 
+export function isWindowsTriggerPath(path) {
+  if (!isValidPath(path) || isDocumentationPath(path)) return false;
+  if (WINDOWS_PR_TRIGGER_EXACT.has(path)) return true;
+  if (WINDOWS_PR_TRIGGER_PREFIXES.some((prefix) => path.startsWith(prefix))) return true;
+  return /(?:^|[/._-])windows(?:$|[/._-])/.test(path.toLowerCase());
+}
+
+export function isNativePreviewTriggerPath(path) {
+  if (!isValidPath(path) || isDocumentationPath(path)) return false;
+  if (NATIVE_PREVIEW_TRIGGER_EXACT.has(path)) return true;
+  return NATIVE_PREVIEW_TRIGGER_PREFIXES.some((prefix) => path.startsWith(prefix));
+}
+
 function buildBunMatrix(includeWindows) {
   const include = [];
   for (let i = 1; i <= 6; i += 1) {
@@ -107,7 +158,7 @@ export function classifyChanges({ event, paths }) {
   const isFullEvent = event === "push" || event === "workflow_dispatch";
   const list = Array.isArray(paths) ? paths : [];
 
-  const fullResult = (reason, includeWindows) => {
+  const fullResult = (reason, includeWindows, runNativePreview = false) => {
     const osMatrix = includeWindows ? ["ubuntu-latest", "windows-latest"] : ["ubuntu-latest"];
     return {
       mode: "full",
@@ -118,21 +169,22 @@ export function classifyChanges({ event, paths }) {
       run_tools_core: true,
       run_tools_r0: true,
       run_tools_ts7: true,
+      run_native_preview: runNativePreview,
       os_matrix: osMatrix,
       bun_matrix: buildBunMatrix(includeWindows),
     };
   };
 
   if (isFullEvent) {
-    return fullResult(`full cross-OS verification for ${event}`, true);
+    return fullResult(`full cross-OS verification for ${event}`, true, false);
   }
 
   if (list.length === 0) {
-    return fullResult("empty or unavailable diff (fail-closed)", false);
+    return fullResult("empty or unavailable diff (fail-closed)", false, false);
   }
 
   if (list.some((p) => !isValidPath(p))) {
-    return fullResult("invalid changed path (fail-closed)", false);
+    return fullResult("invalid changed path (fail-closed)", false, false);
   }
 
   if (list.every((p) => isDocumentationPath(p))) {
@@ -145,14 +197,20 @@ export function classifyChanges({ event, paths }) {
       run_tools_core: false,
       run_tools_r0: false,
       run_tools_ts7: false,
+      run_native_preview: false,
       os_matrix: ["ubuntu-latest"],
       bun_matrix: buildBunMatrix(false),
     };
   }
 
-  const includeWindows = list.some((p) => WINDOWS_PR_TRIGGER_EXACT.has(p));
+  const includeWindows = list.some((p) => isWindowsTriggerPath(p));
+  const runNativePreview = list.some((p) => isNativePreviewTriggerPath(p));
   if (list.some((p) => FULL_TRIGGER_EXACT.has(p))) {
-    return fullResult("CI, toolchain, or root dependency manifest changed", includeWindows);
+    return fullResult(
+      "CI, toolchain, or root dependency manifest changed",
+      includeWindows,
+      runNativePreview,
+    );
   }
 
   let runRustProduct = false;
@@ -212,20 +270,25 @@ export function classifyChanges({ event, paths }) {
       continue;
     }
 
-    return fullResult(`unclassified path requires full fallback: ${path}`, false);
+    return fullResult(
+      `unclassified path requires full fallback: ${path}`,
+      includeWindows,
+      runNativePreview,
+    );
   }
 
   return {
     mode: "scoped",
-    reason: "change-scoped verification",
+    reason: includeWindows ? "change-scoped cross-OS verification" : "change-scoped verification",
     run_rust_product: runRustProduct,
     run_native_qualify: runNativeQualify,
     run_bun: runBun,
     run_tools_core: runToolsCore,
     run_tools_r0: runToolsR0,
     run_tools_ts7: runToolsTs7,
-    os_matrix: ["ubuntu-latest"],
-    bun_matrix: buildBunMatrix(false),
+    run_native_preview: runNativePreview,
+    os_matrix: includeWindows ? ["ubuntu-latest", "windows-latest"] : ["ubuntu-latest"],
+    bun_matrix: buildBunMatrix(includeWindows && runBun),
   };
 }
 
@@ -290,6 +353,7 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
     run_tools_core: String(decision.run_tools_core),
     run_tools_r0: String(decision.run_tools_r0),
     run_tools_ts7: String(decision.run_tools_ts7),
+    run_native_preview: String(decision.run_native_preview),
     os_matrix: JSON.stringify(decision.os_matrix),
     bun_matrix: JSON.stringify(decision.bun_matrix),
   };
