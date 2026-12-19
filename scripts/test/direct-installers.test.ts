@@ -11,6 +11,7 @@ import {
   readFileSync,
   readlinkSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -149,6 +150,11 @@ describe("direct GitHub Releases installers (install.sh and install.ps1)", () =>
     expect(shSource).toContain("bin/rust-parser/tree-sitter-rust.wasm");
     expect(shSource).toContain("bin/typescript-lib");
     expect(shSource).toContain(".semctx-bundle-manifest.json");
+    expect(shSource).toContain("tar -tzf");
+    expect(shSource).toContain("tar -tvzf");
+    expect(shSource).toContain("find \"$stage_dir/bin/typescript-lib\" -mindepth 1 -maxdepth 1");
+    expect(shSource).toContain("trap 'cleanup; exit 130' INT");
+    expect(shSource).toContain("trap 'cleanup; exit 143' TERM");
     const shExec = shSource
       .split("\n")
       .filter((line) => !line.trimStart().startsWith("#"))
@@ -157,6 +163,7 @@ describe("direct GitHub Releases installers (install.sh and install.ps1)", () =>
       .split("\n")
       .filter((line) => !line.trimStart().startsWith("#"))
       .join("\n");
+    expect(shExec).not.toContain("{64}");
     expect(shExec).not.toMatch(/\bnpm\b/);
 
     expect(ps1Source).toContain("SEMCTX_VERSION");
@@ -164,6 +171,7 @@ describe("direct GitHub Releases installers (install.sh and install.ps1)", () =>
     expect(ps1Source).toContain("SEMCTX_RELEASE_BASE_URL");
     expect(ps1Source).toContain("/releases/latest");
     expect(ps1Source).toContain("Get-FileHash");
+    expect(ps1Source).toContain("Remove-DirectorySafely");
     expect(ps1Source).toContain("bin/semctx-typescript-indexer.exe");
     expect(ps1Source).toContain("bin/rust-parser/web-tree-sitter.wasm");
     expect(ps1Source).toContain("bin/rust-parser/tree-sitter-rust.wasm");
@@ -175,6 +183,139 @@ describe("direct GitHub Releases installers (install.sh and install.ps1)", () =>
     if (posixShell !== null) {
       const syntax = await runAsync([posixShell, "-n", installShPath], process.env);
       expect(syntax.code, syntax.err).toBe(0);
+
+      // Exercise install.sh security helpers directly in POSIX sh (mawk-safe checksums,
+      // tar-slip pre-inspection, hidden dotfile detection, trailing slash canonicalization).
+      const shWork = makeTempDir("semctx-install-sh-unit-");
+      const validTar = createFakeArchive(shWork, "linux-x64", { marker: "unit-valid" });
+      const validTarPath = join(shWork, "unit-valid-" + validTar.asset);
+      const csValidPath = join(shWork, "checksums-valid.sha256");
+      const csMalformedPath = join(shWork, "checksums-malformed.sha256");
+      writeFileSync(csValidPath, `${validTar.sha256}  ${validTar.asset}\n`);
+      writeFileSync(csMalformedPath, `${validTar.sha256}  ${validTar.asset}\nnot-a-valid-line\n`);
+
+      // Build a tar archive containing a parent-traversal path (../escape.txt) using gzip + raw tar header
+      const makeRawTarEntry = (name: string, typeflag: string, linkname = "", content = ""): Buffer => {
+        const header = Buffer.alloc(512, 0);
+        header.write(name, 0, Math.min(name.length, 100), "utf8");
+        header.write("0000644\0", 100, 8, "ascii");
+        header.write("0000000\0", 108, 8, "ascii");
+        header.write("0000000\0", 116, 8, "ascii");
+        const body = Buffer.from(content, "utf8");
+        header.write(`${body.length.toString(8).padStart(11, "0")}\0`, 124, 12, "ascii");
+        header.write("00000000000\0", 136, 12, "ascii");
+        header.write("        ", 148, 8, "ascii");
+        header.write(typeflag, 156, 1, "ascii");
+        if (linkname) header.write(linkname, 157, Math.min(linkname.length, 100), "utf8");
+        header.write("ustar\0", 257, 6, "ascii");
+        header.write("00", 263, 2, "ascii");
+        let chksum = 0;
+        for (let i = 0; i < 512; i += 1) chksum += header[i]!;
+        header.write(`${chksum.toString(8).padStart(6, "0")}\0 `, 148, 8, "ascii");
+        const pad = body.length % 512 === 0 ? 0 : 512 - (body.length % 512);
+        return Buffer.concat([header, body, Buffer.alloc(pad, 0), Buffer.alloc(1024, 0)]);
+      };
+      const tarSlipPath = join(shWork, "tar-slip.tar.gz");
+      const tarSymlinkPath = join(shWork, "tar-symlink.tar.gz");
+      writeFileSync(
+        tarSlipPath,
+        Bun.gzipSync(new Uint8Array(makeRawTarEntry("../escape.txt", "0", "", "evil\n"))),
+      );
+      writeFileSync(
+        tarSymlinkPath,
+        Bun.gzipSync(new Uint8Array(makeRawTarEntry("bin/semctx", "2", "/etc/passwd"))),
+      );
+
+      const toPosix = (p: string): string => {
+        const slashes = p.replaceAll("\\", "/");
+        if (process.platform === "win32" && /^[A-Za-z]:\//.test(slashes)) {
+          return `/${slashes[0]!.toLowerCase()}${slashes.slice(2)}`;
+        }
+        return slashes;
+      };
+      const shEnv = {
+        ...process.env,
+        SEMCTX_INSTALL_SOURCE_ONLY: "1",
+      };
+
+      const okCheck = await runAsync(
+        [
+          posixShell,
+          "-eu",
+          "-c",
+          `. "${toPosix(installShPath)}"
+           got="$(extract_expected_sha256 "${toPosix(csValidPath)}" "${validTar.asset}")"
+           test "$got" = "${validTar.sha256}"
+           preinspect_tar_archive "${toPosix(validTarPath)}"
+           norm="$(normalize_install_dir "${toPosix(shWork)}/rel-target///")"
+           case "$norm" in */rel-target) ;; *) exit 9 ;; esac`,
+        ],
+        shEnv,
+      );
+      expect(okCheck.code, okCheck.err).toBe(0);
+
+      const badChecksum = await runAsync(
+        [
+          posixShell,
+          "-eu",
+          "-c",
+          `. "${toPosix(installShPath)}"
+           extract_expected_sha256 "${toPosix(csMalformedPath)}" "${validTar.asset}"`,
+        ],
+        shEnv,
+      );
+      expect(badChecksum.code).not.toBe(0);
+      expect(badChecksum.err).toContain("malformed entry in checksums.sha256");
+
+      const tarSlipRejected = await runAsync(
+        [
+          posixShell,
+          "-eu",
+          "-c",
+          `. "${toPosix(installShPath)}"
+           preinspect_tar_archive "${toPosix(tarSlipPath)}"`,
+        ],
+        shEnv,
+      );
+      expect(tarSlipRejected.code).not.toBe(0);
+      expect(tarSlipRejected.err).toContain("unsafe tar path");
+
+      const tarSymlinkRejected = await runAsync(
+        [
+          posixShell,
+          "-eu",
+          "-c",
+          `. "${toPosix(installShPath)}"
+           preinspect_tar_archive "${toPosix(tarSymlinkPath)}"`,
+        ],
+        shEnv,
+      );
+      expect(tarSymlinkRejected.code).not.toBe(0);
+      expect(tarSymlinkRejected.err).toContain("disallowed entry type");
+
+      // Hidden dotfile inside bin/typescript-lib/ must be rejected by find -mindepth 1 -maxdepth 1
+      const dotfileStage = join(shWork, "dotfile-stage");
+      mkdirSync(join(dotfileStage, "bin", "rust-parser"), { recursive: true });
+      mkdirSync(join(dotfileStage, "bin", "typescript-lib"), { recursive: true });
+      writeFileSync(join(dotfileStage, "bin", "semctx"), "#!/bin/sh\n");
+      writeFileSync(join(dotfileStage, "bin", "semctx-typescript-indexer"), "idx\n");
+      writeFileSync(join(dotfileStage, "bin", "rust-parser", "web-tree-sitter.wasm"), "w");
+      writeFileSync(join(dotfileStage, "bin", "rust-parser", "tree-sitter-rust.wasm"), "r");
+      writeFileSync(join(dotfileStage, "bin", "typescript-lib", "lib.d.ts"), "declare const a: 1;\n");
+      writeFileSync(join(dotfileStage, "bin", "typescript-lib", ".hidden"), "sneaky\n");
+
+      const dotfileRejected = await runAsync(
+        [
+          posixShell,
+          "-eu",
+          "-c",
+          `. "${toPosix(installShPath)}"
+           verify_and_write_bundle_manifest "${toPosix(dotfileStage)}" "${VERSION}" "linux-x64" "${validTar.asset}" "${validTar.sha256}"`,
+        ],
+        shEnv,
+      );
+      expect(dotfileRejected.code).not.toBe(0);
+      expect(dotfileRejected.err).toContain(".hidden");
     }
   });
 
@@ -258,13 +399,49 @@ describe("direct GitHub Releases installers (install.sh and install.ps1)", () =>
         const siblings = readdirSync(join(workDir, "installed"));
         expect(siblings).toEqual(["semctx"]);
 
-        // 2. Atomic reinstall over existing install directory with explicit SEMCTX_VERSION
+        // 2. Atomic reinstall over existing install directory with trailing slash and nested junction
+        const outsideNestedTarget = makeTempDir("semctx-outside-nested-");
+        const nestedSentinel = join(outsideNestedTarget, "sentinel.txt");
+        writeFileSync(nestedSentinel, "do-not-delete-nested-target\n");
+        const nestedJunction = join(installDir, "bin", "nested-junction");
+        symlinkSync(outsideNestedTarget, nestedJunction, "junction");
+        expect(lstatSync(nestedJunction).isSymbolicLink()).toBe(true);
+
         const reinstall = await runPs1({
-          SEMCTX_INSTALL_DIR: installDir,
+          SEMCTX_INSTALL_DIR: `${installDir}\\`,
           SEMCTX_VERSION: TAG,
         });
         expect(reinstall.code, reinstall.err).toBe(0);
         expect(readdirSync(join(workDir, "installed"))).toEqual(["semctx"]);
+        expect(existsSync(nestedSentinel)).toBe(true);
+        expect(readFileSync(nestedSentinel, "utf8")).toBe("do-not-delete-nested-target\n");
+        expect(
+          verifyExtractedBundle({
+            dir: installDir,
+            version: VERSION,
+            target: "win32-x64",
+            expectedArchiveSha256: valid.sha256,
+            requireBundleManifest: true,
+          }).ok,
+        ).toBe(true);
+
+        // 2b. Root InstallDir is itself an NTFS junction with trailing slash: removes link without touching target
+        const outsideRootTarget = makeTempDir("semctx-outside-root-");
+        const rootSentinel = join(outsideRootTarget, "root-sentinel.txt");
+        writeFileSync(rootSentinel, "do-not-delete-root-target\n");
+        const rootJunctionDir = join(workDir, "root-junction", "semctx");
+        mkdirSync(join(workDir, "root-junction"), { recursive: true });
+        symlinkSync(outsideRootTarget, rootJunctionDir, "junction");
+        expect(lstatSync(rootJunctionDir).isSymbolicLink()).toBe(true);
+
+        const overRootJunction = await runPs1({
+          SEMCTX_INSTALL_DIR: `${rootJunctionDir}\\`,
+          SEMCTX_VERSION: TAG,
+        });
+        expect(overRootJunction.code, overRootJunction.err).toBe(0);
+        expect(lstatSync(rootJunctionDir).isSymbolicLink()).toBe(false);
+        expect(existsSync(rootSentinel)).toBe(true);
+        expect(readFileSync(rootSentinel, "utf8")).toBe("do-not-delete-root-target\n");
 
         // 3. Fail-closed on SHA-256 mismatch
         mode = "bad-sha";

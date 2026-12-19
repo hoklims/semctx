@@ -560,8 +560,9 @@ export function proveGitHubReleaseDelivery(
   }
 
   const releaseBaseUrl =
-    options.releaseBaseUrl
-    ?? (version !== null ? `https://github.com/${repository}/releases/download/v${version}` : null);
+    options.releaseBaseUrl !== undefined
+      ? options.releaseBaseUrl.replace(/\/+$/, "")
+      : (version !== null ? `https://github.com/${repository}/releases/download/v${version}` : null);
 
   let packageVersion: string | null = null;
   try {
@@ -959,7 +960,7 @@ function parseCliArgs(argv: readonly string[]): ProveGitHubReleaseOptions {
     else if (arg === "--assets-dir") assetsDir = next();
     else if (arg === "--package-json") packageJsonPath = next();
     else if (arg === "--repository") repository = next();
-    else if (arg === "--release-base-url") releaseBaseUrl = next();
+    else if (arg === "--release-base-url") releaseBaseUrl = next().replace(/\/+$/, "");
     else if (arg === "--extracted-dir") extractedDir = next();
     else if (arg === "--extracted-target") {
       const value = next();

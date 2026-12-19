@@ -1,8 +1,9 @@
 #!/bin/sh
 # Direct verified installer for Semctx on Linux (x64 / arm64).
 # Downloads release binaries directly from GitHub Releases (no npm required),
-# verifies archive SHA-256 fail-closed, validates full bundle inventory,
-# writes .semctx-bundle-manifest.json, and installs atomically.
+# verifies archive SHA-256 fail-closed, pre-inspects tar entries against tar-slip
+# and special files, validates full bundle inventory, writes
+# .semctx-bundle-manifest.json, and installs atomically.
 set -eu
 
 SEMCTX_REPO="${SEMCTX_REPO:-hoklims/semctx}"
@@ -31,15 +32,24 @@ download_file() {
   fi
 }
 
+is_valid_sha256() {
+  printf '%s\n' "$1" | awk '
+    NR == 1 && match($0, /^[0-9a-f]+$/) && RLENGTH == 64 { ok = 1 }
+    END { exit(ok ? 0 : 1) }
+  '
+}
+
 sha256_file() {
   file="$1"
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$file" | awk '{print tolower($1)}'
+    digest="$(sha256sum "$file" | awk '{print tolower($1)}')"
   elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$file" | awk '{print tolower($1)}'
+    digest="$(shasum -a 256 "$file" | awk '{print tolower($1)}')"
   else
     fail "sha256sum or shasum is required for SHA-256 verification"
   fi
+  is_valid_sha256 "$digest" || fail "invalid SHA-256 digest computed for $file"
+  printf '%s' "$digest"
 }
 
 detect_target() {
@@ -82,7 +92,7 @@ resolve_version() {
   api_url="${SEMCTX_API_BASE_URL%/}/repos/${SEMCTX_REPO}/releases/latest"
   meta_file="$1/latest-release.json"
   download_file "$api_url" "$meta_file"
-  tag="$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$meta_file" | head -n 1)"
+  tag="$(grep -Eo '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' "$meta_file" | head -n 1 | sed 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/')"
   if [ -z "$tag" ]; then
     fail "failed to resolve latest release tag from $api_url"
   fi
@@ -90,28 +100,98 @@ resolve_version() {
   printf '%s' "$tag"
 }
 
+# mawk-compatible (no {64} interval quantifier) and fail-closed on any malformed non-empty line.
 extract_expected_sha256() {
   checksums_file="$1"
   asset_name="$2"
   matches="$(awk -v target="$asset_name" '
     {
       gsub(/\r$/, "", $0)
-      if ($0 == "") next
-      if (match($0, /^[0-9A-Fa-f]{64}[[:space:]]+\*?/)) {
-        digest = tolower(substr($0, 1, 64))
-        rest = substr($0, RLENGTH + 1)
-        gsub(/^[[:space:]]+|[[:space:]]+$/, "", rest)
-        if (rest == target) {
-          print digest
-        }
+      if ($0 ~ /^[[:space:]]*$/) next
+      if (!match($0, /^[0-9A-Fa-f]+/) || RLENGTH != 64) {
+        exit 2
+      }
+      digest = tolower(substr($0, 1, 64))
+      rest = substr($0, 65)
+      if (!match(rest, /^[[:space:]]+\*?/)) {
+        exit 2
+      }
+      name = substr(rest, RLENGTH + 1)
+      gsub(/[[:space:]]+$/, "", name)
+      if (name == "") {
+        exit 2
+      }
+      if (name == target) {
+        print digest
       }
     }
-  ' "$checksums_file")"
+  ' "$checksums_file")" || fail "malformed entry in checksums.sha256"
+
   count="$(printf '%s\n' "$matches" | awk 'NF { c++ } END { print c + 0 }')"
   if [ "$count" -ne 1 ]; then
     fail "expected exactly one verified SHA-256 entry for $asset_name in checksums.sha256 (found $count)"
   fi
-  printf '%s' "$matches" | head -n 1
+  digest="$(printf '%s\n' "$matches" | head -n 1)"
+  is_valid_sha256 "$digest" || fail "invalid SHA-256 digest in checksums.sha256 for $asset_name"
+  printf '%s' "$digest"
+}
+
+preinspect_tar_archive() {
+  archive="$1"
+  # 1. Inspect raw paths before extraction: reject absolute paths, backslashes, and .. segments.
+  tar_paths="$(tar -tzf "$archive")" || fail "failed to list entries in ${archive}"
+  [ -n "$tar_paths" ] || fail "archive ${archive} is empty"
+  printf '%s\n' "$tar_paths" | awk '
+    {
+      path = $0
+      gsub(/\r$/, "", path)
+      if (path == "" || substr(path, 1, 1) == "/" || index(path, "\\") > 0) {
+        exit 3
+      }
+      n = split(path, parts, "/")
+      for (i = 1; i <= n; i++) {
+        if (parts[i] == "..") {
+          exit 3
+        }
+      }
+    }
+  ' || fail "archive ${archive} contains unsafe tar path (absolute, backslash, or parent traversal)"
+
+  # 2. Inspect entry types before extraction: allow only regular files (-) and directories (d).
+  tar_verbose="$(tar -tvzf "$archive")" || fail "failed to inspect entry modes in ${archive}"
+  printf '%s\n' "$tar_verbose" | awk '
+    NF > 0 {
+      t = substr($1, 1, 1)
+      if (t != "-" && t != "d") {
+        exit 4
+      }
+    }
+  ' || fail "archive ${archive} contains disallowed entry type (symlink, hardlink, device, or FIFO)"
+}
+
+normalize_install_dir() {
+  raw="$1"
+  [ -n "$raw" ] || fail "SEMCTX_INSTALL_DIR cannot be empty"
+  # Strip trailing slashes while refusing filesystem root.
+  trimmed="$raw"
+  while [ "${#trimmed}" -gt 1 ] && [ "${trimmed%/}" != "$trimmed" ]; do
+    trimmed="${trimmed%/}"
+  done
+  if [ "$trimmed" = "/" ]; then
+    fail "SEMCTX_INSTALL_DIR cannot be filesystem root '/'"
+  fi
+  parent="$(dirname "$trimmed")"
+  base="$(basename "$trimmed")"
+  if [ -z "$base" ] || [ "$base" = "." ] || [ "$base" = ".." ]; then
+    fail "invalid SEMCTX_INSTALL_DIR: $raw"
+  fi
+  mkdir -p "$parent"
+  abs_parent="$(cd "$parent" && pwd -P)"
+  if [ "$abs_parent" = "/" ]; then
+    printf '/%s' "$base"
+  else
+    printf '%s/%s' "$abs_parent" "$base"
+  fi
 }
 
 verify_and_write_bundle_manifest() {
@@ -145,21 +225,24 @@ verify_and_write_bundle_manifest() {
 
   ts_list_file="$stage_dir/.ts-lib-list.tmp"
   : > "$ts_list_file"
+  ts_entries_file="$stage_dir/.ts-lib-entries.tmp"
+  find "$stage_dir/bin/typescript-lib" -mindepth 1 -maxdepth 1 > "$ts_entries_file"
   ts_count=0
-  for entry in "$stage_dir/bin/typescript-lib"/*; do
-    [ -e "$entry" ] || continue
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
     name="$(basename "$entry")"
     if [ -L "$entry" ] || [ ! -f "$entry" ]; then
-      rm -f "$ts_list_file"
+      rm -f "$ts_list_file" "$ts_entries_file"
       fail "bin/typescript-lib/$name is not a regular file"
     fi
     if ! printf '%s\n' "$name" | grep -Eq '^[A-Za-z0-9._-]+\.d\.ts$'; then
-      rm -f "$ts_list_file"
+      rm -f "$ts_list_file" "$ts_entries_file"
       fail "bin/typescript-lib/ contains unexpected entry: $name"
     fi
     printf 'bin/typescript-lib/%s\n' "$name" >> "$ts_list_file"
     ts_count=$((ts_count + 1))
-  done
+  done < "$ts_entries_file"
+  rm -f "$ts_entries_file"
   if [ "$ts_count" -eq 0 ]; then
     rm -f "$ts_list_file"
     fail "extracted archive bin/typescript-lib/ directory is empty"
@@ -203,14 +286,16 @@ verify_and_write_bundle_manifest() {
 
 main() {
   target="$(detect_target)"
-  install_parent="$(dirname "$SEMCTX_INSTALL_DIR")"
-  mkdir -p "$install_parent"
+  install_dir="$(normalize_install_dir "$SEMCTX_INSTALL_DIR")"
+  install_parent="$(dirname "$install_dir")"
 
   work_dir="$(mktemp -d "${install_parent}/.semctx-install.XXXXXX")"
   cleanup() {
     rm -rf "$work_dir"
   }
-  trap cleanup EXIT INT TERM
+  trap cleanup EXIT
+  trap 'cleanup; exit 130' INT
+  trap 'cleanup; exit 143' TERM
 
   version_tag="$(resolve_version "$work_dir")"
   plain_version="${version_tag#v}"
@@ -233,27 +318,29 @@ main() {
     fail "SHA-256 mismatch for ${asset}: expected ${expected_sha}, got ${actual_sha}"
   fi
 
+  preinspect_tar_archive "$archive_file"
+
   stage_dir="$work_dir/stage"
   mkdir -p "$stage_dir"
   tar -xzf "$archive_file" -C "$stage_dir" || fail "failed to extract ${asset}"
 
   verify_and_write_bundle_manifest "$stage_dir" "$plain_version" "$target" "$asset" "$actual_sha"
 
-  # Atomic swap into SEMCTX_INSTALL_DIR (same filesystem via install_parent)
+  # Atomic swap into canonical install_dir (same filesystem via install_parent)
   backup_dir=""
-  if [ -L "$SEMCTX_INSTALL_DIR" ]; then
-    rm -f "$SEMCTX_INSTALL_DIR"
-  elif [ -e "$SEMCTX_INSTALL_DIR" ]; then
+  if [ -L "$install_dir" ]; then
+    rm -f "$install_dir"
+  elif [ -e "$install_dir" ]; then
     backup_dir="${install_parent}/.semctx-backup.$$"
     rm -rf "$backup_dir"
-    mv "$SEMCTX_INSTALL_DIR" "$backup_dir"
+    mv "$install_dir" "$backup_dir"
   fi
 
-  if ! mv "$stage_dir" "$SEMCTX_INSTALL_DIR"; then
+  if ! mv "$stage_dir" "$install_dir"; then
     if [ -n "$backup_dir" ] && [ -e "$backup_dir" ]; then
-      mv "$backup_dir" "$SEMCTX_INSTALL_DIR" || true
+      mv "$backup_dir" "$install_dir" || true
     fi
-    fail "failed to install bundle atomically into $SEMCTX_INSTALL_DIR"
+    fail "failed to install bundle atomically into $install_dir"
   fi
 
   if [ -n "$backup_dir" ] && [ -e "$backup_dir" ]; then
@@ -263,11 +350,13 @@ main() {
   mkdir -p "$SEMCTX_BIN_DIR"
   tmp_link="${SEMCTX_BIN_DIR}/.semctx-link.$$"
   rm -f "$tmp_link"
-  ln -s "$SEMCTX_INSTALL_DIR/bin/semctx" "$tmp_link"
+  ln -s "$install_dir/bin/semctx" "$tmp_link"
   mv -f "$tmp_link" "$SEMCTX_BIN_DIR/semctx"
 
-  printf 'Installed semctx %s (%s) into %s\n' "$version_tag" "$target" "$SEMCTX_INSTALL_DIR"
+  printf 'Installed semctx %s (%s) into %s\n' "$version_tag" "$target" "$install_dir"
   printf 'Symlinked CLI entrypoint at %s/semctx\n' "$SEMCTX_BIN_DIR"
 }
 
-main "$@"
+if [ "${SEMCTX_INSTALL_SOURCE_ONLY:-0}" != "1" ]; then
+  main "$@"
+fi

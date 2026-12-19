@@ -2,7 +2,8 @@
 # Works on Windows PowerShell 5.1+ and PowerShell 7+ (pwsh).
 # Downloads release binaries directly from GitHub Releases (no npm required),
 # verifies archive SHA-256 fail-closed, validates full bundle inventory,
-# writes .semctx-bundle-manifest.json, and installs atomically.
+# writes .semctx-bundle-manifest.json, and installs atomically without
+# traversing symbolic links or NTFS junctions.
 param(
   [string]$Version = $env:SEMCTX_VERSION,
   [string]$InstallDir = $env:SEMCTX_INSTALL_DIR,
@@ -23,6 +24,49 @@ try {
 
 function Fail([string]$Message) {
   throw "semctx installer error: $Message"
+}
+
+function Test-EntryExistsNoFollow([string]$Path) {
+  if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
+  try {
+    [void][System.IO.File]::GetAttributes($Path)
+    return $true
+  } catch {
+    return $false
+  }
+}
+
+# PowerShell 5.1 Remove-Item -Recurse can traverse NTFS junctions.
+# Walk entries explicitly and delete reparse points without descending into targets.
+function Remove-DirectorySafely([string]$Path) {
+  if ([string]::IsNullOrWhiteSpace($Path)) { return }
+  $attrs = $null
+  try {
+    $attrs = [System.IO.File]::GetAttributes($Path)
+  } catch {
+    return
+  }
+  $isReparse = (($attrs -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
+  $isDir = (($attrs -band [System.IO.FileAttributes]::Directory) -ne 0)
+  if ($isReparse) {
+    if ($isDir) {
+      [System.IO.Directory]::Delete($Path, $false)
+    } else {
+      [System.IO.File]::Delete($Path)
+    }
+    return
+  }
+  if (-not $isDir) {
+    if (($attrs -band [System.IO.FileAttributes]::ReadOnly) -ne 0) {
+      [System.IO.File]::SetAttributes($Path, ($attrs -band (-bnot [System.IO.FileAttributes]::ReadOnly)))
+    }
+    [System.IO.File]::Delete($Path)
+    return
+  }
+  foreach ($child in [System.IO.Directory]::GetFileSystemEntries($Path)) {
+    Remove-DirectorySafely -Path $child
+  }
+  [System.IO.Directory]::Delete($Path, $false)
 }
 
 function Assert-WindowsX64 {
@@ -118,28 +162,36 @@ function Expand-ZipSafely([string]$ArchivePath, [string]$StageDir) {
 }
 
 function Assert-NoReparsePoints([string]$RootDir) {
-  $rootInfo = Get-Item -LiteralPath $RootDir -Force
-  if (($rootInfo.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+  $rootAttrs = [System.IO.File]::GetAttributes($RootDir)
+  if (($rootAttrs -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
     Fail "bundle root is a symbolic link or junction"
   }
-  $allItems = Get-ChildItem -LiteralPath $RootDir -Recurse -Force
-  foreach ($item in $allItems) {
-    if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
-      Fail "bundle contains symbolic link or junction: $($item.FullName)"
+  $stack = New-Object System.Collections.Generic.Stack[string]
+  $stack.Push($RootDir)
+  while ($stack.Count -gt 0) {
+    $current = $stack.Pop()
+    foreach ($child in [System.IO.Directory]::GetFileSystemEntries($current)) {
+      $attrs = [System.IO.File]::GetAttributes($child)
+      if (($attrs -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        Fail "bundle contains symbolic link or junction: $child"
+      }
+      if (($attrs -band [System.IO.FileAttributes]::Directory) -ne 0) {
+        $stack.Push($child)
+      }
     }
   }
 }
 
 function Test-RealFile([string]$Path) {
-  if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
-  $item = Get-Item -LiteralPath $Path -Force
-  return (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0)
+  if (-not (Test-EntryExistsNoFollow $Path)) { return $false }
+  $attrs = [System.IO.File]::GetAttributes($Path)
+  return ((($attrs -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) -and (($attrs -band [System.IO.FileAttributes]::Directory) -eq 0))
 }
 
 function Test-RealDirectory([string]$Path) {
-  if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return $false }
-  $item = Get-Item -LiteralPath $Path -Force
-  return (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0)
+  if (-not (Test-EntryExistsNoFollow $Path)) { return $false }
+  $attrs = [System.IO.File]::GetAttributes($Path)
+  return ((($attrs -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) -and (($attrs -band [System.IO.FileAttributes]::Directory) -ne 0))
 }
 
 function Verify-AndWriteBundleManifest(
@@ -218,7 +270,11 @@ if ([string]::IsNullOrWhiteSpace($InstallDir)) {
   }
   $InstallDir = Join-Path $env:LOCALAPPDATA "semctx"
 }
-$InstallDir = [System.IO.Path]::GetFullPath($InstallDir)
+$trimmedInstallDir = $InstallDir.Trim().TrimEnd('\', '/')
+if ([string]::IsNullOrWhiteSpace($trimmedInstallDir) -or $trimmedInstallDir -match '^[A-Za-z]:$') {
+  Fail "invalid SEMCTX_INSTALL_DIR: $InstallDir"
+}
+$InstallDir = [System.IO.Path]::GetFullPath($trimmedInstallDir).TrimEnd('\', '/')
 $installParent = Split-Path -Parent $InstallDir
 if ([string]::IsNullOrEmpty($installParent)) {
   Fail "invalid SEMCTX_INSTALL_DIR: $InstallDir"
@@ -259,10 +315,10 @@ try {
   Verify-AndWriteBundleManifest -StageDir $stageDir -PlainVersion $plainVersion -Target $target -AssetName $asset -ArchiveSha256 $actualSha
 
   $backupDir = $null
-  if (Test-Path -LiteralPath $InstallDir) {
-    $existing = Get-Item -LiteralPath $InstallDir -Force
-    if (($existing.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
-      [System.IO.Directory]::Delete($InstallDir, $false)
+  if (Test-EntryExistsNoFollow $InstallDir) {
+    $existingAttrs = [System.IO.File]::GetAttributes($InstallDir)
+    if (($existingAttrs -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+      Remove-DirectorySafely -Path $InstallDir
     } else {
       $backupDir = Join-Path $installParent ".semctx-backup-$PID-$nonce"
       Move-Item -LiteralPath $InstallDir -Destination $backupDir
@@ -272,20 +328,18 @@ try {
   try {
     Move-Item -LiteralPath $stageDir -Destination $InstallDir
   } catch {
-    if ($null -ne $backupDir -and (Test-Path -LiteralPath $backupDir)) {
+    if ($null -ne $backupDir -and (Test-EntryExistsNoFollow $backupDir)) {
       Move-Item -LiteralPath $backupDir -Destination $InstallDir
     }
     throw
   }
 
-  if ($null -ne $backupDir -and (Test-Path -LiteralPath $backupDir)) {
-    Remove-Item -LiteralPath $backupDir -Recurse -Force
+  if ($null -ne $backupDir -and (Test-EntryExistsNoFollow $backupDir)) {
+    Remove-DirectorySafely -Path $backupDir
   }
 
   Write-Output "Installed semctx $versionTag ($target) into $InstallDir"
   Write-Output "Add $(Join-Path $InstallDir 'bin') to PATH to invoke semctx directly."
 } finally {
-  if (Test-Path -LiteralPath $workDir) {
-    Remove-Item -LiteralPath $workDir -Recurse -Force
-  }
+  Remove-DirectorySafely -Path $workDir
 }

@@ -139,6 +139,7 @@ describe("GitHub Releases delivery proof (decoupled from npm)", () => {
       tag: fixture.tag,
       assetsDir: fixture.assetsDir,
       packageJsonPath: fixture.packageJsonPath,
+      releaseBaseUrl: `https://github.com/hoklims/semctx/releases/download/${fixture.tag}///`,
       extractedBundle: {
         dir: fixture.extractedDir,
         target: "linux-x64",
@@ -148,6 +149,9 @@ describe("GitHub Releases delivery proof (decoupled from npm)", () => {
     });
 
     expect(receipt.ok, receipt.errors.join("; ")).toBe(true);
+    expect(receipt.release.releaseBaseUrl).toBe(
+      `https://github.com/hoklims/semctx/releases/download/${fixture.tag}`,
+    );
     expect(receipt.schemaVersion).toBe(GITHUB_RELEASE_DELIVERY_PROOF_SCHEMA_VERSION);
     expect(receipt.kind).toBe(GITHUB_RELEASE_DELIVERY_PROOF_KIND);
     expect(receipt.authority).toBe(GITHUB_RELEASE_DELIVERY_AUTHORITY);
