@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { claimId, evidenceId, compareIds, DIVERGENT_STATEMENT_TAG } from "@semantic-context/core";
 import type {
   Claim,
@@ -159,7 +160,51 @@ export function buildClaims(index: GraphIndex): Claim[] {
 
   claims.push(...buildDocumentationClaims(index));
 
-  return claims.sort((a, b) => compareIds(a.id, b.id));
+  return disambiguateClaimIds(claims);
+}
+
+function claimDisambiguationDigest(claim: Claim): string {
+  const canonical = JSON.stringify([
+    "claim-v1",
+    claim.kind,
+    claim.subjectNodeIds,
+    claim.statement,
+  ]);
+  return `sha256:${createHash("sha256").update(canonical).digest("hex")}`;
+}
+
+/**
+ * SQLite stores one row per claim ID. Keep the historical short FNV-1a ID for singletons and
+ * deterministically bind every colliding claim to its canonical identity tuple, independent of
+ * traversal order.
+ */
+function disambiguateClaimIds(claims: Claim[]): Claim[] {
+  claims.sort((a, b) => compareIds(a.id, b.id));
+  let renamed = false;
+  let start = 0;
+  while (start < claims.length) {
+    const id = claims[start]!.id;
+    let end = start + 1;
+    while (end < claims.length && claims[end]!.id === id) end++;
+    if (end - start >= 2) {
+      const seenDigests = new Set<string>();
+      for (let i = start; i < end; i++) {
+        const claim = claims[i]!;
+        const digest = claimDisambiguationDigest(claim);
+        if (seenDigests.has(digest)) {
+          throw new Error(`duplicate claim ${id}`);
+        }
+        seenDigests.add(digest);
+        claims[i] = { ...claim, id: `${id}:${digest}` };
+      }
+      renamed = true;
+    }
+    start = end;
+  }
+  if (renamed) {
+    claims.sort((a, b) => compareIds(a.id, b.id));
+  }
+  return claims;
 }
 
 /** Deprecated / contradicting documents become non-normative claims, never authoritative. */

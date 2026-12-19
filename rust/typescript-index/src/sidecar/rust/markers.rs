@@ -70,7 +70,7 @@ mod tests {
     }
 
     fn ordinary(source: &str) -> Result<Vec<Value>> {
-        let mut budget = crate::acquire::MAX_CAPTURE_BYTES;
+        let mut budget = super::super::MAX_RUST_MARKER_EXCERPT_BYTES;
         facts(
             PATH,
             "repo:example",
@@ -273,7 +273,7 @@ mod tests {
         let source = format!("// 💳\r\n{doc}pub fn pay() {{}}\r\n");
         let mut items = symbols(&source)?;
         let project = |items: &[Value]| {
-            let mut budget = crate::acquire::MAX_CAPTURE_BYTES;
+            let mut budget = super::super::MAX_RUST_MARKER_EXCERPT_BYTES;
             facts(
                 PATH,
                 "repo:example",
@@ -304,7 +304,7 @@ mod tests {
         let observations = symbols(source)?;
         let member = Membership::default();
         let project = |member, mode| {
-            let mut budget = crate::acquire::MAX_CAPTURE_BYTES;
+            let mut budget = super::super::MAX_RUST_MARKER_EXCERPT_BYTES;
             facts(
                 PATH,
                 "repo:example",

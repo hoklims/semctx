@@ -139,8 +139,9 @@ The test checks that no configuration changed. It never applies a migration.
 The private CLI uses `index --json` on v2 glob selections with actual Python
 or Rust subjects, including libraries without TypeScript. It captures nested
 workspace manifests and resolver inputs and binds them to the published
-snapshot. The ordinary limits remain 2,048 entries, 1 MiB per file and
-8 MiB total. The compiler runs with one worker. Ordinary v2 projects with a
+snapshot. The ordinary limits are 16,384 entries, 1 MiB per file and
+32 MiB total (with a dedicated 8 MiB budget for repeated Rust marker
+excerpts). The compiler runs with one worker. Ordinary v2 projects with a
 selected TypeScript source under a nested `package.json` or `tsconfig.json`
 use the same retained workspace inputs even without Python or Rust.
 Flat TypeScript projects, JavaScript-only selections and v1 keep their prior
@@ -185,8 +186,8 @@ Python star imports retain a limitation on imported names. Parse failures remain
 
 The partial source and configuration limit is 32 MiB, or 40 MiB for a Rust
 selection with 48 MiB of discovery output. The partial compiler output
-limit is 128 MiB and the compiler deadline remains 30 seconds. The ordinary
-limits are unchanged.
+limit is 128 MiB and the compiler deadline remains 30 seconds. Ordinary
+indexing uses 16,384 entries, 1 MiB per file and 32 MiB total.
 
 Use `status --json`, `index-health --json` and `verify diff --format json`
 to check the refusal. These commands must exit 3 for this partial index.

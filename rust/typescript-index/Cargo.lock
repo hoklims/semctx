@@ -842,6 +842,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
 ]
 
@@ -852,6 +853,7 @@ dependencies = [
  "context-scoring",
  "regex",
  "ryu-js",
+ "semctx-canonical",
  "serde",
  "serde_json",
  "unicode-normalization",

@@ -63,8 +63,12 @@ function isUnresolvedReference(value: unknown): value is UnresolvedReference {
   ) {
     return false;
   }
-  return edgeId(value["kind"] as RepositoryEdge["kind"], value["from"], value["to"])
-    === value["edgeId"];
+  const shortId = edgeId(value["kind"] as RepositoryEdge["kind"], value["from"], value["to"]);
+  if (value["edgeId"] === shortId) return true;
+  return (
+    value["edgeId"]
+    === `${shortId}:${digestCanonical(["edge-v1", value["kind"], value["from"], value["to"]])}`
+  );
 }
 
 /**

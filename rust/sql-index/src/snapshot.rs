@@ -132,7 +132,7 @@ fn merge_node(existing: &mut Node, incoming: Node) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn derive_claim(node: &Node) -> Result<(String, Value), String> {
+fn derive_claim(node: &Node) -> Result<Value, String> {
     let fallback = format!("Invariant: {}", node.name);
     let statement = node
         .metadata
@@ -153,12 +153,115 @@ fn derive_claim(node: &Node) -> Result<(String, Value), String> {
         .map(SourceLine::id)
         .filter(|id| seen.insert(id.clone()))
         .collect();
-    let claim = json!({
+    Ok(json!({
         "id": id, "kind": "invariant", "statement": statement, "subjectNodeIds": [node.id],
         "evidenceIds": evidence_ids, "authority": authority, "freshness": freshness,
         "confidence": confidence, "verificationStatus": "inferred", "tags": ["invariant", "from-migration"]
+    }))
+}
+
+fn short_edge_id(kind: &str, from: &str, to: &str) -> String {
+    format!("edge:{kind}:{:08x}", fnv1a(&format!("{from}->{to}")))
+}
+
+fn disambiguate_edges(edges: &mut [Edge]) -> Result<(), Box<dyn std::error::Error>> {
+    let mut counts = BTreeMap::<String, usize>::new();
+    for edge in edges.iter() {
+        *counts
+            .entry(short_edge_id(&edge.kind, &edge.from, &edge.to))
+            .or_default() += 1;
+    }
+    for edge in edges.iter_mut() {
+        let short = short_edge_id(&edge.kind, &edge.from, &edge.to);
+        edge.id = if counts.get(&short).copied().unwrap_or_default() > 1 {
+            let digest = semctx_canonical::digest_canonical(&json!([
+                "edge-v1", edge.kind, edge.from, edge.to
+            ]))?;
+            format!("{short}:{digest}")
+        } else {
+            short
+        };
+    }
+    edges.sort_by(|left, right| crate::sidecar::compare_text(&left.id, &right.id));
+    Ok(())
+}
+
+fn base_id(id: &str) -> &str {
+    id.split_once(":sha256:").map_or(id, |(short, _)| short)
+}
+
+fn disambiguate_claim_rows(claims: &mut [Value]) -> Result<(), Box<dyn std::error::Error>> {
+    let mut counts = BTreeMap::<String, usize>::new();
+    for claim in claims.iter() {
+        let id = claim["id"].as_str().ok_or("missing claim identity")?;
+        *counts.entry(base_id(id).to_owned()).or_default() += 1;
+    }
+    let mut seen = BTreeSet::new();
+    for claim in claims.iter_mut() {
+        let short = base_id(claim["id"].as_str().ok_or("missing claim identity")?).to_owned();
+        let resolved = if counts.get(&short).copied().unwrap_or_default() > 1 {
+            let key = json!([
+                "claim-v1",
+                claim["kind"],
+                claim["subjectNodeIds"],
+                claim["statement"]
+            ]);
+            let digest = semctx_canonical::digest_canonical(&key)?;
+            format!("{short}:{digest}")
+        } else {
+            short
+        };
+        if !seen.insert(resolved.clone()) {
+            return Err("SQL and Markdown facts share a claim identity".into());
+        }
+        claim["id"] = json!(resolved);
+    }
+    claims.sort_by(|left, right| {
+        crate::sidecar::compare_text(
+            left["id"].as_str().unwrap_or_default(),
+            right["id"].as_str().unwrap_or_default(),
+        )
     });
-    Ok((id, claim))
+    Ok(())
+}
+
+fn disambiguate_edge_rows(edges: &mut [Value]) -> Result<(), Box<dyn std::error::Error>> {
+    let mut counts = BTreeMap::<String, usize>::new();
+    for edge in edges.iter() {
+        let kind = edge["kind"].as_str().ok_or("missing edge kind")?;
+        let from = edge["from"].as_str().ok_or("missing edge source")?;
+        let to = edge["to"].as_str().ok_or("missing edge target")?;
+        *counts.entry(short_edge_id(kind, from, to)).or_default() += 1;
+    }
+    let mut seen = BTreeSet::new();
+    for edge in edges.iter_mut() {
+        let kind = edge["kind"].as_str().ok_or("missing edge kind")?;
+        let from = edge["from"].as_str().ok_or("missing edge source")?;
+        let to = edge["to"].as_str().ok_or("missing edge target")?;
+        let existing_id = edge["id"].as_str().ok_or("missing edge identity")?;
+        let short = short_edge_id(kind, from, to);
+        let resolved = if counts.get(&short).copied().unwrap_or_default() > 1 {
+            let digest = semctx_canonical::digest_canonical(&json!(["edge-v1", kind, from, to]))?;
+            format!("{short}:{digest}")
+        } else if existing_id.starts_with(&format!("{short}:sha256:")) {
+            existing_id.to_owned()
+        } else {
+            short
+        };
+        if !seen.insert(resolved.clone()) {
+            return Err(
+                "SQL and Markdown facts share an identity outside the repository node".into(),
+            );
+        }
+        edge["id"] = json!(resolved);
+    }
+    edges.sort_by(|left, right| {
+        crate::sidecar::compare_text(
+            left["id"].as_str().unwrap_or_default(),
+            right["id"].as_str().unwrap_or_default(),
+        )
+    });
+    Ok(())
 }
 
 pub(crate) fn assemble(
@@ -175,7 +278,7 @@ pub(crate) fn assemble(
         return Err("invalid or duplicate selected path".into());
     }
     let mut nodes = BTreeMap::new();
-    let mut edges = BTreeMap::<String, Edge>::new();
+    let mut edges = BTreeMap::<(String, String, String), Edge>::new();
     let mut evidence = BTreeMap::new();
     let mut artifacts = BTreeSet::new();
     nodes.insert(
@@ -262,16 +365,13 @@ pub(crate) fn assemble(
                 {
                     return Err("unsupported SQL or Markdown edge".into());
                 }
-                let hash = fnv1a(&format!("{from}->{to}"));
-                let id = format!("edge:{kind}:{hash:08x}");
-                if let Some(existing) = edges.get_mut(&id) {
-                    if existing.from != from || existing.to != to {
-                        return Err("SQL edge identity collision".into());
-                    }
+                let tuple = (kind.clone(), from.clone(), to.clone());
+                if let Some(existing) = edges.get_mut(&tuple) {
                     existing.evidence.extend(evidence);
                 } else {
+                    let id = short_edge_id(&kind, &from, &to);
                     edges.insert(
-                        id.clone(),
+                        tuple,
                         Edge {
                             id,
                             kind,
@@ -298,15 +398,18 @@ pub(crate) fn assemble(
         return Err("SQL fact endpoints do not match selected paths".into());
     }
 
-    let claims = nodes
+    let mut edges: Vec<_> = edges.into_values().collect();
+    disambiguate_edges(&mut edges)?;
+    let mut claims = nodes
         .values()
         .filter(|node| node.kind == "invariant")
         .map(derive_claim)
-        .collect::<Result<BTreeMap<_, _>, _>>()?;
+        .collect::<Result<Vec<_>, _>>()?;
+    disambiguate_claim_rows(&mut claims)?;
     Ok(json!({
-        "graph": { "nodes": nodes.into_values().collect::<Vec<_>>(), "edges": edges.into_values().collect::<Vec<_>>() },
+        "graph": { "nodes": nodes.into_values().collect::<Vec<_>>(), "edges": edges },
         "evidence": evidence.into_values().collect::<Vec<_>>(),
-        "claims": claims.into_values().collect::<Vec<_>>()
+        "claims": claims
     }))
 }
 
@@ -323,6 +426,24 @@ pub(crate) fn merge_disjoint_markdown_rows(
             .pointer(pointer)
             .and_then(Value::as_array)
             .ok_or("missing migration rows")?;
+        if pointer == "/graph/edges" {
+            let mut combined: Vec<_> = documents
+                .drain(..)
+                .chain(migration_rows.iter().cloned())
+                .collect();
+            disambiguate_edge_rows(&mut combined)?;
+            *documents = combined;
+            continue;
+        }
+        if pointer == "/claims" {
+            let mut combined: Vec<_> = documents
+                .drain(..)
+                .chain(migration_rows.iter().cloned())
+                .collect();
+            disambiguate_claim_rows(&mut combined)?;
+            *documents = combined;
+            continue;
+        }
         let mut combined = BTreeMap::<String, Value>::new();
         for row in documents.drain(..).chain(migration_rows.iter().cloned()) {
             let id = row["id"]
@@ -344,4 +465,136 @@ pub(crate) fn merge_disjoint_markdown_rows(
         *documents = sorted.into_iter().map(|(_, row)| row).collect();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn migration_analysis(entries: &[(&str, &str)]) -> SqlAnalysis {
+        let mut paths = Vec::new();
+        let mut facts = Vec::new();
+        let mut ordinal = 1;
+        for (path, inv_name) in entries {
+            paths.push((*path).to_owned());
+            let source = SourceLine {
+                file_path: (*path).to_owned(),
+                start_line: 1,
+                source_kind: "code".into(),
+            };
+            let mig_id = format!("mig:{path}");
+            let inv_id = format!("inv:{inv_name}");
+            facts.push(Fact::Node {
+                ordinal,
+                node: Node {
+                    id: mig_id.clone(),
+                    kind: "migration".into(),
+                    name: (*path).to_owned(),
+                    file_path: Some((*path).to_owned()),
+                    evidence: vec![source.clone()],
+                    metadata: Map::from_iter([("tables".into(), json!("orders"))]),
+                    tags: Vec::new(),
+                },
+            });
+            ordinal += 1;
+            facts.push(Fact::Edge {
+                ordinal,
+                kind: "belongs_to".into(),
+                from: mig_id.clone(),
+                to: "repo:fixture".into(),
+                evidence: vec![source.clone()],
+                metadata: BTreeMap::new(),
+            });
+            ordinal += 1;
+            facts.push(Fact::Node {
+                ordinal,
+                node: Node {
+                    id: inv_id.clone(),
+                    kind: "invariant".into(),
+                    name: (*inv_name).to_owned(),
+                    file_path: None,
+                    evidence: vec![source.clone()],
+                    metadata: Map::from_iter([("statement".into(), json!("Must balance."))]),
+                    tags: vec!["from-migration".into()],
+                },
+            });
+            ordinal += 1;
+            facts.push(Fact::Edge {
+                ordinal,
+                kind: "related_to".into(),
+                from: mig_id,
+                to: inv_id,
+                evidence: vec![source],
+                metadata: BTreeMap::new(),
+            });
+            ordinal += 1;
+        }
+        SqlAnalysis { paths, facts }
+    }
+
+    #[test]
+    fn disambiguates_colliding_sql_edges_and_claims_deterministically() {
+        let a = ("migrations/m1a0yhwn.sql", "iba3n8r");
+        let b = ("migrations/mhb090w.sql", "i19v6t7k");
+        let c = ("migrations/other.sql", "other");
+
+        let single_a = assemble("/fixture", migration_analysis(&[a])).unwrap();
+        let single_b = assemble("/fixture", migration_analysis(&[b])).unwrap();
+        let belongs_id = |snapshot: &Value| {
+            snapshot["graph"]["edges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|edge| edge["kind"] == "belongs_to")
+                .unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let short_edge = belongs_id(&single_a);
+        assert_eq!(short_edge, belongs_id(&single_b));
+        let short_claim = single_a["claims"][0]["id"].as_str().unwrap().to_owned();
+        assert_eq!(short_claim, single_b["claims"][0]["id"].as_str().unwrap());
+
+        let forward = assemble("/fixture", migration_analysis(&[a, b, c])).unwrap();
+        let reverse = assemble("/fixture", migration_analysis(&[c, b, a])).unwrap();
+        assert_eq!(forward, reverse);
+
+        let belongs: Vec<_> = forward["graph"]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|edge| edge["kind"] == "belongs_to")
+            .collect();
+        assert_eq!(belongs.len(), 3);
+        for edge in belongs
+            .iter()
+            .filter(|edge| edge["from"] != "mig:migrations/other.sql")
+        {
+            let digest = semctx_canonical::digest_canonical(&json!([
+                "edge-v1",
+                edge["kind"],
+                edge["from"],
+                edge["to"]
+            ]))
+            .unwrap();
+            assert_eq!(edge["id"], format!("{short_edge}:{digest}"));
+        }
+
+        let claims = forward["claims"].as_array().unwrap();
+        assert_eq!(claims.len(), 3);
+        for claim in claims
+            .iter()
+            .filter(|claim| claim["subjectNodeIds"] != json!(["inv:other"]))
+        {
+            let digest = semctx_canonical::digest_canonical(&json!([
+                "claim-v1",
+                claim["kind"],
+                claim["subjectNodeIds"],
+                claim["statement"]
+            ]))
+            .unwrap();
+            assert_eq!(claim["id"], format!("{short_claim}:{digest}"));
+        }
+    }
 }

@@ -196,6 +196,28 @@ fn claims(nodes: &BTreeMap<String, Value>, edges: &[Value]) -> Vec<Value> {
         ));
     }
     claims.sort_by(|left, right| compare_text(field(left, "id"), field(right, "id")));
+    let mut renamed = false;
+    for group in claims.chunk_by_mut(|left, right| left["id"] == right["id"]) {
+        if group.len() < 2 {
+            continue;
+        }
+        for item in group {
+            let key = json!([
+                "claim-v1",
+                item["kind"],
+                item["subjectNodeIds"],
+                item["statement"]
+            ]);
+            let digest =
+                semctx_canonical::digest_canonical(&key).expect("canonical document claim key");
+            let id = field(item, "id").to_owned();
+            item["id"] = json!(format!("{id}:{digest}"));
+        }
+        renamed = true;
+    }
+    if renamed {
+        claims.sort_by(|left, right| compare_text(field(left, "id"), field(right, "id")));
+    }
     claims
 }
 
@@ -228,7 +250,7 @@ pub fn project_documents(
             "evidence":[], "tags":[], "metadata":{"root":repository_root}
         }),
     )]);
-    let mut edges = BTreeMap::<String, Value>::new();
+    let mut edges_by_tuple = BTreeMap::<(String, String, String), Value>::new();
     let mut records = BTreeMap::new();
     for (path, content) in documents {
         for mut fact in document_facts(path, content, &repository_id, 0) {
@@ -250,36 +272,49 @@ pub fn project_documents(
             if fact_type.as_ref().and_then(Value::as_str) == Some("node") {
                 insert_node(&mut nodes, fact)?;
             } else {
-                let kind = field(&fact, "kind");
-                let hash = short_hash(&format!("{}->{}", field(&fact, "from"), field(&fact, "to")));
-                let id = format!("edge:{kind}:{hash}");
+                let tuple = (
+                    field(&fact, "kind").to_owned(),
+                    field(&fact, "from").to_owned(),
+                    field(&fact, "to").to_owned(),
+                );
                 fact.as_object_mut()
                     .expect("producer fact")
                     .remove("provenance");
-                if let Some(existing) = edges.get_mut(&id) {
+                if let Some(existing) = edges_by_tuple.get_mut(&tuple) {
                     merge_evidence(existing, &fact);
                 } else {
-                    fact["id"] = json!(id);
-                    edges.insert(id, fact);
+                    edges_by_tuple.insert(tuple, fact);
                 }
             }
         }
     }
+    let mut short_id_counts = BTreeMap::<String, usize>::new();
+    for (kind, from, to) in edges_by_tuple.keys() {
+        let short_id = format!("edge:{kind}:{}", short_hash(&format!("{from}->{to}")));
+        *short_id_counts.entry(short_id).or_default() += 1;
+    }
     let mut unresolved = Vec::new();
-    let edges: Vec<_> = edges
-        .into_iter()
-        .filter_map(|(id, edge)| {
-            let to = field(&edge, "to");
-            if nodes.contains_key(to) {
-                Some(edge)
-            } else {
-                unresolved.push(json!({
-                    "edgeId":id, "kind":edge["kind"], "from":edge["from"], "to":to, "missing":to
-                }));
-                None
-            }
-        })
-        .collect();
+    let mut edges = Vec::new();
+    for ((kind, from, to), mut edge) in edges_by_tuple {
+        let short_id = format!("edge:{kind}:{}", short_hash(&format!("{from}->{to}")));
+        let id = if short_id_counts.get(&short_id).copied().unwrap_or_default() > 1 {
+            let digest = semctx_canonical::digest_canonical(&json!(["edge-v1", kind, from, to]))
+                .expect("canonical edge key");
+            format!("{short_id}:{digest}")
+        } else {
+            short_id
+        };
+        edge["id"] = json!(id);
+        if nodes.contains_key(&to) {
+            edges.push(edge);
+        } else {
+            unresolved.push(json!({
+                "edgeId":id, "kind":edge["kind"], "from":edge["from"], "to":to, "missing":to
+            }));
+        }
+    }
+    edges.sort_by(|left, right| compare_text(field(left, "id"), field(right, "id")));
+    unresolved.sort_by(|left, right| compare_text(field(left, "edgeId"), field(right, "edgeId")));
     let claims = claims(&nodes, &edges);
     let sorted = |items: BTreeMap<String, Value>| {
         let mut items: Vec<_> = items.into_iter().collect();
@@ -405,6 +440,67 @@ mod tests {
                 project_documents("/fixture", &documents),
                 Err(DocumentProjectionError::InvalidDocumentScope)
             );
+        }
+    }
+
+    #[test]
+    fn disambiguates_colliding_edge_and_claim_ids_deterministically() {
+        let body = "---\nstatus: deprecated\n---\n# Note\n";
+        let doc_a = ("docs/d9s2zwx.md", body);
+        let doc_b = ("docs/d1rffe85.md", body);
+        let doc_c = ("docs/other.md", body);
+
+        let single_a = project_documents("/fixture", &[doc_a]).unwrap();
+        let single_b = project_documents("/fixture", &[doc_b]).unwrap();
+        assert_eq!(
+            single_a["graph"]["edges"][0]["id"],
+            single_b["graph"]["edges"][0]["id"]
+        );
+        assert_eq!(single_a["claims"][0]["id"], single_b["claims"][0]["id"]);
+        let short_edge = single_a["graph"]["edges"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let short_claim = single_a["claims"][0]["id"].as_str().unwrap().to_owned();
+
+        let forward = project_documents("/fixture", &[doc_a, doc_b, doc_c]).unwrap();
+        let reverse = project_documents("/fixture", &[doc_c, doc_b, doc_a]).unwrap();
+        assert_eq!(forward, reverse);
+
+        let edges = forward["graph"]["edges"].as_array().unwrap();
+        assert_eq!(edges.len(), 3);
+        let colliding_edges: Vec<_> = edges
+            .iter()
+            .filter(|edge| edge["from"] != "doc:docs/other.md")
+            .collect();
+        assert_eq!(colliding_edges.len(), 2);
+        for edge in &colliding_edges {
+            let digest = semctx_canonical::digest_canonical(&json!([
+                "edge-v1",
+                edge["kind"],
+                edge["from"],
+                edge["to"]
+            ]))
+            .unwrap();
+            assert_eq!(edge["id"], format!("{short_edge}:{digest}"));
+        }
+
+        let claims = forward["claims"].as_array().unwrap();
+        assert_eq!(claims.len(), 3);
+        let colliding_claims: Vec<_> = claims
+            .iter()
+            .filter(|claim| claim["subjectNodeIds"] != json!(["doc:docs/other.md"]))
+            .collect();
+        assert_eq!(colliding_claims.len(), 2);
+        for item in &colliding_claims {
+            let digest = semctx_canonical::digest_canonical(&json!([
+                "claim-v1",
+                item["kind"],
+                item["subjectNodeIds"],
+                item["statement"]
+            ]))
+            .unwrap();
+            assert_eq!(item["id"], format!("{short_claim}:{digest}"));
         }
     }
 }

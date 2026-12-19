@@ -9,6 +9,8 @@ use semctx_rust_extract::{RustSource, extract_rust, extract_rust_for_index};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+const MAX_RUST_MARKER_EXCERPT_BYTES: usize = 8 * 1024 * 1024;
+
 #[derive(Default)]
 struct Observations {
     symbols: Vec<Value>,
@@ -324,7 +326,8 @@ pub(super) fn append(
         schema: coords.schema.clone(),
         producer: json!({"identity":"@semantic-context/rust-extract/experimental-native","version":env!("CARGO_PKG_VERSION")}),
     };
-    let mut repeated_bytes_left = crate::acquire::MAX_CAPTURE_BYTES;
+    // Dedicated budget for duplicated Rust marker excerpts, independent of ordinary capture limits.
+    let mut repeated_bytes_left = MAX_RUST_MARKER_EXCERPT_BYTES;
     for (file, record) in files.iter().zip(selected) {
         let path = &file.rel_path;
         let item = observations.remove(path).ok_or("missing Rust file")?;
