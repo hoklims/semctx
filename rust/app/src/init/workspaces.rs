@@ -10,6 +10,7 @@ const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 pub(crate) struct DetectedWorkspaces {
     pub(crate) js_ts: Vec<String>,
     pub(crate) cargo: Vec<String>,
+    pub(crate) excludes: Vec<String>,
 }
 
 impl DetectedWorkspaces {
@@ -18,30 +19,73 @@ impl DetectedWorkspaces {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct WorkspaceSelection {
+    pub(crate) include: Vec<String>,
+    pub(crate) exclude: Vec<String>,
+    pub(crate) has_cargo: bool,
+}
+
+enum WorkspaceEntry {
+    Include(String),
+    Exclude(String),
+}
+
 pub(crate) fn detect(root: &Path) -> DetectedWorkspaces {
     let mut js_ts = BTreeSet::new();
-    for entry in parse_package_json_workspaces(root) {
-        js_ts.insert(entry);
+    let mut excludes = BTreeSet::new();
+    for entry in parse_package_json_workspaces(root)
+        .into_iter()
+        .chain(parse_pnpm_workspace_yaml(root))
+    {
+        match entry {
+            WorkspaceEntry::Include(pattern) => {
+                js_ts.insert(pattern);
+            }
+            WorkspaceEntry::Exclude(pattern) => {
+                excludes.insert(pattern);
+            }
+        }
     }
-    for entry in parse_pnpm_workspace_yaml(root) {
-        js_ts.insert(entry);
+    let mut cargo = BTreeSet::new();
+    for entry in parse_cargo_workspace_members(root) {
+        match entry {
+            WorkspaceEntry::Include(pattern) => {
+                cargo.insert(pattern);
+            }
+            WorkspaceEntry::Exclude(pattern) => {
+                excludes.insert(pattern);
+            }
+        }
     }
-    let cargo: BTreeSet<String> = parse_cargo_workspace_members(root).into_iter().collect();
     DetectedWorkspaces {
         js_ts: js_ts.into_iter().collect(),
         cargo: cargo.into_iter().collect(),
+        excludes: excludes.into_iter().collect(),
     }
 }
 
-/// Build `include` globs for `init` (`init --polyglot` / `init --preset` / `init --force`).
-/// Preserves existing defaults when no workspace manifests are present or when `src/` exists,
-/// and derives valid monorepo globs from `package.json`, `pnpm-workspace.yaml`, or `Cargo.toml`
-/// when initializing a workspace repository.
-pub(crate) fn init_include_globs(root: &Path, polyglot: bool) -> Vec<String> {
+fn workspace_exclude_globs(excludes: &[String]) -> Vec<String> {
+    let mut globs = Vec::new();
+    for pattern in excludes {
+        let base = strip_recursive_suffix(pattern);
+        push_unique(&mut globs, format!("{base}/**"));
+    }
+    globs
+}
+
+/// Build `include` and workspace `exclude` globs for `init` (`init --polyglot` /
+/// `init --preset` / `init --force`). Preserves existing defaults when no
+/// workspace manifests are present or when `src/` exists, derives valid monorepo
+/// globs from `package.json`, `pnpm-workspace.yaml`, or `Cargo.toml`, and
+/// preserves negative workspace entries as `exclude` globs.
+pub(crate) fn init_workspace_selection(root: &Path, polyglot: bool) -> WorkspaceSelection {
     let workspaces = detect(root);
     let has_root_src = root.join("src").is_dir();
+    let exclude = workspace_exclude_globs(&workspaces.excludes);
+    let has_cargo = !workspaces.cargo.is_empty();
     if workspaces.is_empty() {
-        return if polyglot {
+        let include = if polyglot {
             vec![
                 "src/**/*.ts".to_owned(),
                 "src/**/*.tsx".to_owned(),
@@ -53,6 +97,11 @@ pub(crate) fn init_include_globs(root: &Path, polyglot: bool) -> Vec<String> {
             ]
         } else {
             vec!["src/**/*.ts".to_owned()]
+        };
+        return WorkspaceSelection {
+            include,
+            exclude,
+            has_cargo,
         };
     }
 
@@ -101,7 +150,11 @@ pub(crate) fn init_include_globs(root: &Path, polyglot: bool) -> Vec<String> {
         }
     }
 
-    globs
+    WorkspaceSelection {
+        include: globs,
+        exclude,
+        has_cargo,
+    }
 }
 
 fn push_unique(globs: &mut Vec<String>, glob: String) {
@@ -110,12 +163,15 @@ fn push_unique(globs: &mut Vec<String>, glob: String) {
     }
 }
 
-/// Build `include` globs for `setup` (`setup` / `setup --polyglot`).
-pub(crate) fn setup_include_globs(root: &Path, polyglot: bool) -> Vec<String> {
+/// Build `include`, workspace `exclude` globs, and Cargo presence for `setup`
+/// (`setup` / `setup --polyglot`).
+pub(crate) fn setup_workspace_selection(root: &Path, polyglot: bool) -> WorkspaceSelection {
     let workspaces = detect(root);
     let has_root_src = root.join("src").is_dir();
+    let exclude = workspace_exclude_globs(&workspaces.excludes);
+    let has_cargo = !workspaces.cargo.is_empty();
     if workspaces.is_empty() {
-        return if !polyglot {
+        let include = if !polyglot {
             if root.join("packages").exists() {
                 vec![
                     "packages/*/src/**/*.ts".to_owned(),
@@ -135,44 +191,48 @@ pub(crate) fn setup_include_globs(root: &Path, polyglot: bool) -> Vec<String> {
                 "migrations/**/*.{sql,ts,py}".to_owned(),
             ]
         };
+        return WorkspaceSelection {
+            include,
+            exclude,
+            has_cargo,
+        };
     }
 
     let mut globs = Vec::new();
-    let mut push = |glob: String| {
-        if !globs.contains(&glob) {
-            globs.push(glob);
-        }
-    };
 
     if has_root_src {
         if polyglot {
-            push("src/**/*.{ts,tsx,mts,cts,py}".to_owned());
+            push_unique(&mut globs, "src/**/*.{ts,tsx,mts,cts,py}".to_owned());
         } else {
-            push("src/**/*.ts".to_owned());
+            push_unique(&mut globs, "src/**/*.ts".to_owned());
         }
     }
 
     for pattern in &workspaces.js_ts {
         let base = strip_recursive_suffix(pattern);
         if polyglot {
-            push(format!("{base}/**/*.{{ts,tsx,mts,cts,py}}"));
+            push_unique(&mut globs, format!("{base}/**/*.{{ts,tsx,mts,cts,py}}"));
         } else {
-            push(format!("{base}/**/*.ts"));
+            push_unique(&mut globs, format!("{base}/**/*.ts"));
         }
     }
 
     if polyglot {
         for member in &workspaces.cargo {
             let base = strip_recursive_suffix(member);
-            push(format!("{base}/**/*.rs"));
+            push_unique(&mut globs, format!("{base}/**/*.rs"));
         }
-        push("test/**/*.{ts,tsx,mts,cts,py}".to_owned());
-        push("tests/**/*.{ts,tsx,mts,cts,py}".to_owned());
-        push("docs/**/*.{md,mdx}".to_owned());
-        push("migrations/**/*.{sql,ts,py}".to_owned());
+        push_unique(&mut globs, "test/**/*.{ts,tsx,mts,cts,py}".to_owned());
+        push_unique(&mut globs, "tests/**/*.{ts,tsx,mts,cts,py}".to_owned());
+        push_unique(&mut globs, "docs/**/*.{md,mdx}".to_owned());
+        push_unique(&mut globs, "migrations/**/*.{sql,ts,py}".to_owned());
     }
 
-    globs
+    WorkspaceSelection {
+        include: globs,
+        exclude,
+        has_cargo,
+    }
 }
 
 fn strip_recursive_suffix(pattern: &str) -> &str {
@@ -203,6 +263,15 @@ fn normalize_workspace_pattern(raw: &str) -> Option<String> {
     Some(normalized.to_owned())
 }
 
+fn parse_workspace_entry(raw: &str) -> Option<WorkspaceEntry> {
+    let trimmed = raw.trim();
+    if let Some(negated) = trimmed.strip_prefix('!') {
+        normalize_workspace_pattern(negated).map(WorkspaceEntry::Exclude)
+    } else {
+        normalize_workspace_pattern(trimmed).map(WorkspaceEntry::Include)
+    }
+}
+
 fn read_regular_manifest(path: &Path) -> Option<String> {
     let meta = fs::symlink_metadata(path).ok()?;
     if meta.is_symlink() || !meta.is_file() || meta.len() > MAX_MANIFEST_BYTES {
@@ -220,7 +289,7 @@ fn read_regular_manifest(path: &Path) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-fn parse_package_json_workspaces(root: &Path) -> Vec<String> {
+fn parse_package_json_workspaces(root: &Path) -> Vec<WorkspaceEntry> {
     let Some(raw) = read_regular_manifest(&root.join("package.json")) else {
         return Vec::new();
     };
@@ -239,15 +308,20 @@ fn parse_package_json_workspaces(root: &Path) -> Vec<String> {
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .filter_map(normalize_workspace_pattern)
+        .filter_map(parse_workspace_entry)
         .collect()
 }
 
-fn parse_yaml_scalar(raw: &str) -> Option<String> {
-    normalize_workspace_pattern(unquote_yaml_scalar(raw.trim()))
+fn parse_yaml_entry(raw: &str) -> Option<WorkspaceEntry> {
+    parse_workspace_entry(unquote_yaml_scalar(raw.trim()))
 }
 
-fn parse_pnpm_workspace_yaml(root: &Path) -> Vec<String> {
+fn is_yaml_sequence_item(trimmed: &str) -> Option<&str> {
+    let rest = trimmed.strip_prefix('-')?;
+    (rest.is_empty() || rest.starts_with([' ', '\t'])).then_some(rest)
+}
+
+fn parse_pnpm_workspace_yaml(root: &Path) -> Vec<WorkspaceEntry> {
     let Some(raw) = read_regular_manifest(&root.join("pnpm-workspace.yaml")) else {
         return Vec::new();
     };
@@ -259,6 +333,13 @@ fn parse_pnpm_workspace_yaml(root: &Path) -> Vec<String> {
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
+        // Accept both indented and zero-indented YAML block sequences under `packages:`.
+        if in_packages && let Some(item) = is_yaml_sequence_item(trimmed) {
+            if let Some(entry) = parse_yaml_entry(strip_yaml_comment(item)) {
+                results.push(entry);
+            }
+            continue;
+        }
         let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
         if indent == 0 {
             let Some(rest) = trimmed.strip_prefix("packages:") else {
@@ -267,18 +348,11 @@ fn parse_pnpm_workspace_yaml(root: &Path) -> Vec<String> {
             };
             let rest = strip_yaml_comment(rest).trim();
             if let Some(inline) = rest.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-                results.extend(inline.split(',').filter_map(parse_yaml_scalar));
+                results.extend(inline.split(',').filter_map(parse_yaml_entry));
                 in_packages = false;
             } else {
                 in_packages = true;
             }
-            continue;
-        }
-        if in_packages
-            && let Some(item) = trimmed.strip_prefix('-')
-            && let Some(normalized) = parse_yaml_scalar(strip_yaml_comment(item))
-        {
-            results.push(normalized);
         }
     }
     results
@@ -306,7 +380,7 @@ fn unquote_yaml_scalar(input: &str) -> &str {
         .unwrap_or(input)
 }
 
-fn parse_cargo_workspace_members(root: &Path) -> Vec<String> {
+fn parse_cargo_workspace_members(root: &Path) -> Vec<WorkspaceEntry> {
     let Some(raw) = read_regular_manifest(&root.join("Cargo.toml")) else {
         return Vec::new();
     };
@@ -315,15 +389,25 @@ fn parse_cargo_workspace_members(root: &Path) -> Vec<String> {
         let Ok(parsed) = toml::from_str::<toml::Value>(&raw) else {
             return Vec::new();
         };
-        parsed
-            .get("workspace")
-            .and_then(|workspace| workspace.get("members"))
+        let Some(workspace) = parsed.get("workspace") else {
+            return Vec::new();
+        };
+        let members = workspace
+            .get("members")
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(toml::Value::as_str)
+            .filter_map(parse_workspace_entry);
+        let excluded = workspace
+            .get("exclude")
             .and_then(toml::Value::as_array)
             .into_iter()
             .flatten()
             .filter_map(toml::Value::as_str)
             .filter_map(normalize_workspace_pattern)
-            .collect()
+            .map(WorkspaceEntry::Exclude);
+        members.chain(excluded).collect()
     }
     #[cfg(not(feature = "native-only"))]
     {
@@ -346,58 +430,75 @@ mod tests {
         )
         .unwrap();
 
-        let globs = init_include_globs(root, true);
-        assert!(globs.contains(&"apps/*/**/*.ts".to_owned()));
-        assert!(globs.contains(&"platform/*/**/*.ts".to_owned()));
-        assert!(!globs.iter().any(|g| g.starts_with("src/")));
-        assert!(!globs.iter().any(|g| g.contains("legacy")));
+        let selection = init_workspace_selection(root, true);
+        assert!(selection.include.contains(&"apps/*/**/*.ts".to_owned()));
+        assert!(selection.include.contains(&"platform/*/**/*.ts".to_owned()));
+        assert!(!selection.include.iter().any(|g| g.starts_with("src/")));
+        assert!(!selection.include.iter().any(|g| g.contains("legacy")));
+        assert_eq!(selection.exclude, vec!["platform/legacy/**".to_owned()]);
 
         fs::write(
             root.join("package.json"),
-            r#"{"name":"acme-monorepo","workspaces":{"packages":["services/*","libs/*"]}}"#,
+            r#"{"name":"acme-monorepo","workspaces":{"packages":["services/*","libs/*","!libs/deprecated"]}}"#,
         )
         .unwrap();
-        let globs = init_include_globs(root, true);
-        assert!(globs.contains(&"services/*/**/*.ts".to_owned()));
-        assert!(globs.contains(&"libs/*/**/*.ts".to_owned()));
-        assert!(!globs.iter().any(|g| g.starts_with("src/")));
+        let selection = init_workspace_selection(root, true);
+        assert!(selection.include.contains(&"services/*/**/*.ts".to_owned()));
+        assert!(selection.include.contains(&"libs/*/**/*.ts".to_owned()));
+        assert!(!selection.include.iter().any(|g| g.starts_with("src/")));
+        assert_eq!(selection.exclude, vec!["libs/deprecated/**".to_owned()]);
     }
 
     #[test]
-    fn detects_pnpm_workspace_yaml_and_cargo_workspace_members() {
+    fn detects_pnpm_workspace_yaml_indented_unindented_and_cargo_members() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         fs::write(
             root.join("pnpm-workspace.yaml"),
-            "packages:\n  - 'packages/*'\n  - \"modules/*\" # active modules\n  - '!modules/ignored'\n",
+            "packages:\n- 'packages/*'\n- \"modules/*\" # active modules\n- '!modules/ignored'\ncatalog:\n  ts: 5.9.3\n",
         )
         .unwrap();
         fs::write(
             root.join("Cargo.toml"),
-            "[workspace]\nmembers = [\"crates/*\", \"tools/cli\"]\n",
+            "[workspace]\nmembers = [\"crates/*\", \"tools/cli\"]\nexclude = [\"crates/experimental\"]\n",
         )
         .unwrap();
 
         let detected = detect(root);
         assert_eq!(detected.js_ts, vec!["modules/*", "packages/*"]);
         #[cfg(feature = "native-only")]
-        assert_eq!(detected.cargo, vec!["crates/*", "tools/cli"]);
+        {
+            assert_eq!(detected.cargo, vec!["crates/*", "tools/cli"]);
+            assert_eq!(
+                detected.excludes,
+                vec!["crates/experimental", "modules/ignored"]
+            );
+        }
 
-        let globs = init_include_globs(root, true);
-        assert!(globs.contains(&"packages/*/**/*.ts".to_owned()));
-        assert!(globs.contains(&"modules/*/**/*.ts".to_owned()));
+        let selection = init_workspace_selection(root, true);
+        assert!(selection.include.contains(&"packages/*/**/*.ts".to_owned()));
+        assert!(selection.include.contains(&"modules/*/**/*.ts".to_owned()));
+        assert!(selection.exclude.contains(&"modules/ignored/**".to_owned()));
         #[cfg(feature = "native-only")]
         {
-            assert!(globs.contains(&"crates/*/**/*.rs".to_owned()));
-            assert!(globs.contains(&"tools/cli/**/*.rs".to_owned()));
+            assert!(selection.has_cargo);
+            assert!(selection.include.contains(&"crates/*/**/*.rs".to_owned()));
+            assert!(selection.include.contains(&"tools/cli/**/*.rs".to_owned()));
+            assert!(
+                selection
+                    .exclude
+                    .contains(&"crates/experimental/**".to_owned())
+            );
         }
     }
 
     #[test]
     fn falls_back_to_src_defaults_when_no_workspaces_exist() {
         let dir = tempfile::tempdir().unwrap();
-        let globs = init_include_globs(dir.path(), true);
-        assert!(globs.contains(&"src/**/*.ts".to_owned()));
-        assert!(globs.contains(&"crates/**/*.rs".to_owned()));
+        let selection = init_workspace_selection(dir.path(), true);
+        assert!(selection.include.contains(&"src/**/*.ts".to_owned()));
+        assert!(selection.include.contains(&"crates/**/*.rs".to_owned()));
+        assert!(selection.exclude.is_empty());
+        assert!(!selection.has_cargo);
     }
 }

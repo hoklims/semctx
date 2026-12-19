@@ -122,17 +122,23 @@ fn init_polyglot_detects_monorepo_workspaces_and_preserves_ignore_all_gitignore(
 }
 
 #[test]
-fn init_polyglot_supports_object_workspaces_and_pnpm_workspace_yaml() {
+fn init_polyglot_supports_object_workspaces_unindented_pnpm_yaml_and_exclusions() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     fs::write(
         root.join("package.json"),
-        r#"{"name":"acme-monorepo","workspaces":{"packages":["services/*"]}}"#,
+        r#"{"name":"acme-monorepo","workspaces":{"packages":["services/*","!services/archived"]}}"#,
+    )
+    .unwrap();
+    // Unindented YAML block sequence under `packages:` followed by another top-level key.
+    fs::write(
+        root.join("pnpm-workspace.yaml"),
+        "packages:\n- 'libs/*'\n- '!libs/deprecated'\ncatalog:\n  typescript: 5.9.3\n",
     )
     .unwrap();
     fs::write(
-        root.join("pnpm-workspace.yaml"),
-        "packages:\n  - 'libs/*'\n  - '!libs/deprecated'\n",
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"crates/sandbox\"]\n",
     )
     .unwrap();
 
@@ -144,13 +150,18 @@ fn init_polyglot_supports_object_workspaces_and_pnpm_workspace_yaml() {
     assert!(run.status.success(), "{run:?}");
     let payload: Value = serde_json::from_slice(&run.stdout).unwrap();
     let includes = payload["config"]["include"].as_array().unwrap();
+    let excludes = payload["config"]["exclude"].as_array().unwrap();
     assert!(includes.contains(&json!("services/*/**/*.ts")));
     assert!(includes.contains(&json!("libs/*/**/*.ts")));
+    assert!(includes.contains(&json!("crates/*/**/*.rs")));
     assert!(
         !includes
             .iter()
             .any(|value| value.as_str().is_some_and(|s| s.contains("deprecated")))
     );
+    assert!(excludes.contains(&json!("services/archived/**")));
+    assert!(excludes.contains(&json!("libs/deprecated/**")));
+    assert!(excludes.contains(&json!("crates/sandbox/**")));
 }
 
 #[test]

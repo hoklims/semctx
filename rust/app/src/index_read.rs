@@ -335,7 +335,15 @@ pub(crate) fn run(args: &[OsString]) -> Option<(String, Option<String>, i32)> {
         crate::index_record::mixed::assess_index_read(root, &version)
             .map(|observation| (observation.status, observation.plane))
     };
-    #[cfg(all(feature = "native-only", any(unix, windows)))]
+    #[cfg(all(
+        feature = "native-only",
+        any(unix, windows),
+        not(any(
+            feature = "python-index-preview",
+            feature = "sql-python-first-record-preview",
+            feature = "windows-python-markdown-read-proof"
+        ))
+    ))]
     if python_assessment.is_none() && crate::index_repository::is_v2_config(root) {
         return None;
     }
@@ -560,7 +568,15 @@ pub(crate) fn render_health_text(report: &Value, color: bool) -> Option<String> 
 }
 
 pub(crate) fn mcp_status(root: &Path) -> Option<Value> {
-    #[cfg(all(feature = "native-only", any(unix, windows)))]
+    #[cfg(all(
+        feature = "native-only",
+        any(unix, windows),
+        not(any(
+            feature = "python-index-preview",
+            feature = "sql-python-first-record-preview",
+            feature = "windows-python-markdown-read-proof"
+        ))
+    ))]
     if crate::index_repository::is_v2_config(root) {
         return None;
     }
@@ -568,7 +584,15 @@ pub(crate) fn mcp_status(root: &Path) -> Option<Value> {
 }
 
 pub(crate) fn mcp_index_health(root: &Path) -> Option<Value> {
-    #[cfg(all(feature = "native-only", any(unix, windows)))]
+    #[cfg(all(
+        feature = "native-only",
+        any(unix, windows),
+        not(any(
+            feature = "python-index-preview",
+            feature = "sql-python-first-record-preview",
+            feature = "windows-python-markdown-read-proof"
+        ))
+    ))]
     if crate::index_repository::is_v2_config(root) {
         return None;
     }
@@ -1054,6 +1078,10 @@ fn read_stale_hunks(
 }
 
 fn observe_stale_status(root: &Path, version: &str) -> Result<Value, Failure> {
+    #[cfg(all(feature = "native-only", any(unix, windows)))]
+    if crate::index_repository::is_v2_config(root) {
+        return Err("legacy SQL stale fast-path requires config version 1".into());
+    }
     if semctx_sql_index::legacy_sql_excluded_by_typescript(root) {
         return Err("legacy SQL fast-path excluded by TypeScript sources".into());
     }
@@ -1162,6 +1190,10 @@ fn assess_index(root: &Path, version: &str) -> Result<(Value, Value), Failure> {
 
 #[cfg(feature = "native-only")]
 fn assess_setup_sql(root: &Path, version: &str) -> Result<(Value, Value), Failure> {
+    #[cfg(any(unix, windows))]
+    if crate::index_repository::is_v2_config(root) {
+        return Err("legacy SQL setup fast-path requires config version 1".into());
+    }
     if semctx_sql_index::legacy_sql_excluded_by_typescript(root) {
         return Err("legacy SQL setup fast-path excluded by TypeScript sources".into());
     }
@@ -1323,6 +1355,10 @@ pub(crate) fn sealed_dirty_sql_graph_inputs(root: &Path, status: &Value) -> Opti
 }
 
 fn assess_sql(root: &Path, tool_version: &str) -> Result<SqlAssessment, Failure> {
+    #[cfg(all(feature = "native-only", any(unix, windows)))]
+    if crate::index_repository::is_v2_config(root) {
+        return Err("legacy SQL fast-path requires config version 1".into());
+    }
     if semctx_sql_index::legacy_sql_excluded_by_typescript(root) {
         return Err("legacy SQL fast-path excluded by TypeScript sources".into());
     }
@@ -2576,6 +2612,10 @@ pub(crate) fn assess_markdown_relations(
     root: &Path,
     tool_version: &str,
 ) -> Result<(Value, Value), Failure> {
+    #[cfg(all(feature = "native-only", any(unix, windows)))]
+    if crate::index_repository::is_v2_config(root) {
+        return Err("legacy Markdown fast-path requires config version 1".into());
+    }
     if semctx_sql_index::legacy_sql_excluded_by_typescript(root) {
         return Err("legacy Markdown fast-path excluded by TypeScript sources".into());
     }

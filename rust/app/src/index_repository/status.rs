@@ -292,11 +292,15 @@ fn observe_inputs_with_mode(
             .ok()
             .and_then(|s| s.control_index_snapshot.as_deref());
         let request = json!({"schemaVersion": 1, "operation": "capture", "config": config, "workers": "auto"});
+        let pg_ctx = semctx_git_observation::ProcessGroupContext::current();
         let (git_res, capture_res, binding_res) = std::thread::scope(|scope| {
             let capture_handle = control_raw.is_some().then(|| {
-                scope.spawn(|| backend::capture(&request).map(|c| (c.input_hash.clone(), Some(c))))
+                scope.spawn(|| {
+                    pg_ctx
+                        .run(|| backend::capture(&request).map(|c| (c.input_hash.clone(), Some(c))))
+                })
             });
-            let git_handle = scope.spawn(capture_git);
+            let git_handle = scope.spawn(|| pg_ctx.run(capture_git));
             let binding_res = match (&snapshot_res, control_raw) {
                 (Ok(snap), Some(raw)) => Some(binding(snap, raw).ok()),
                 _ => None,
@@ -521,8 +525,9 @@ fn observe_inputs_with_mode(
     #[cfg(not(feature = "native-analysis-preview"))]
     let (after_hash, capture_mismatch, after_git, after_snapshot) = {
         let after_config = load_config(&root)?;
+        let pg_ctx = semctx_git_observation::ProcessGroupContext::current();
         let (read_res, git_res, snapshot_res) = std::thread::scope(|scope| {
-            let git_handle = scope.spawn(capture_git);
+            let git_handle = scope.spawn(|| pg_ctx.run(capture_git));
             let snapshot_handle = scope.spawn(|| {
                 read_checkpointed_index_health_snapshot(&root).map_err(|error| format!("{error:?}"))
             });

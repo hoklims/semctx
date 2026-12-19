@@ -116,13 +116,36 @@ fn run_init_inner(args: &ParsedArgs<'_>, allow_plain: bool, silent: bool) -> Opt
     ]);
 
     let is_polyglot = polyglot || preset == Some("polyglot");
-    let include_globs = crate::init::workspaces::init_include_globs(&root, is_polyglot);
+    let selection = crate::init::workspaces::init_workspace_selection(&root, is_polyglot);
+    let mut exclude_globs: Vec<String> = if is_polyglot {
+        vec![
+            "node_modules".to_owned(),
+            "dist".to_owned(),
+            "target".to_owned(),
+            ".git".to_owned(),
+            ".semctx".to_owned(),
+            "coverage".to_owned(),
+        ]
+    } else {
+        vec![
+            "node_modules".to_owned(),
+            "dist".to_owned(),
+            ".semctx".to_owned(),
+            ".git".to_owned(),
+            "coverage".to_owned(),
+        ]
+    };
+    for pattern in selection.exclude {
+        if !exclude_globs.contains(&pattern) {
+            exclude_globs.push(pattern);
+        }
+    }
     let config = if is_polyglot {
         json!({
             "version": 2,
             "selectionMode": "globs-v1",
-            "include": include_globs,
-            "exclude": ["node_modules", "dist", "target", ".git", ".semctx", "coverage"],
+            "include": selection.include,
+            "exclude": exclude_globs,
             "docsDirs": ["docs"],
             "migrationsDirs": ["migrations"],
             "testGlobs": ["**/*.test.ts", "**/*.spec.ts", "test/**/*.ts", "tests/**/*.py", "tests/**/*.rs"],
@@ -140,8 +163,8 @@ fn run_init_inner(args: &ParsedArgs<'_>, allow_plain: bool, silent: bool) -> Opt
     } else {
         json!({
             "version": 1,
-            "include": include_globs,
-            "exclude": ["node_modules", "dist", ".semctx", ".git", "coverage"],
+            "include": selection.include,
+            "exclude": exclude_globs,
             "docsDirs": ["docs"],
             "migrationsDirs": ["migrations"],
             "testGlobs": ["**/*.test.ts", "**/*.spec.ts", "test/**/*.ts"],

@@ -616,13 +616,23 @@ fn run_fresh_setup(
 fn smart_config_policy(canonical_root: &Path, polyglot: bool) -> Option<String> {
     let mut policy: Value = serde_json::from_str(&crate::init::setup_policy()?).ok()?;
     policy["repositoryRoot"] = json!(canonical_root.to_str()?);
-    let include = crate::init::workspaces::setup_include_globs(canonical_root, polyglot);
+    let selection = crate::init::workspaces::setup_workspace_selection(canonical_root, polyglot);
+    if !selection.exclude.is_empty()
+        && let Some(excludes) = policy["exclude"].as_array_mut()
+    {
+        for pattern in &selection.exclude {
+            let value = json!(pattern);
+            if !excludes.contains(&value) {
+                excludes.push(value);
+            }
+        }
+    }
     if !polyglot {
-        policy["include"] = json!(include);
+        policy["include"] = json!(selection.include);
     } else {
         policy["version"] = json!(2);
         policy["selectionMode"] = json!("globs-v1");
-        policy["include"] = json!(include);
+        policy["include"] = json!(selection.include);
         policy["testGlobs"] = json!([
             "**/*.{test,spec}.{ts,tsx,mts,cts}",
             "test/**/*.{ts,tsx,mts,cts,py}",
@@ -630,12 +640,16 @@ fn smart_config_policy(canonical_root: &Path, polyglot: bool) -> Option<String> 
             "**/test_*.py",
             "**/*_test.py"
         ]);
-        policy["languages"] = json!({
+        let mut languages = json!({
             "typescript": "on",
             "python": "on",
             "markdown": "on",
             "sql": "on"
         });
+        if selection.has_cargo {
+            languages["rust"] = json!("on");
+        }
+        policy["languages"] = languages;
     }
     Some(format!("{policy:#}\n"))
 }
@@ -1423,6 +1437,41 @@ mod tests {
             fs::read(root.join("schema.sql"))?,
             b"create table totals (amount int);\n"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn smart_config_policy_enables_rust_for_cargo_workspaces_and_preserves_exclusions()
+    -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        fs::write(
+            root.join("package.json"),
+            r#"{"name":"acme-monorepo","workspaces":["apps/*","!apps/legacy"]}"#,
+        )?;
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"crates/experimental\"]\n",
+        )?;
+
+        let rendered = smart_config_policy(root, true).expect("polyglot policy");
+        let policy: Value = serde_json::from_str(&rendered).expect("valid policy json");
+        assert_eq!(policy["languages"]["rust"], json!("on"));
+        let includes = policy["include"].as_array().unwrap();
+        assert!(includes.contains(&json!("crates/*/**/*.rs")));
+        assert!(includes.contains(&json!("apps/*/**/*.{ts,tsx,mts,cts,py}")));
+        let excludes = policy["exclude"].as_array().unwrap();
+        assert!(excludes.contains(&json!("apps/legacy/**")));
+        assert!(excludes.contains(&json!("crates/experimental/**")));
+
+        let js_only = tempfile::tempdir()?;
+        fs::write(
+            js_only.path().join("package.json"),
+            r#"{"name":"acme-web","workspaces":["apps/*"]}"#,
+        )?;
+        let js_policy: Value =
+            serde_json::from_str(&smart_config_policy(js_only.path(), true).unwrap()).unwrap();
+        assert!(js_policy["languages"].get("rust").is_none());
         Ok(())
     }
 }
