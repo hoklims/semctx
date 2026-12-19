@@ -77,7 +77,7 @@ pub(super) fn run(
         profile: &profile,
     };
     let compatibility: Value =
-        serde_json::from_str(include_str!("../../../../compatibility.json")).ok()?;
+        serde_json::from_str(include_str!("../../../assets/host-compatibility.json")).ok()?;
     let expected = compatibility["hosts"]["claude"]["version"].as_str()?;
     if !check_version(&executable, &temporary, expected)? {
         return None;

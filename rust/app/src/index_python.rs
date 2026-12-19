@@ -2003,12 +2003,10 @@ pub(crate) fn prepare_index(
     reconstruct: Reconstruct,
 ) -> Result<(InputObservation, Value, IndexSnapshot), Box<dyn Error>> {
     let captured_at = time::OffsetDateTime::now_utc().format(FORMAT)?;
-    let app: Value =
-        serde_json::from_str(include_str!("../../../packages/app-services/package.json"))?;
     let tool_version = format!(
         "{}@{}",
-        app["name"].as_str().ok_or("missing app name")?,
-        app["version"].as_str().ok_or("missing app version")?
+        env!("SEMCTX_APP_SERVICES_NAME"),
+        env!("SEMCTX_APP_SERVICES_VERSION")
     );
     let (prepared, observed) = reconstruct(root, &captured_at, &tool_version)?;
     let report = super::index_record::index_payload(&prepared, json!(1))?;

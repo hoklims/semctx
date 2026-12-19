@@ -47,9 +47,9 @@ pub(crate) fn report(
     if polyglot || parsed.version() != ConfigVersion::V1 {
         return Err(Failure::Unsupported);
     }
-    let ConfigProjection::Parsed(default) = project_config(include_str!(
-        "../../../../packages/core/src/config-defaults-v1.json"
-    )) else {
+    let ConfigProjection::Parsed(default) =
+        project_config(include_str!("../../../assets/config-defaults-v1.json"))
+    else {
         return Err(Failure::Unsupported);
     };
     let mut existing = parsed.into_json();

@@ -3,9 +3,9 @@ use std::path::Path;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let package: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../packages/app-services/package.json"
-    ))?;
+    let versions: serde_json::Value =
+        serde_json::from_str(include_str!("../../../assets/product-versions.json"))?;
+    let package = &versions["appServices"];
     let name = package["name"]
         .as_str()
         .ok_or("missing app services name")?;

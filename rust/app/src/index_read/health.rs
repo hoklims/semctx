@@ -408,12 +408,9 @@ fn validate_legacy_typescript_health_kind(
     let scope = &entry["scope"];
     let structural_python = mixed && scope["language"] == "python";
     let identity = if structural_python {
-        let manifest: Value = serde_json::from_str(include_str!(
-            "../../../../packages/python-analyzer/package.json"
-        ))?;
-        json!({"identity":manifest["name"],"version":manifest["version"]})
+        json!({"identity":env!("SEMCTX_PYTHON_ANALYZER_NAME"),"version":env!("SEMCTX_PYTHON_ANALYZER_VERSION")})
     } else {
-        json!({"identity":"@semantic-context/ts-analyzer","version":"0.1.0"})
+        json!({"identity":env!("SEMCTX_TS_ANALYZER_NAME"),"version":env!("SEMCTX_TS_ANALYZER_VERSION")})
     };
     let mut schema = json!({
         "schemaVersion": 1, "facts": ["node", "edge"], "evidence": "source-lines-v1",

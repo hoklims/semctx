@@ -400,7 +400,7 @@ fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std
     require_worktree_identity(root)?;
     let captured = match mode {
         CaptureMode::SetupBefore(policy) => {
-            let default = include_str!("../../../packages/core/src/config-defaults-v1.json");
+            let default = include_str!("../../assets/config-defaults-v1.json");
             if serde_json::from_str::<Value>(policy)? != serde_json::from_str::<Value>(default)? {
                 return Err("setup requires the default configuration".into());
             }
@@ -530,8 +530,8 @@ fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std
     if config_changed {
         return Err("observation changed during capture".into());
     }
-    let analyzer: Value =
-        serde_json::from_str(include_str!("../../../packages/ts-analyzer/package.json"))?;
+    let versions: Value = serde_json::from_str(include_str!("../../assets/product-versions.json"))?;
+    let analyzer = &versions["tsAnalyzer"];
     let repository_name = root
         .file_name()
         .and_then(|name| name.to_str())
@@ -539,7 +539,7 @@ fn capture_with(root: &Path, mode: CaptureMode<'_>) -> Result<Value, Box<dyn std
     let mut result = json!({
         "config":config,"files":files,"candidates":candidates,
         "producer":{"identity":analyzer["name"],"version":analyzer["version"]},
-        "dialectVersion":analyzer["dependencies"]["typescript"],
+        "dialectVersion":analyzer["typescriptVersion"],
         "gitStatus":git_status,"trackedPatch":tracked_patch,"repositoryIdentity":format!("repo:{repository_name}")
     });
     if let Some(path) = edited {
@@ -741,9 +741,8 @@ pub fn project_sql_v2_config(
         return Err("unsupported v2 SQL configuration".into());
     };
     let mut projected = projected.into_json();
-    let mut expected: Value = serde_json::from_str(include_str!(
-        "../../../packages/core/src/config-defaults-v1.json"
-    ))?;
+    let mut expected: Value =
+        serde_json::from_str(include_str!("../../assets/config-defaults-v1.json"))?;
     expected["version"] = json!(2);
     expected["selectionMode"] = json!("globs-v1");
     expected["include"] = projected["include"].clone();

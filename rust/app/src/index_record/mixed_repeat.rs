@@ -1,6 +1,6 @@
 use super::{
     Captured, Failure, FirstIndexWorkspace, OsStr, PreparedIndex, RetainedInput, Value,
-    capture_clean_git_state, prepare_bound, read_generation, text, verify_generation,
+    capture_clean_git_state, prepare_bound, read_generation, verify_generation,
 };
 use crate::anchored_local_read::same_snapshot;
 use crate::index_record::deprecated_repeat::{
@@ -8,8 +8,7 @@ use crate::index_record::deprecated_repeat::{
     require_database_identity, require_sidecars_absent,
 };
 use crate::index_record::types::{
-    APP_SERVICES, ISO_MILLISECONDS, Outcome, STATE_PATH, index_payload, index_snapshot,
-    recorded_outcome,
+    ISO_MILLISECONDS, Outcome, STATE_PATH, index_payload, index_snapshot, recorded_outcome,
 };
 use crate::index_v2_shared::{recording_input, require_sql_journals_absent};
 use rustix::fs::{AtFlags, FileType, statat};
@@ -63,8 +62,11 @@ impl<'a> Repeat<'a> {
             .get("indexed_at")
             .filter(|text| crate::index_v2_shared::canonical_recorded_time(text))
             .ok_or("unsupported mixed index timestamp")?;
-        let app: Value = serde_json::from_str(APP_SERVICES)?;
-        let version = format!("{}@{}", text(&app, "name")?, text(&app, "version")?);
+        let version = format!(
+            "{}@{}",
+            env!("SEMCTX_APP_SERVICES_NAME"),
+            env!("SEMCTX_APP_SERVICES_VERSION")
+        );
         let previous = prepare_bound(root, &captured, &config, &git, previous_at, &version)?;
         let rows = verify_generation(
             (

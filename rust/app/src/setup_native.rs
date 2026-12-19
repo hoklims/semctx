@@ -32,8 +32,7 @@ const EXCLUDED_SEGMENTS: &[&str] = &[
 const EXCLUDED_SUBSTRINGS: &[&str] = &["node_modules", "dist", ".semctx", ".git", "coverage"];
 const MAX_TREE_ENTRIES: usize = 10_000;
 const MAX_SELECTED_BYTES: u64 = 16 * 1024 * 1024;
-const SCAFFOLD_FILES: &str =
-    include_str!("../../../packages/semantic-engine/src/scaffold-files.json");
+const SCAFFOLD_FILES: &str = include_str!("../../assets/scaffold-files.json");
 
 pub(crate) fn templates() -> Option<Vec<(String, String)>> {
     let files: serde_json::Map<String, Value> = serde_json::from_str(SCAFFOLD_FILES).ok()?;

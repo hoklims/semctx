@@ -204,9 +204,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
             state
         }
     });
-    let manifest: Value =
-        serde_json::from_str(include_str!("../../../apps/cli/package.json")).ok()?;
-    let version = manifest["version"].as_str()?;
+    let version = env!("SEMCTX_CLI_VERSION");
     let mut next = vec![
         if release_source.is_some() {
             MIRROR_NEXT

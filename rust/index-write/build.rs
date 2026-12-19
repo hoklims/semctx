@@ -2,27 +2,36 @@ use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::PathBuf;
 
+const VERSION_ASSET: &str = "../assets/repository-store-schema-version.txt";
+const SQL_ASSET: &str = "../assets/repository-store-schema.sql";
+
 fn main() -> io::Result<()> {
-    let source_path = "../../packages/repository-store/src/schema.ts";
-    println!("cargo::rerun-if-changed={source_path}");
-    let source = fs::read_to_string(source_path)?;
-    let invalid_schema = || {
-        io::Error::new(
+    println!("cargo::rerun-if-changed={VERSION_ASSET}");
+    println!("cargo::rerun-if-changed={SQL_ASSET}");
+
+    let raw_version = fs::read_to_string(VERSION_ASSET)?;
+    if raw_version.contains('\r') {
+        return Err(io::Error::new(
             ErrorKind::InvalidData,
-            "repository-store schema declaration is invalid",
-        )
-    };
-    let version = source
-        .lines()
-        .find_map(|line| line.strip_prefix("export const SCHEMA_VERSION = "))
-        .and_then(|line| line.strip_suffix(';'))
-        .filter(|value| value.parse::<u32>().is_ok())
-        .ok_or_else(invalid_schema)?;
-    let sql = source
-        .split_once("export const SCHEMA_SQL = `")
-        .and_then(|(_, body)| body.split_once("`;").map(|(sql, _)| sql))
-        .filter(|sql| !sql.contains(['`', '\\']) && !sql.contains("${"))
-        .ok_or_else(invalid_schema)?;
+            "repository-store schema version asset must use LF line endings",
+        ));
+    }
+    let version = raw_version.trim_end_matches('\n');
+    if version.is_empty() || version.contains('\n') || version.parse::<u32>().is_err() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "repository-store schema version asset must be a positive decimal integer",
+        ));
+    }
+
+    let sql = fs::read_to_string(SQL_ASSET)?;
+    if sql.trim().is_empty() || sql.contains('\r') {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "repository-store schema SQL asset must be non-empty LF SQL",
+        ));
+    }
+
     println!("cargo::rustc-env=SEMCTX_SCHEMA_VERSION={version}");
     let output = std::env::var_os("OUT_DIR")
         .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "Cargo OUT_DIR is missing"))?;

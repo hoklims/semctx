@@ -12,8 +12,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 const ZERO_DIGEST: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
-const ANALYZER_IDENTITY_TS: &str =
-    include_str!("../../../../../packages/app-services/src/analyzer-identity-generated.ts");
+const ANALYZER_IDENTITY_ASSET: &str = include_str!("../../../../assets/analyzer-identity.json");
 
 pub(super) fn is_qualified(config: &Value) -> bool {
     config["version"] == 2
@@ -224,23 +223,84 @@ fn build_identity(ctx: &QualifiedContext<'_>) -> Result<Value, Failure> {
         .filter(|s| s.starts_with("sha256:") && s.len() == 71)
         .unwrap_or(ZERO_DIGEST)
         .to_owned();
+    let analyzer = analyzer_identity()?;
     Ok(json!({
         "source": source_digest,
         "sourceCommits": source_commits,
         "baseCommit": ctx.resolved.merge_base,
         "diff": diff_digest,
         "config": config_digest,
-        "analyzer": analyzer_identity(),
+        "analyzer": analyzer,
         "indexSnapshot": snapshot_digest,
     }))
 }
 
-fn analyzer_identity() -> String {
-    ANALYZER_IDENTITY_TS
-        .split('"')
-        .find(|part| part.starts_with("sha256:") && part.len() == 71)
-        .unwrap_or(ZERO_DIGEST)
-        .to_owned()
+fn analyzer_identity() -> Result<String, Failure> {
+    parse_analyzer_identity_asset(ANALYZER_IDENTITY_ASSET)
+}
+
+fn parse_analyzer_identity_asset(raw: &str) -> Result<String, Failure> {
+    let parsed: Value = serde_json::from_str(raw).map_err(|error| {
+        coded(
+            "INTERNAL_ERROR",
+            format!("invalid embedded analyzer identity asset JSON: {error}"),
+        )
+    })?;
+    if parsed.get("schemaVersion").and_then(Value::as_u64) != Some(1) {
+        return Err(coded(
+            "INTERNAL_ERROR",
+            "embedded analyzer identity asset must declare schemaVersion == 1",
+        ));
+    }
+    if parsed.get("profile").and_then(Value::as_str) != Some("public-monorepo-static-v1") {
+        return Err(coded(
+            "INTERNAL_ERROR",
+            "embedded analyzer identity asset must declare profile == public-monorepo-static-v1",
+        ));
+    }
+    let engine = parsed
+        .get("engine")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| {
+            coded(
+                "INTERNAL_ERROR",
+                "embedded analyzer identity asset must declare a non-empty string engine",
+            )
+        })?;
+    let _ = engine;
+    let digest = parsed
+        .get("digest")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            coded(
+                "INTERNAL_ERROR",
+                "embedded analyzer identity asset is missing a string digest",
+            )
+        })?;
+    if !is_valid_sha256_digest(digest) {
+        return Err(coded(
+            "INTERNAL_ERROR",
+            "embedded analyzer identity asset digest must match sha256:<64 lowercase hex>",
+        ));
+    }
+    if digest == ZERO_DIGEST {
+        return Err(coded(
+            "INTERNAL_ERROR",
+            "embedded analyzer identity asset digest must not be the zero digest",
+        ));
+    }
+    Ok(digest.to_owned())
+}
+
+fn is_valid_sha256_digest(digest: &str) -> bool {
+    let Some(hex) = digest.strip_prefix("sha256:") else {
+        return false;
+    };
+    hex.len() == 64
+        && hex
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn collect_expected_paths(parsed: &ParsedDiffChanges) -> Vec<String> {
@@ -425,5 +485,113 @@ fn collect_load_bearing_failures(
                 reasons.insert(format!("GATE_FAILED_{gate}"));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::error_code;
+    use super::*;
+
+    #[test]
+    fn embedded_analyzer_identity_is_valid_and_nonzero() {
+        let digest = analyzer_identity().expect("embedded analyzer identity asset must parse");
+        assert!(
+            is_valid_sha256_digest(&digest),
+            "unexpected digest: {digest}"
+        );
+        assert_ne!(digest, ZERO_DIGEST);
+    }
+
+    #[test]
+    fn parse_analyzer_identity_rejects_invalid_json() {
+        let err = parse_analyzer_identity_asset("{not valid json").unwrap_err();
+        assert_eq!(error_code(&err), "INTERNAL_ERROR");
+    }
+
+    #[test]
+    fn parse_analyzer_identity_rejects_wrong_schema_version() {
+        let valid_digest =
+            "sha256:1111111111111111111111111111111111111111111111111111111111111111";
+        for raw in [
+            format!(
+                r#"{{"schemaVersion":2,"profile":"public-monorepo-static-v1","engine":"legacy-ts-companion","digest":"{valid_digest}"}}"#
+            ),
+            format!(
+                r#"{{"schemaVersion":"1","profile":"public-monorepo-static-v1","engine":"legacy-ts-companion","digest":"{valid_digest}"}}"#
+            ),
+            format!(
+                r#"{{"profile":"public-monorepo-static-v1","engine":"legacy-ts-companion","digest":"{valid_digest}"}}"#
+            ),
+        ] {
+            let err = parse_analyzer_identity_asset(&raw).unwrap_err();
+            assert_eq!(error_code(&err), "INTERNAL_ERROR", "payload: {raw}");
+        }
+    }
+
+    #[test]
+    fn parse_analyzer_identity_rejects_invalid_profile_or_engine() {
+        let valid_digest =
+            "sha256:1111111111111111111111111111111111111111111111111111111111111111";
+        for raw in [
+            format!(
+                r#"{{"schemaVersion":1,"profile":"other-profile","engine":"legacy-ts-companion","digest":"{valid_digest}"}}"#
+            ),
+            format!(
+                r#"{{"schemaVersion":1,"engine":"legacy-ts-companion","digest":"{valid_digest}"}}"#
+            ),
+            format!(
+                r#"{{"schemaVersion":1,"profile":"public-monorepo-static-v1","engine":"","digest":"{valid_digest}"}}"#
+            ),
+            format!(
+                r#"{{"schemaVersion":1,"profile":"public-monorepo-static-v1","engine":"   ","digest":"{valid_digest}"}}"#
+            ),
+            format!(
+                r#"{{"schemaVersion":1,"profile":"public-monorepo-static-v1","digest":"{valid_digest}"}}"#
+            ),
+            format!(
+                r#"{{"schemaVersion":1,"profile":"public-monorepo-static-v1","engine":42,"digest":"{valid_digest}"}}"#
+            ),
+        ] {
+            let err = parse_analyzer_identity_asset(&raw).unwrap_err();
+            assert_eq!(error_code(&err), "INTERNAL_ERROR", "payload: {raw}");
+        }
+    }
+
+    #[test]
+    fn parse_analyzer_identity_rejects_malformed_digest() {
+        let uppercase = "sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let short = "sha256:1234";
+        let wrong_prefix =
+            "sha512:1111111111111111111111111111111111111111111111111111111111111111";
+        let non_hex = "sha256:zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz";
+        for raw in [
+            format!(
+                r#"{{"schemaVersion":1,"profile":"public-monorepo-static-v1","engine":"legacy-ts-companion","digest":"{uppercase}"}}"#
+            ),
+            format!(
+                r#"{{"schemaVersion":1,"profile":"public-monorepo-static-v1","engine":"legacy-ts-companion","digest":"{short}"}}"#
+            ),
+            format!(
+                r#"{{"schemaVersion":1,"profile":"public-monorepo-static-v1","engine":"legacy-ts-companion","digest":"{wrong_prefix}"}}"#
+            ),
+            format!(
+                r#"{{"schemaVersion":1,"profile":"public-monorepo-static-v1","engine":"legacy-ts-companion","digest":"{non_hex}"}}"#
+            ),
+            r#"{"schemaVersion":1,"profile":"public-monorepo-static-v1","engine":"legacy-ts-companion"}"#.to_owned(),
+            r#"{"schemaVersion":1,"profile":"public-monorepo-static-v1","engine":"legacy-ts-companion","digest":123}"#.to_owned(),
+        ] {
+            let err = parse_analyzer_identity_asset(&raw).unwrap_err();
+            assert_eq!(error_code(&err), "INTERNAL_ERROR", "payload: {raw}");
+        }
+    }
+
+    #[test]
+    fn parse_analyzer_identity_rejects_zero_digest() {
+        let raw = format!(
+            r#"{{"schemaVersion":1,"profile":"public-monorepo-static-v1","engine":"legacy-ts-companion","digest":"{ZERO_DIGEST}"}}"#
+        );
+        let err = parse_analyzer_identity_asset(&raw).unwrap_err();
+        assert_eq!(error_code(&err), "INTERNAL_ERROR");
     }
 }

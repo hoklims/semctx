@@ -61,6 +61,27 @@ describe("ci-classify", () => {
     expect(plan.bun_matrix.include.every((lane: { os: string }) => lane.os === "ubuntu-latest")).toBe(true);
   });
 
+  test("triggers Bun parity suite in addition to Rust product and native qualification for rust/assets/*-only PRs", () => {
+    for (const path of [
+      "rust/assets/product-versions.json",
+      "rust/assets/analyzer-identity.json",
+      "rust/assets/repository-store-schema.sql",
+      "rust/assets/control-explorer-app.html",
+    ]) {
+      const plan = classifyChanges({ event: "pull_request", paths: [path] });
+      expect(plan.mode, path).toBe("scoped");
+      expect(plan.run_rust_product, path).toBe(true);
+      expect(plan.run_native_qualify, path).toBe(true);
+      expect(plan.run_bun, path).toBe(true);
+      expect(plan.run_tools_core, path).toBe(false);
+      expect(plan.run_tools_r0, path).toBe(false);
+      expect(plan.run_tools_ts7, path).toBe(false);
+      expect(plan.os_matrix, path).toEqual(["ubuntu-latest"]);
+      expect(plan.bun_matrix.include, path).toHaveLength(6);
+      expect(plan.bun_matrix.include.every((lane: { os: string }) => lane.os === "ubuntu-latest"), path).toBe(true);
+    }
+  });
+
   test("triggers Windows pre-merge in scoped mode for Windows and OS-boundary Rust paths", () => {
     for (const path of [
       "rust/app/src/anchored_local_read/windows.rs",

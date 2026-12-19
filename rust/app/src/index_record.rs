@@ -47,10 +47,8 @@ use graph_predicates::{
 };
 #[cfg(all(unix, feature = "native-only"))]
 use graph_predicates::{resolved_contradiction_graph, two_decisions_matches};
-use types::{
-    APP_SERVICES, DATABASE_PATH, ISO_MILLISECONDS, STATE_PATH, index_snapshot, recorded_outcome,
-};
 pub(crate) use types::{Baseline, Outcome, index_payload};
+use types::{DATABASE_PATH, ISO_MILLISECONDS, STATE_PATH, index_snapshot, recorded_outcome};
 use verify::verify_rebuilt_index;
 pub(crate) use verify::{
     block_provided_sql, check_rebuilt_index, default_branch_base, verify_provided_sql,
@@ -181,8 +179,11 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
     } else {
         default_branch_base(root)?
     };
-    let app: Value = serde_json::from_str(APP_SERVICES).ok()?;
-    let version = format!("{}@{}", app["name"].as_str()?, app["version"].as_str()?);
+    let version = format!(
+        "{}@{}",
+        env!("SEMCTX_APP_SERVICES_NAME"),
+        env!("SEMCTX_APP_SERVICES_VERSION")
+    );
     let recorded_at = time::OffsetDateTime::now_utc()
         .format(ISO_MILLISECONDS)
         .ok()?;

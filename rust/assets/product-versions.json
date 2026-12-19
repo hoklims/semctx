@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "cli": {
+    "name": "semctx",
+    "version": "0.5.3"
+  },
+  "appServices": {
+    "name": "@semantic-context/app-services",
+    "version": "0.5.3"
+  },
+  "mcpServer": {
+    "name": "@semantic-context/mcp-server",
+    "version": "0.5.3"
+  },
+  "tsAnalyzer": {
+    "name": "@semantic-context/ts-analyzer",
+    "version": "0.1.0",
+    "typescriptVersion": "5.9.3"
+  },
+  "pythonAnalyzer": {
+    "name": "@semantic-context/python-analyzer",
+    "version": "0.1.0"
+  }
+}

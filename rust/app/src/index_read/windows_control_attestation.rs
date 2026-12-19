@@ -107,7 +107,7 @@ fn windows_transition_final_inventory_refuses_late_ignored_sql() {
     std::fs::create_dir(&workspace).unwrap();
     std::fs::write(
         workspace.join("config.json"),
-        include_str!("../../../../packages/core/src/config-defaults-v1.json"),
+        include_str!("../../../assets/config-defaults-v1.json"),
     )
     .unwrap();
     std::fs::write(root.join(".gitignore"), ".semctx/\nignored.sql\n").unwrap();
