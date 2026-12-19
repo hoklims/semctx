@@ -190,6 +190,62 @@ fn plan_fresh(root: &Path, polyglot: bool) -> Option<(Value, i32)> {
     plan_fresh_inner(root, polyglot)
 }
 
+/// Check only structural workspace/gitignore conflicts (independent of dry-run
+/// workspace-glob preview admission) so `setup --polyglot` apply can still run
+/// the real extractor on exotic workspace globs.
+pub(super) fn plan_fresh_structural_conflict(root: &Path, polyglot: bool) -> Option<(Value, i32)> {
+    if !fs::symlink_metadata(root).ok()?.is_dir()
+        || root
+            .components()
+            .any(|part| matches!(part, Component::ParentDir))
+    {
+        return None;
+    }
+    let workspace = entry_path(root, ".semctx");
+    match fs::symlink_metadata(&workspace) {
+        Ok(metadata) if metadata.is_symlink() => {
+            return Some(conflict(
+                root,
+                "linked .semctx entries are unsupported",
+                json!({"path":workspace}),
+            ));
+        }
+        Ok(metadata) if !metadata.is_dir() => {
+            return Some(conflict(
+                root,
+                "workspace entry must be a directory",
+                json!({"path":workspace, "expected":"directory"}),
+            ));
+        }
+        Ok(_) => {
+            if polyglot
+                && let Ok(config) = read_regular(&workspace.join("config.json"), 1024 * 1024)
+                && let Ok(parsed) = serde_json::from_str::<Value>(&config)
+                && parsed["version"] == 1
+            {
+                return Some((mcp::polyglot_v1_refusal(root), 1));
+            }
+            return None;
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+        Err(_) => return None,
+    }
+    let gitignore = entry_path(root, ".gitignore");
+    match fs::symlink_metadata(&gitignore) {
+        Ok(metadata) if metadata.is_symlink() => Some(conflict(
+            root,
+            "a linked .gitignore is unsupported",
+            json!({"path":gitignore}),
+        )),
+        Ok(metadata) if !metadata.is_file() => Some(conflict(
+            root,
+            ".gitignore must be a regular file",
+            json!({"path":gitignore}),
+        )),
+        _ => None,
+    }
+}
+
 fn plan_fresh_inner(root: &Path, polyglot: bool) -> Option<(Value, i32)> {
     if !fs::symlink_metadata(root).ok()?.is_dir()
         || root

@@ -246,19 +246,22 @@ fn append_setup_declared_js_ts(
     }
 }
 
+const MAX_BRACE_GROUPS: usize = 10;
+
 /// Compile a workspace `include`/`exclude` glob into a full-path regex matching
 /// normalized `/` relative paths for the deterministic glob subset that matches
 /// `Bun.Glob` identically without backtracking or parser quirks:
-/// - literal path characters (no `\`, `[`, `]`)
+/// - literal path characters (no leading `!`, `\\`, `[`, `]`)
 /// - single-segment `*` and `?`
-/// - standalone `**` segments (`**/`, trailing `/**`, or exact `**`)
-/// - flat single-segment literal brace alternations `{a,b}` (no nesting, wildcards, or `/`)
+/// - standalone `**` segments (`**/`, trailing `/**`, or exact `**`, matching `\n`)
+/// - up to 10 flat single-segment literal brace alternations `{a,b}` (no nesting, wildcards, or `/`)
 ///
 /// Any pattern outside this provably equivalent subset (character classes `[...]`,
-/// escapes `\`, nested/unclosed braces, or mid-segment `**`) returns `None` so
-/// `setup --polyglot --dry-run` fails closed instead of producing a divergent preview.
+/// leading `!`, escapes `\\`, >10 brace groups, nested/unclosed braces, or mid-segment `**`)
+/// returns `None` so `setup --polyglot --dry-run` fails closed instead of producing a divergent preview.
 pub(crate) fn compile_glob(pattern: &str) -> Option<regex::Regex> {
     if pattern.is_empty()
+        || pattern.starts_with('!')
         || pattern.contains('[')
         || pattern.contains(']')
         || pattern.contains('\\')
@@ -266,8 +269,9 @@ pub(crate) fn compile_glob(pattern: &str) -> Option<regex::Regex> {
         return None;
     }
     let bytes = pattern.as_bytes();
-    let mut regex = String::from("^");
+    let mut regex = String::from("(?s)^");
     let mut index = 0;
+    let mut brace_groups = 0usize;
     while index < bytes.len() {
         match bytes[index] {
             b'*' => {
@@ -294,6 +298,10 @@ pub(crate) fn compile_glob(pattern: &str) -> Option<regex::Regex> {
                 index += 1;
             }
             b'{' => {
+                brace_groups += 1;
+                if brace_groups > MAX_BRACE_GROUPS {
+                    return None;
+                }
                 let close = pattern[index + 1..].find('}')? + index + 1;
                 let inner = &pattern[index + 1..close];
                 if inner.is_empty()
@@ -844,7 +852,13 @@ mod tests {
 
         let double_star_end = compile_glob("crates/experimental/**").unwrap();
         assert!(double_star_end.is_match("crates/experimental/src/lib.rs"));
+        assert!(double_star_end.is_match("crates/experimental/a\nb.rs"));
         assert!(!double_star_end.is_match("crates/experimental"));
+
+        let ten_braces = format!("{}file.ts", "{a,b}/".repeat(10));
+        assert!(compile_glob(&ten_braces).is_some());
+        let eleven_braces = format!("{}file.ts", "{a,b}/".repeat(11));
+        assert!(compile_glob(&eleven_braces).is_none());
 
         let single_char = compile_glob("packages/?/src/a+b(1).ts").unwrap();
         assert!(single_char.is_match("packages/x/src/a+b(1).ts"));
@@ -859,6 +873,8 @@ mod tests {
         // Unsupported / quirk-prone constructs fail closed (`None`) instead of diverging.
         for declined in [
             "",
+            "!foo/src/*.ts",
+            "!!foo/src/*.ts",
             "crates/[!-z]*/**",
             "crates/*[!a]*src/**",
             "packages/[ab]/src/*.ts",

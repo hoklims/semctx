@@ -446,8 +446,11 @@ fn setup_polyglot_dry_run_and_apply_agree_on_mixed_cargo_only_ts_python_monorepo
 #[cfg(feature = "native-only")]
 #[test]
 fn setup_polyglot_dry_run_declines_character_class_globs_fail_closed() {
-    let semctx_bin = Path::new(env!("CARGO_BIN_EXE_semctx"));
-    for exclude_pattern in ["crates/[!-z]*", "crates/*[!a]*src"] {
+    let bin_dir = native_bin_dir();
+    let semctx_bin = bin_dir.join(format!("semctx{}", std::env::consts::EXE_SUFFIX));
+    for (exclude_pattern, expected_apply_rust) in
+        [("crates/[!-z]*", 2u64), ("crates/*[!a]*src", 4u64)]
+    {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         init_git_repo(root);
@@ -487,7 +490,7 @@ fn setup_polyglot_dry_run_declines_character_class_globs_fail_closed() {
         git(root, &["add", "."]);
         git(root, &["commit", "-qm", "character class exclusion"]);
 
-        let dry = Command::new(semctx_bin)
+        let dry = Command::new(&semctx_bin)
             .args(["setup", "--polyglot", "--dry-run", "--json", "--root"])
             .arg(root)
             .output()
@@ -511,5 +514,27 @@ fn setup_polyglot_dry_run_declines_character_class_globs_fail_closed() {
             format!("{exclude_pattern}/**")
         );
         assert!(!root.join(".semctx").exists());
+
+        // Non-dry-run `setup --polyglot` apply uses the real extractor and must still succeed.
+        let applied = Command::new(&semctx_bin)
+            .args(["setup", "--polyglot", "--json", "--root"])
+            .arg(root)
+            .output()
+            .unwrap();
+        assert_eq!(
+            applied.status.code(),
+            Some(0),
+            "apply must still succeed on {exclude_pattern:?}: {applied:?}"
+        );
+        let apply_report: Value = serde_json::from_slice(&applied.stdout).unwrap();
+        assert_eq!(apply_report["kind"], "setup");
+        assert_eq!(
+            apply_report["selection"]["selectedByLanguage"]["typescript"],
+            1
+        );
+        assert_eq!(
+            apply_report["selection"]["selectedByLanguage"]["rust"],
+            expected_apply_rust
+        );
     }
 }
