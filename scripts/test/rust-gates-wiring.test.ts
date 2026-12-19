@@ -238,7 +238,8 @@ function wiringProblems(text: string): string[] {
     problems.push("semctx-required: must run under if: always()");
   }
   if (
-    classify.outputs?.native_preview !== "${{ github.event_name == 'pull_request' && github.repository == 'hoklims/semctx' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'codex/semctx-native-analysis-') && 'required' || 'not_applicable' }}"
+    classify.outputs?.run_native_preview !== "${{ steps.plan.outputs.run_native_preview }}"
+    || classify.outputs?.native_preview !== "${{ github.event_name == 'pull_request' && github.repository == 'hoklims/semctx' && github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'codex/semctx-native-analysis-') || steps.plan.outputs.run_native_preview == 'true') && 'required' || 'not_applicable' }}"
     || !isDeepStrictEqual(jobs["native-preview"], {
       needs: "classify",
       if: "needs.classify.outputs.native_preview == 'required'",
@@ -278,6 +279,8 @@ describe("Clean-slate CI wiring and proof invariants", () => {
       ["env.RUST_TEST_THREADS.force=true", "env.RUST_TEST_THREADS.force=false"],
       ["      - native-preview\n", ""],
       ["needs.native-preview.result", "needs.contract.result"],
+      [" || steps.plan.outputs.run_native_preview == 'true'", ""],
+      ["      run_native_preview: ${{ steps.plan.outputs.run_native_preview }}\n", ""],
       ["python -B tools/rust-ts-r0/qualification/successor/test_propose_protocol.py -v", ""],
       ["python -B rust/typescript-index/examples/test_usage_report.py", ""],
     ];

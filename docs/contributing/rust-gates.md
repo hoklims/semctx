@@ -161,19 +161,42 @@ integrity checks. The current repository workflow remains part of the trust boun
 an immutable independently hosted verifier. See [ADR 0037](../adr/0037-rust-gates-and-qualified-evidence.md).
 
 Quality runs once in the contract lane. Runtime integration checks and worker equivalence run
-once per applicable OS, while all selected test shards remain required. Classifiable product
-changes select four full Ubuntu shards and the configured 72 OS-boundary files on two Windows
-shards. The maintained list lives in
+once per applicable OS, while all selected test shards remain required. In PR and `main` CI
+(`.github/workflows/ci.yml` + `scripts/ci-classify.mjs`), Bun suites partition into six full Ubuntu
+shards (`1/6`..`6/6`) and, whenever Windows verification is active, three Windows OS-boundary
+shards (`1/3`..`3/3`) executing the configured 72 OS-boundary files via
+`scripts/ci-run-os-boundaries.mjs`. The maintained list lives in
 [`tools/gates/src/os_boundaries.rs`](../../tools/gates/src/os_boundaries.rs); it does not discover
-future OS-sensitive tests automatically. Unknown impact, dependency manifests, missing targets
-and shared plugin changes retain full suites on four Ubuntu and four Windows shards.
+future OS-sensitive tests automatically.
+
+Pre-merge Windows verification (`windows-latest` in `os_matrix`, plus the three Windows
+OS-boundary Bun shards when `run_bun` is active) runs automatically on `push` to `main`,
+`workflow_dispatch`, CI/toolchain edits, and any PR touching Windows-specific or OS-boundary paths
+(such as paths containing `windows` as a filename/segment token, `rust/app/src/anchored_local_read*`,
+`rust/app/src/cli_control/input_file.rs`, `rust/app/src/cli_control/bind_scope*`,
+`rust/app/src/semantic_slice/bind_scope.rs`, `rust/index-write/`, `rust/verification-state/`,
+`rust/git-observation/`, `rust/index-publication/`, `rust/mcp-root/`,
+`tools/gates/src/os_boundaries.rs`, `tools/gates/src/process.rs`, packaging/build scripts, and
+core TypeScript path/process/workspace boundary files). Purely documentation or non-Windows PRs
+stay Ubuntu-only to preserve the ADR 0031 latency reduction.
+
+On same-repository PRs, the `native-preview` comparison matrix (called via GitHub's self-repository
+reference `$/.github/workflows/native-analysis-comparison.yml`) is required whenever either the
+branch name starts with `codex/semctx-native-analysis-` or the PR diff touches
+`rust/typescript-index/`, `rust/app/src/index_repository/verify/native_preview*`,
+`rust/app/tests/index_repository/verify/native_preview*`, `rust/app/tests/mcp_native_preview.rs`,
+`rust/app/src/index_repository/backend.rs`, or `.github/workflows/native-analysis-comparison.yml`.
+
+For local `semctx-gates ci-plan` receipts and release verification, unknown impact, dependency
+manifests, missing targets, and shared plugin changes retain full fallback.
 Boundary files must be committed regular blobs (`100644`/`100755`) and physical regular files;
 affected consumer targets must be committed trees and physical directories. Symlinks, missing
 entries and failed or malformed Git tree inspection retain full fallback, including Git symlinks
 materialized as regular files on Windows. Repository-relative ancestors must also be physical
 directories without links or reparse points. Product junction/link tests belong to the inventory;
 demo/proof scripts and analyzer fixtures are separate classes.
-Native Rust tests and artifact qualification remain required on Linux and Windows in either case.
+Native Rust tests and artifact qualification remain required on Linux and Windows whenever Windows
+verification is active (including every `push` to `main`, `workflow_dispatch`, and Windows/OS-boundary PR).
 
 The Ubuntu scheduling weights use `scripts/ci-test-timings-linux.json`; their historical source
 and limits are recorded in [ADR 0031](../adr/0031-change-scoped-ci-gates.md). Refresh that file on
