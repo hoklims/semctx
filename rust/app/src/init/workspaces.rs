@@ -203,6 +203,9 @@ pub(crate) fn setup_workspace_selection(root: &Path, polyglot: bool) -> Workspac
     if has_root_src {
         if polyglot {
             push_unique(&mut globs, "src/**/*.{ts,tsx,mts,cts,py}".to_owned());
+            if has_cargo {
+                push_unique(&mut globs, "src/**/*.rs".to_owned());
+            }
         } else {
             push_unique(&mut globs, "src/**/*.ts".to_owned());
         }
@@ -321,14 +324,50 @@ fn is_yaml_sequence_item(trimmed: &str) -> Option<&str> {
     (rest.is_empty() || rest.starts_with([' ', '\t'])).then_some(rest)
 }
 
+fn append_flow_chunk(
+    flow_buffer: &mut Option<String>,
+    line: &str,
+    results: &mut Vec<WorkspaceEntry>,
+) {
+    let clean = strip_yaml_comment(line).trim();
+    if clean.is_empty() {
+        return;
+    }
+    let Some(buf) = flow_buffer.as_mut() else {
+        return;
+    };
+    if let Some(close_idx) = find_unquoted_close_bracket(clean) {
+        if !buf.is_empty() {
+            buf.push(' ');
+        }
+        buf.push_str(&clean[..close_idx]);
+        let completed = flow_buffer.take().unwrap_or_default();
+        results.extend(
+            split_yaml_flow_items(&completed)
+                .into_iter()
+                .filter_map(parse_yaml_entry),
+        );
+        return;
+    }
+    if !buf.is_empty() {
+        buf.push(' ');
+    }
+    buf.push_str(clean);
+}
+
 fn parse_pnpm_workspace_yaml(root: &Path) -> Vec<WorkspaceEntry> {
     let Some(raw) = read_regular_manifest(&root.join("pnpm-workspace.yaml")) else {
         return Vec::new();
     };
     let mut in_packages = false;
+    let mut flow_buffer: Option<String> = None;
     let mut results = Vec::new();
     for raw_line in raw.lines() {
         let line = raw_line.trim_end_matches('\r');
+        if flow_buffer.is_some() {
+            append_flow_chunk(&mut flow_buffer, line, &mut results);
+            continue;
+        }
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
@@ -341,25 +380,50 @@ fn parse_pnpm_workspace_yaml(root: &Path) -> Vec<WorkspaceEntry> {
             continue;
         }
         let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
-        if indent == 0 {
-            let Some(rest) = trimmed.strip_prefix("packages:") else {
-                in_packages = false;
-                continue;
-            };
-            let rest = strip_yaml_comment(rest).trim();
-            if let Some(inline) = rest.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-                results.extend(
-                    split_yaml_flow_items(inline)
-                        .into_iter()
-                        .filter_map(parse_yaml_entry),
-                );
-                in_packages = false;
-            } else {
-                in_packages = true;
-            }
+        if indent != 0 {
+            continue;
+        }
+        let Some(rest) = trimmed.strip_prefix("packages:") else {
+            in_packages = false;
+            continue;
+        };
+        let rest = strip_yaml_comment(rest).trim();
+        let Some(after_open) = rest.strip_prefix('[') else {
+            in_packages = true;
+            continue;
+        };
+        in_packages = false;
+        if let Some(close_idx) = find_unquoted_close_bracket(after_open) {
+            results.extend(
+                split_yaml_flow_items(&after_open[..close_idx])
+                    .into_iter()
+                    .filter_map(parse_yaml_entry),
+            );
+        } else {
+            flow_buffer = Some(after_open.trim().to_owned());
         }
     }
     results
+}
+
+fn find_unquoted_close_bracket(input: &str) -> Option<usize> {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for (idx, ch) in input.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_double => escaped = true,
+            '\'' if !in_double => in_single = !in_single,
+            '"' if !in_single => in_double = !in_double,
+            ']' if !in_single && !in_double => return Some(idx),
+            _ => {}
+        }
+    }
+    None
 }
 
 fn split_yaml_flow_items(input: &str) -> Vec<&str> {
@@ -535,6 +599,35 @@ mod tests {
         let detected = detect(root);
         assert_eq!(detected.js_ts, vec!["{apps,libs}/*"]);
         assert_eq!(detected.excludes, vec!["libs/deprecated"]);
+    }
+
+    #[test]
+    fn detects_pnpm_workspace_multiline_flow_sequence_and_root_cargo_package() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(
+            root.join("pnpm-workspace.yaml"),
+            "packages: [\n  'apps/*', # web apps\n  '{libs,tools}/*',\n  \"!libs/legacy\"\n]\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"acme\"\nversion = \"0.1.0\"\n\n[workspace]\nmembers = [\"crates/*\"]\n",
+        )
+        .unwrap();
+
+        let detected = detect(root);
+        assert_eq!(detected.js_ts, vec!["apps/*", "{libs,tools}/*"]);
+        assert!(detected.excludes.contains(&"libs/legacy".to_owned()));
+
+        let setup_sel = setup_workspace_selection(root, true);
+        #[cfg(feature = "native-only")]
+        {
+            assert!(setup_sel.has_cargo);
+            assert!(setup_sel.include.contains(&"src/**/*.rs".to_owned()));
+            assert!(setup_sel.include.contains(&"crates/*/**/*.rs".to_owned()));
+        }
     }
 
     #[test]
