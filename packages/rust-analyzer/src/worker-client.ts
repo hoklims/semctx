@@ -87,15 +87,22 @@ function mergeExtractions(parts: readonly RustExtraction[]): RustExtraction {
   return { symbols, limitations, queries };
 }
 
-function runAdaptiveBatch(files: readonly RustSource[], metadata: readonly RustSource[], budgetMs: number): RustExtraction {
+function remainingBudgetMs(deadlineMs: number): number {
+  const remaining = Math.floor(deadlineMs - performance.now());
+  if (remaining < 1) throw new Error("RUST_WORKER_FAILED: RUST_WORKER_TIMEOUT");
+  return remaining;
+}
+
+function runAdaptiveBatch(files: readonly RustSource[], metadata: readonly RustSource[], deadlineMs: number): RustExtraction {
+  const remaining = remainingBudgetMs(deadlineMs);
   try {
-    return runSingleWorkerBatch(files, metadata, undefined, budgetMs);
+    return runSingleWorkerBatch(files, metadata, undefined, remaining);
   } catch (error) {
     if (files.length > 1 && error instanceof Error && OUTPUT_LIMIT_PATTERN.test(error.message)) {
       const mid = Math.floor(files.length / 2);
       return mergeExtractions([
-        runAdaptiveBatch(files.slice(0, mid), metadata, budgetMs),
-        runAdaptiveBatch(files.slice(mid), metadata, budgetMs),
+        runAdaptiveBatch(files.slice(0, mid), metadata, deadlineMs),
+        runAdaptiveBatch(files.slice(mid), metadata, deadlineMs),
       ]);
     }
     throw error;
@@ -127,10 +134,11 @@ export function extractRustSync(
     return runSingleWorkerBatch(files, metadata, options.navigation, budgetMs);
   }
   validateBatchSources(files);
+  const deadlineMs = performance.now() + budgetMs;
   const sortedFiles = [...files].sort((a, b) => a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0);
   const chunks = chunkFilesBySourceBytes(sortedFiles, maxBatchBytes);
   if (chunks.length <= 1) {
-    return runAdaptiveBatch(sortedFiles, metadata, budgetMs);
+    return runAdaptiveBatch(sortedFiles, metadata, deadlineMs);
   }
-  return mergeExtractions(chunks.map((chunk) => runAdaptiveBatch(chunk, metadata, budgetMs)));
+  return mergeExtractions(chunks.map((chunk) => runAdaptiveBatch(chunk, metadata, deadlineMs)));
 }

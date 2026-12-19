@@ -28,3 +28,13 @@ test("multi-batch extraction preserves exact parity with single-pass extractRust
     { relPath: "crates/a/src/lib.rs", source: "pub fn duplicate() {}\n" },
   ], { maxBatchBytes: 1 })).toThrow("RUST_DUPLICATE_SOURCE");
 });
+
+test("multi-batch extraction enforces a shared monotonic deadline across batches", () => {
+  const files = Array.from({ length: 12 }, (_, idx) => ({
+    relPath: `crates/p${String(idx).padStart(2, "0")}/src/lib.rs`,
+    source: `pub fn f_${idx}(x: u32) -> u32 { x + ${idx} }\n`,
+  }));
+  // Each batch spawns a Bun worker (~100-400ms), so a 150ms total budget cannot complete 12 batches
+  // unless the deadline were wrongly reset per batch.
+  expect(() => extractRustSync(files, { maxBatchBytes: 1, budgetMs: 150 })).toThrow("RUST_WORKER_TIMEOUT");
+});
