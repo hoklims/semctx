@@ -1181,3 +1181,302 @@ fn verify_diff_range_detects_a_detached_invariant_after_documentation_insertion(
         "invariant_touched_without_test"
     );
 }
+
+fn configure_v2_multilang_globs(root: &Path, python: &str) {
+    let config_file = root.join(".semctx/config.json");
+    let mut config: Value = serde_json::from_slice(&fs::read(&config_file).unwrap()).unwrap();
+    config["version"] = json!(2);
+    config["selectionMode"] = json!("globs-v1");
+    config["languages"] = json!({
+        "typescript": "on",
+        "javascript": "on",
+        "python": python,
+        "markdown": "on",
+        "sql": "on"
+    });
+    config["include"] = json!(["src/**/*.{ts,js,py}", "docs/**/*.md", "migrations/**/*.sql"]);
+    config["exclude"] = json!(["discard/**"]);
+    config["docsDirs"] = json!(["docs"]);
+    fs::write(config_file, serde_json::to_string_pretty(&config).unwrap()).unwrap();
+}
+
+#[test]
+fn verify_diff_v2_deleted_unguarded_file_after_reindex_does_not_block() {
+    let (_temp, root, binary) = setup_git_ts_repo("export function keep(): number { return 1; }\n");
+    configure_v2_multilang_globs(&root, "on");
+    fs::write(
+        root.join("src/helper.ts"),
+        "export function helper(): number { return 2; }\n",
+    )
+    .unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "v2 base with unguarded helper"]);
+    super::success(index(&binary, &root));
+    let base = git_head(&root);
+
+    // Working-tree deletion + reindex must warn (partial negative), never block.
+    git(&root, &["rm", "-q", "src/helper.ts"]);
+    super::success(index(&binary, &root));
+    let wt_report = verify_json(&binary, &root, &[], 0);
+    assert_ne!(wt_report["verdict"], "BLOCK", "{wt_report}");
+    assert_eq!(wt_report["verdict"], "WARN", "{wt_report}");
+    assert!(
+        !wt_report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["severity"] == "block"),
+        "{wt_report}"
+    );
+
+    // Committed range deletion + reindex must also warn (partial negative), never block.
+    git(&root, &["commit", "-qm", "delete unguarded helper"]);
+    super::success(index(&binary, &root));
+    let range_report = verify_json(&binary, &root, &["--base", &base, "--head", "HEAD"], 0);
+    assert_ne!(range_report["verdict"], "BLOCK", "{range_report}");
+    assert_eq!(range_report["verdict"], "WARN", "{range_report}");
+    assert!(
+        range_report["unknowns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|u| u.as_str().is_some_and(|s| s.contains("src/helper.ts"))),
+        "{range_report}"
+    );
+}
+
+#[test]
+fn verify_diff_v2_deleted_invariant_file_after_reindex_blocks_on_invariant_not_scope() {
+    let (_temp, root, binary) = setup_git_ts_repo("export function keep(): number { return 1; }\n");
+    configure_v2_multilang_globs(&root, "on");
+    fs::write(
+        root.join("src/money.ts"),
+        "/** @invariant money-nonneg: amount stays >= 0 */\nexport function clamp(x: number): number { return x < 0 ? 0 : x; }\n",
+    )
+    .unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "v2 base with invariant"]);
+    super::success(index(&binary, &root));
+    let base = git_head(&root);
+
+    git(&root, &["rm", "-q", "src/money.ts"]);
+    git(&root, &["commit", "-qm", "delete invariant file"]);
+    super::success(index(&binary, &root));
+
+    let report = verify_json(&binary, &root, &["--base", &base, "--head", "HEAD"], 3);
+    assert_eq!(report["verdict"], "BLOCK", "{report}");
+    let findings = report["findings"].as_array().unwrap();
+    assert!(
+        findings
+            .iter()
+            .any(|f| f["rule"] == "invariant_touched_without_test" && f["severity"] == "block"),
+        "expected invariant_touched_without_test block: {report}"
+    );
+    assert!(
+        !findings
+            .iter()
+            .any(|f| f["rule"] == "analysis_scope_incomplete" && f["severity"] == "block"),
+        "must not emit false blocking analysis_scope_incomplete: {report}"
+    );
+}
+
+#[test]
+fn verify_diff_v2_git_mv_across_ts_python_markdown_and_sql_after_reindex() {
+    let (_temp, root, binary) = setup_git_ts_repo("export interface Cart { total: number }\n");
+    configure_v2_multilang_globs(&root, "on");
+    fs::create_dir_all(root.join("docs")).unwrap();
+    fs::create_dir_all(root.join("migrations")).unwrap();
+    fs::write(root.join("src/job.py"), "def run_job():\n    return 1\n").unwrap();
+    fs::write(root.join("docs/guide.md"), "---\ntype: doc\n---\n# Guide\n").unwrap();
+    fs::write(
+        root.join("migrations/001_init.sql"),
+        "CREATE TABLE orders (id INTEGER PRIMARY KEY);\n",
+    )
+    .unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "v2 multilang base"]);
+    super::success(index(&binary, &root));
+    let base = git_head(&root);
+
+    git(&root, &["mv", "src/service.ts", "src/service_moved.ts"]);
+    git(&root, &["mv", "src/job.py", "src/job_moved.py"]);
+    git(&root, &["mv", "docs/guide.md", "docs/guide_moved.md"]);
+    git(
+        &root,
+        &["mv", "migrations/001_init.sql", "migrations/002_init.sql"],
+    );
+    git(&root, &["commit", "-qm", "rename across all languages"]);
+    super::success(index(&binary, &root));
+
+    let report = verify_json(&binary, &root, &["--base", &base, "--head", "HEAD"], 0);
+    assert_ne!(report["verdict"], "BLOCK", "{report}");
+    assert_eq!(report["verdict"], "WARN", "{report}");
+    let changed = report["changedFiles"].as_array().unwrap();
+    for path in [
+        "src/service.ts",
+        "src/service_moved.ts",
+        "src/job.py",
+        "src/job_moved.py",
+        "docs/guide.md",
+        "docs/guide_moved.md",
+        "migrations/001_init.sql",
+        "migrations/002_init.sql",
+    ] {
+        assert!(
+            changed.iter().any(|item| item == path),
+            "missing renamed path {path} in changedFiles: {report}"
+        );
+    }
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["rule"] == "contract_changed_without_test"),
+        "expected recovered contract warning on moved TS interface: {report}"
+    );
+    assert!(
+        !report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["severity"] == "block"),
+        "{report}"
+    );
+}
+
+#[test]
+fn verify_diff_v2_deleted_excluded_file_after_reindex_passes() {
+    let (_temp, root, binary) = setup_git_ts_repo("export function keep(): number { return 1; }\n");
+    configure_v2_multilang_globs(&root, "on");
+    fs::write(root.join("README.txt"), "plain excluded readme\n").unwrap();
+    git(&root, &["add", "."]);
+    git(
+        &root,
+        &["commit", "-qm", "v2 base with excluded README.txt"],
+    );
+    super::success(index(&binary, &root));
+    let base = git_head(&root);
+
+    git(&root, &["rm", "-q", "README.txt"]);
+    git(&root, &["commit", "-qm", "delete excluded README.txt"]);
+    super::success(index(&binary, &root));
+
+    let report = verify_json(&binary, &root, &["--base", &base, "--head", "HEAD"], 0);
+    assert_eq!(report["verdict"], "PASS", "{report}");
+    assert_eq!(report["findings"], json!([]), "{report}");
+}
+
+#[test]
+fn verify_diff_v2_removed_paths_negative_witnesses_fail_closed() {
+    // 1) Deleting a file whose language is disabled (`python: "off"`) must BLOCK.
+    {
+        let (_temp, root, binary) =
+            setup_git_ts_repo("export function keep(): number { return 1; }\n");
+        configure_v2_multilang_globs(&root, "off");
+        fs::write(root.join("src/disabled.py"), "def run():\n    return 1\n").unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-qm", "v2 base with disabled python"]);
+        super::success(index(&binary, &root));
+        let base = git_head(&root);
+
+        git(&root, &["rm", "-q", "src/disabled.py"]);
+        git(&root, &["commit", "-qm", "delete disabled python"]);
+        super::success(index(&binary, &root));
+
+        let report = verify_json(&binary, &root, &["--base", &base, "--head", "HEAD"], 3);
+        assert_eq!(report["verdict"], "BLOCK", "{report}");
+        assert!(
+            report["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["rule"] == "analysis_scope_incomplete" && f["severity"] == "block"),
+            "{report}"
+        );
+    }
+
+    // 2) Renaming a selected TS file into an excluded directory must BLOCK.
+    {
+        let (_temp, root, binary) =
+            setup_git_ts_repo("export function keep(): number { return 1; }\n");
+        configure_v2_multilang_globs(&root, "on");
+        fs::write(
+            root.join("src/helper.ts"),
+            "export function helper(): number { return 2; }\n",
+        )
+        .unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-qm", "v2 base"]);
+        super::success(index(&binary, &root));
+        let base = git_head(&root);
+
+        fs::create_dir_all(root.join("discard")).unwrap();
+        git(&root, &["mv", "src/helper.ts", "discard/helper.ts"]);
+        git(&root, &["commit", "-qm", "move selected into excluded"]);
+        super::success(index(&binary, &root));
+
+        let report = verify_json(&binary, &root, &["--base", &base, "--head", "HEAD"], 3);
+        assert_eq!(report["verdict"], "BLOCK", "{report}");
+        assert!(
+            report["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["rule"] == "analysis_scope_incomplete" && f["severity"] == "block"),
+            "{report}"
+        );
+    }
+
+    // 3) Patch --from-file deleting a file must BLOCK (unproven provenance).
+    {
+        let (_temp, root, binary) =
+            setup_git_ts_repo("export function keep(): number { return 1; }\n");
+        configure_v2_multilang_globs(&root, "on");
+        fs::write(
+            root.join("src/helper.ts"),
+            "export function helper(): number { return 2; }\n",
+        )
+        .unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-qm", "v2 base"]);
+        git(&root, &["rm", "-q", "src/helper.ts"]);
+        git(&root, &["commit", "-qm", "delete helper"]);
+        super::success(index(&binary, &root));
+
+        let patch_path = root.join("delete.patch");
+        fs::write(
+            &patch_path,
+            concat!(
+                "diff --git a/src/helper.ts b/src/helper.ts\n",
+                "deleted file mode 100644\n",
+                "index 1111111..0000000\n",
+                "--- a/src/helper.ts\n",
+                "+++ /dev/null\n",
+                "@@ -1 +0,0 @@\n",
+                "-export function helper(): number { return 2; }\n",
+            ),
+        )
+        .unwrap();
+        let report = verify_json(
+            &binary,
+            &root,
+            &[
+                "--from-file",
+                patch_path.to_str().unwrap(),
+                "--head",
+                "HEAD",
+            ],
+            3,
+        );
+        assert_eq!(report["verdict"], "BLOCK", "{report}");
+        assert!(
+            report["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["rule"] == "index_binding_stale" && f["severity"] == "block"),
+            "{report}"
+        );
+    }
+}
