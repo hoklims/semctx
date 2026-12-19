@@ -157,11 +157,11 @@ export function rustMembershipByPath(
       if (targetPaths.has(target.path)) ambiguousPaths.add(target.path);
       targetPaths.add(target.path);
     }
-    const pending: [string, boolean, string][] = [...targets].map(([world, target]) =>
-      [target.path, target.isTest, `${manifest.path}:${world}`]);
+    const pending: [string, boolean, string, boolean][] = [...targets].map(([world, target]) =>
+      [target.path, target.isTest, `${manifest.path}:${world}`, true]);
     const processed = new Set<string>();
     while (pending.length > 0) {
-      const [path, isTest, world] = pending.pop()!;
+      const [path, isTest, world, isTargetRoot] = pending.pop()!;
       const previousWorld = worldsByPath.get(path);
       if (previousWorld !== undefined && previousWorld !== world) ambiguousPaths.add(path);
       worldsByPath.set(path, world);
@@ -175,15 +175,15 @@ export function rustMembershipByPath(
         if (contents === undefined || module.attributes.some((attribute) => /^#\[\s*(?:path\s*=|cfg(?:_attr)?\s*\()/.test(attribute))
           || !/;\s*$/.test(contents.slice(module.range.startOffset, module.range.endOffset))) continue;
         const base = posix.basename(path, ".rs");
-        const baseDirectory = ["lib", "main", "mod"].includes(base) ? posix.dirname(path) : posix.join(posix.dirname(path), base);
+        const baseDirectory = isTargetRoot || ["lib", "main", "mod"].includes(base) ? posix.dirname(path) : posix.join(posix.dirname(path), base);
         const ancestors = module.scope.map((name) => modules.find((item) => item.relPath === path && item.rustKind === "mod_item"
           && item.name === name && item.range.startOffset < module.range.startOffset && item.range.endOffset >= module.range.endOffset));
         if (ancestors.some((ancestor) => ancestor === undefined || ancestor.attributes.some((attribute) => /^#\[\s*(?:path\s*=|cfg(?:_attr)?\s*\()/.test(attribute)))) continue;
         const directory = posix.join(baseDirectory, ...module.scope);
-        const candidates = [`${directory}/${module.name}.rs`, `${directory}/${module.name}/mod.rs`]
+        const candidates = [posix.join(directory, `${module.name}.rs`), posix.join(directory, module.name, "mod.rs")]
           .filter((candidate) => within(candidate) && selected.has(candidate));
         if (candidates.length === 1) {
-          pending.push([candidates[0]!, isTest, world]);
+          pending.push([candidates[0]!, isTest, world, false]);
           moduleLinks.push({ parent: path, child: candidates[0]!, range: module.range });
         }
       }

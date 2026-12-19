@@ -1187,6 +1187,35 @@ test("Cargo build scripts follow package.build conventions (default, explicit, f
     "src/lib.rs": "pub fn lib_fn() {}\n",
   });
   expect(invalidBuild.sidecar.discoveryLedger.find((item) => item.scope.selectedPaths.includes("src/lib.rs"))?.analysisOutcome).toBe("unsupported");
+
+  const defaultBuildWithModule = structuralRustFixture({
+    "Cargo.toml": '[package]\nname = "bounded"\nversion = "0.1.0"\nedition = "2024"\n',
+    "build.rs": "mod helper;\nfn main() { helper::run(); }\n",
+    "helper.rs": "mod leaf;\npub fn run() { leaf::step(); }\n",
+    "helper/leaf.rs": "pub fn step() {}\n",
+    "src/lib.rs": "pub fn lib_fn() {}\n",
+  });
+  expect(defaultBuildWithModule.sidecar.discoveryLedger.find((item) => item.scope.selectedPaths.includes("helper.rs"))?.analysisOutcome).toBe("analyzed");
+  expect(defaultBuildWithModule.sidecar.discoveryLedger.find((item) => item.scope.selectedPaths.includes("helper/leaf.rs"))?.analysisOutcome).toBe("analyzed");
+  expect(defaultBuildWithModule.analysis.graph.edges).toContainEqual(expect.objectContaining({
+    kind: "imports", from: "mod:build.rs", to: "mod:helper.rs",
+  }));
+  expect(defaultBuildWithModule.analysis.graph.edges).toContainEqual(expect.objectContaining({
+    kind: "imports", from: "mod:helper.rs", to: "mod:helper/leaf.rs",
+  }));
+
+  const explicitBuildWithModule = structuralRustFixture({
+    "Cargo.toml": '[package]\nname = "bounded"\nversion = "0.1.0"\nedition = "2024"\nbuild = "scripts/gen.rs"\n',
+    "scripts/gen.rs": "mod helper;\nfn main() { helper::run(); }\n",
+    "scripts/helper.rs": "pub fn run() {}\n",
+    "scripts/gen/helper.rs": "pub fn decoy() {}\n",
+    "src/lib.rs": "pub fn lib_fn() {}\n",
+  });
+  expect(explicitBuildWithModule.sidecar.discoveryLedger.find((item) => item.scope.selectedPaths.includes("scripts/helper.rs"))?.analysisOutcome).toBe("analyzed");
+  expect(explicitBuildWithModule.sidecar.discoveryLedger.find((item) => item.scope.selectedPaths.includes("scripts/gen/helper.rs"))?.analysisOutcome).toBe("unsupported");
+  expect(explicitBuildWithModule.analysis.graph.edges).toContainEqual(expect.objectContaining({
+    kind: "imports", from: "mod:scripts/gen.rs", to: "mod:scripts/helper.rs",
+  }));
 });
 
 test("distinguishes RUST_CRATE_MEMBERSHIP_UNPROVEN from RUST_EDITION_UNSUPPORTED", () => {
