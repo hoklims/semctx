@@ -5,6 +5,26 @@ edition = "2024"
 rust-version = "1.95"
 publish = false
 default-run = "semctx"
+repository = "https://github.com/hoklims/semctx"
+
+[package.metadata.binstall]
+pkg-fmt = "tgz"
+bin-dir = "bin/{ bin }{ binary-ext }"
+
+[package.metadata.binstall.overrides.x86_64-unknown-linux-gnu]
+pkg-url = "{ repo }/releases/download/v{ version }/semctx-v{ version }-linux-x64.tar.gz"
+pkg-fmt = "tgz"
+bin-dir = "bin/{ bin }{ binary-ext }"
+
+[package.metadata.binstall.overrides.aarch64-unknown-linux-gnu]
+pkg-url = "{ repo }/releases/download/v{ version }/semctx-v{ version }-linux-arm64.tar.gz"
+pkg-fmt = "tgz"
+bin-dir = "bin/{ bin }{ binary-ext }"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-url = "{ repo }/releases/download/v{ version }/semctx-v{ version }-win32-x64.zip"
+pkg-fmt = "zip"
+bin-dir = "bin/{ bin }{ binary-ext }"
 
 [dependencies]
 regex = "=1.13.2"
