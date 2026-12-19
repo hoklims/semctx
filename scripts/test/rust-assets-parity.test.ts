@@ -2,6 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { QUALIFIED_ANALYZER_IDENTITY } from "../../packages/app-services/src/analyzer-identity-generated";
+import {
+  CONTROL_EXPLORER_HTML,
+  CONTROL_EXPLORER_RESOURCE_MIME,
+  CONTROL_EXPLORER_RESOURCE_URI,
+} from "../../packages/mcp-server/src/control-explorer-app";
+import { SCHEMA_SQL, SCHEMA_VERSION } from "../../packages/repository-store/src/schema";
 import { generatedRustAnalyzerIdentity } from "../analyzer-identity";
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
@@ -93,5 +99,27 @@ describe("rust/assets parity with monorepo sources", () => {
     });
     expect(asset.digest).toMatch(/^sha256:[0-9a-f]{64}$/);
     expect(asset.digest).not.toBe("sha256:0000000000000000000000000000000000000000000000000000000000000000");
+  });
+
+  test("rust/assets/repository-store-schema.* matches packages/repository-store/src/schema.ts", () => {
+    const versionBytes = readFileSync(resolve(REPO_ROOT, "rust/assets/repository-store-schema-version.txt"));
+    expect(versionBytes.includes("\r\n")).toBe(false);
+    expect(versionBytes.toString("utf8")).toBe(`${SCHEMA_VERSION}\n`);
+
+    const sqlBytes = readFileSync(resolve(REPO_ROOT, "rust/assets/repository-store-schema.sql"));
+    expect(sqlBytes.includes("\r\n")).toBe(false);
+    expect(sqlBytes.toString("utf8")).toBe(SCHEMA_SQL);
+  });
+
+  test("rust/assets/control-explorer-app.* matches packages/mcp-server/src/control-explorer-app.ts", () => {
+    const metaBytes = readFileSync(resolve(REPO_ROOT, "rust/assets/control-explorer-app.meta"));
+    expect(metaBytes.includes("\r\n")).toBe(false);
+    expect(metaBytes.toString("utf8")).toBe(
+      `uri=${CONTROL_EXPLORER_RESOURCE_URI}\nmimeType=${CONTROL_EXPLORER_RESOURCE_MIME}\n`,
+    );
+
+    const htmlBytes = readFileSync(resolve(REPO_ROOT, "rust/assets/control-explorer-app.html"));
+    expect(htmlBytes.includes("\r\n")).toBe(false);
+    expect(htmlBytes.toString("utf8")).toBe(CONTROL_EXPLORER_HTML);
   });
 });

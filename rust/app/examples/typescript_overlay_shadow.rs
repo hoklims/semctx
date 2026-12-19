@@ -47,12 +47,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(str::to_owned)
             .ok_or("missing TypeScript observation")
     };
-    let package: Value =
-        serde_json::from_str(include_str!("../../../packages/app-services/package.json"))?;
     let version = format!(
         "{}@{}",
-        string(&package["name"])?,
-        string(&package["version"])?
+        env!("SEMCTX_APP_SERVICES_NAME"),
+        env!("SEMCTX_APP_SERVICES_VERSION")
     );
     let capture = &observed["snapshot"];
     let rows = &observed["rows"];

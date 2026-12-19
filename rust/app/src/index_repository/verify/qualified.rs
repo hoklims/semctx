@@ -252,6 +252,23 @@ fn parse_analyzer_identity_asset(raw: &str) -> Result<String, Failure> {
             "embedded analyzer identity asset must declare schemaVersion == 1",
         ));
     }
+    if parsed.get("profile").and_then(Value::as_str) != Some("public-monorepo-static-v1") {
+        return Err(coded(
+            "INTERNAL_ERROR",
+            "embedded analyzer identity asset must declare profile == public-monorepo-static-v1",
+        ));
+    }
+    let engine = parsed
+        .get("engine")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| {
+            coded(
+                "INTERNAL_ERROR",
+                "embedded analyzer identity asset must declare a non-empty string engine",
+            )
+        })?;
+    let _ = engine;
     let digest = parsed
         .get("digest")
         .and_then(Value::as_str)
@@ -497,9 +514,44 @@ mod tests {
         let valid_digest =
             "sha256:1111111111111111111111111111111111111111111111111111111111111111";
         for raw in [
-            format!(r#"{{"schemaVersion":2,"digest":"{valid_digest}"}}"#),
-            format!(r#"{{"schemaVersion":"1","digest":"{valid_digest}"}}"#),
-            format!(r#"{{"digest":"{valid_digest}"}}"#),
+            format!(
+                r#"{{"schemaVersion":2,"profile":"public-monorepo-static-v1","engine":"legacy-ts-companion","digest":"{valid_digest}"}}"#
+            ),
+            format!(
+                r#"{{"schemaVersion":"1","profile":"public-monorepo-static-v1","engine":"legacy-ts-companion","digest":"{valid_digest}"}}"#
+            ),
+            format!(
+                r#"{{"profile":"public-monorepo-static-v1","engine":"legacy-ts-companion","digest":"{valid_digest}"}}"#
+            ),
+        ] {
+            let err = parse_analyzer_identity_asset(&raw).unwrap_err();
+            assert_eq!(error_code(&err), "INTERNAL_ERROR", "payload: {raw}");
+        }
+    }
+
+    #[test]
+    fn parse_analyzer_identity_rejects_invalid_profile_or_engine() {
+        let valid_digest =
+            "sha256:1111111111111111111111111111111111111111111111111111111111111111";
+        for raw in [
+            format!(
+                r#"{{"schemaVersion":1,"profile":"other-profile","engine":"legacy-ts-companion","digest":"{valid_digest}"}}"#
+            ),
+            format!(
+                r#"{{"schemaVersion":1,"engine":"legacy-ts-companion","digest":"{valid_digest}"}}"#
+            ),
+            format!(
+                r#"{{"schemaVersion":1,"profile":"public-monorepo-static-v1","engine":"","digest":"{valid_digest}"}}"#
+            ),
+            format!(
+                r#"{{"schemaVersion":1,"profile":"public-monorepo-static-v1","engine":"   ","digest":"{valid_digest}"}}"#
+            ),
+            format!(
+                r#"{{"schemaVersion":1,"profile":"public-monorepo-static-v1","digest":"{valid_digest}"}}"#
+            ),
+            format!(
+                r#"{{"schemaVersion":1,"profile":"public-monorepo-static-v1","engine":42,"digest":"{valid_digest}"}}"#
+            ),
         ] {
             let err = parse_analyzer_identity_asset(&raw).unwrap_err();
             assert_eq!(error_code(&err), "INTERNAL_ERROR", "payload: {raw}");
@@ -514,12 +566,20 @@ mod tests {
             "sha512:1111111111111111111111111111111111111111111111111111111111111111";
         let non_hex = "sha256:zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz";
         for raw in [
-            format!(r#"{{"schemaVersion":1,"digest":"{uppercase}"}}"#),
-            format!(r#"{{"schemaVersion":1,"digest":"{short}"}}"#),
-            format!(r#"{{"schemaVersion":1,"digest":"{wrong_prefix}"}}"#),
-            format!(r#"{{"schemaVersion":1,"digest":"{non_hex}"}}"#),
-            r#"{"schemaVersion":1}"#.to_owned(),
-            r#"{"schemaVersion":1,"digest":123}"#.to_owned(),
+            format!(
+                r#"{{"schemaVersion":1,"profile":"public-monorepo-static-v1","engine":"legacy-ts-companion","digest":"{uppercase}"}}"#
+            ),
+            format!(
+                r#"{{"schemaVersion":1,"profile":"public-monorepo-static-v1","engine":"legacy-ts-companion","digest":"{short}"}}"#
+            ),
+            format!(
+                r#"{{"schemaVersion":1,"profile":"public-monorepo-static-v1","engine":"legacy-ts-companion","digest":"{wrong_prefix}"}}"#
+            ),
+            format!(
+                r#"{{"schemaVersion":1,"profile":"public-monorepo-static-v1","engine":"legacy-ts-companion","digest":"{non_hex}"}}"#
+            ),
+            r#"{"schemaVersion":1,"profile":"public-monorepo-static-v1","engine":"legacy-ts-companion"}"#.to_owned(),
+            r#"{"schemaVersion":1,"profile":"public-monorepo-static-v1","engine":"legacy-ts-companion","digest":123}"#.to_owned(),
         ] {
             let err = parse_analyzer_identity_asset(&raw).unwrap_err();
             assert_eq!(error_code(&err), "INTERNAL_ERROR", "payload: {raw}");
@@ -528,7 +588,9 @@ mod tests {
 
     #[test]
     fn parse_analyzer_identity_rejects_zero_digest() {
-        let raw = format!(r#"{{"schemaVersion":1,"digest":"{ZERO_DIGEST}"}}"#);
+        let raw = format!(
+            r#"{{"schemaVersion":1,"profile":"public-monorepo-static-v1","engine":"legacy-ts-companion","digest":"{ZERO_DIGEST}"}}"#
+        );
         let err = parse_analyzer_identity_asset(&raw).unwrap_err();
         assert_eq!(error_code(&err), "INTERNAL_ERROR");
     }

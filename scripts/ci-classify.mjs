@@ -223,6 +223,13 @@ export function classifyChanges({ event, paths }) {
   for (const path of list) {
     if (isDocumentationPath(path)) continue;
 
+    if (path.startsWith("rust/assets/")) {
+      runRustProduct = true;
+      runNativeQualify = true;
+      runBun = true;
+      continue;
+    }
+
     if (path.startsWith("rust/") || path.startsWith("examples/sample-rust-repo/")) {
       runRustProduct = true;
       runNativeQualify = true;

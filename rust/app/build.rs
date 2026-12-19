@@ -7,12 +7,21 @@ fn required_string<'a>(
     section: &str,
     field: &str,
 ) -> io::Result<&'a str> {
-    versions[section][field].as_str().ok_or_else(|| {
+    let value = versions[section][field].as_str().ok_or_else(|| {
         io::Error::new(
             ErrorKind::InvalidData,
             format!("product-versions.json requires string {section}.{field}"),
         )
-    })
+    })?;
+    if value.is_empty() || value.contains(['\r', '\n']) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            format!(
+                "product-versions.json {section}.{field} must be a non-empty single-line string"
+            ),
+        ));
+    }
+    Ok(value)
 }
 
 fn main() -> io::Result<()> {

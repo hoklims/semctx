@@ -492,14 +492,10 @@ fn run_fresh_setup(
             "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
         ))
         .ok()?;
-    let package: Value = serde_json::from_str(include_str!(
-        "../../../../packages/app-services/package.json"
-    ))
-    .ok()?;
     let version = format!(
         "{}@{}",
-        package["name"].as_str()?,
-        package["version"].as_str()?
+        env!("SEMCTX_APP_SERVICES_NAME"),
+        env!("SEMCTX_APP_SERVICES_VERSION")
     );
     if semctx_verification_state_native::capture_clean_git_state(root).ok()? != before {
         return None;
