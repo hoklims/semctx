@@ -244,6 +244,17 @@ impl Observation {
             compiler_reproduced: false,
         }
     }
+
+    #[cfg(test)]
+    pub(super) fn for_test(report: Value) -> Self {
+        Self {
+            report,
+            #[cfg(feature = "native-analysis-preview")]
+            reproduced: true,
+            #[cfg(feature = "native-analysis-preview")]
+            compiler_reproduced: true,
+        }
+    }
 }
 
 fn report(

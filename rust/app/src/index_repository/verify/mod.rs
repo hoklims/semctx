@@ -982,9 +982,7 @@ fn apply_health_preflight(
             partial_negative_paths.insert(path);
         }
     }
-    let workspace = (cfg!(feature = "native-analysis-preview")
-        && config["selectionMode"] == "globs-v1")
-        .then_some(&health["workspace"]);
+    let workspace = (config["selectionMode"] == "globs-v1").then_some(&health["workspace"]);
     push_preflight_findings(report, blocking_paths, partial_negative_paths, workspace);
     Ok(())
 }
@@ -1435,5 +1433,93 @@ mod live_exclusion_tests {
             row[field] = json!(value);
             assert!(!live_excludes_path(&[row], path));
         }
+    }
+
+    #[test]
+    fn ambiguous_layout_guidance_names_roots_and_manifests_in_shipping_builds() {
+        let diff = "diff --git a/packages/alpha/src/value.ts b/packages/alpha/src/value.ts\n\
+--- a/packages/alpha/src/value.ts\n\
++++ b/packages/alpha/src/value.ts\n\
+@@ -1 +1 @@\n\
+-export const value = 1;\n\
++export const value = 2;\n";
+        let parsed = parse_unified_diff_changes(diff.as_bytes()).unwrap();
+        let observation = health::Observation::for_test(json!({
+            "binding": {"status": "valid"},
+            "freshness": {"verdict": "FRESH", "canRunHighRiskControl": true},
+            "candidates": [{
+                "candidateIdentity": "typescript:packages/alpha/src/value.ts",
+                "path": "packages/alpha/src/value.ts",
+                "selectionDecision": "selected",
+                "analysisOutcome": "analyzed",
+                "negativeEvidenceEligible": true
+            }],
+            "evaluations": {
+                "decisions": [{
+                    "candidateIdentity": "typescript:packages/alpha/src/value.ts",
+                    "decisionKind": "pre_subject",
+                    "gates": {
+                        "discoveryAndScope": "failed",
+                        "bindingAndIntegrity": "not_applicable",
+                        "currentFreshness": "not_applicable",
+                        "capabilityMatch": "not_applicable",
+                        "taskRelativeAuthority": "not_applicable",
+                        "negativeCompleteness": "not_applicable"
+                    }
+                }]
+            },
+            "workspace": {
+                "diagnostics": [{
+                    "code": "AMBIGUOUS_LAYOUT",
+                    "roots": ["packages/alpha", "packages/beta"],
+                    "message": "Workspace identity '@scope/alpha' is ambiguous.",
+                    "evidence": [
+                        {"manifestPath": "packages/alpha/package.json", "field": "name", "value": "@scope/alpha"},
+                        {"manifestPath": "packages/beta/package.json", "field": "name", "value": "@scope/alpha"}
+                    ]
+                }]
+            }
+        }));
+        let globs_config = json!({"version": 2, "selectionMode": "globs-v1"});
+        let mut report = json!({"findings": [], "unknowns": []});
+        apply_health_preflight(
+            &mut report,
+            Path::new("."),
+            &globs_config,
+            &observation,
+            &parsed,
+            None,
+            &history::RemovedPaths::default(),
+        )
+        .unwrap();
+        let message = report["findings"][0]["message"].as_str().unwrap();
+        for expected in [
+            "packages/alpha/src/value.ts",
+            "AMBIGUOUS_LAYOUT",
+            "packages/alpha, packages/beta",
+            "packages/alpha/package.json, packages/beta/package.json",
+            "semctx index",
+        ] {
+            assert!(
+                message.contains(expected),
+                "{expected} missing in {message}"
+            );
+        }
+
+        let legacy_config = json!({"version": 1});
+        let mut legacy_report = json!({"findings": [], "unknowns": []});
+        apply_health_preflight(
+            &mut legacy_report,
+            Path::new("."),
+            &legacy_config,
+            &observation,
+            &parsed,
+            None,
+            &history::RemovedPaths::default(),
+        )
+        .unwrap();
+        let legacy_message = legacy_report["findings"][0]["message"].as_str().unwrap();
+        assert!(legacy_message.contains("packages/alpha/src/value.ts"));
+        assert!(!legacy_message.contains("AMBIGUOUS_LAYOUT"));
     }
 }

@@ -75,28 +75,54 @@ fn has_mixed_sources(config: &Value, discovery: &Value) -> bool {
     })
 }
 
-// Nested TS projects need the retained workspace reader even if all the
-// selected sources use a single language. Do not opt flat projects into
-// this path merely because a different, unselected package exists.
-fn has_typescript_workspace(discovery: &Value) -> bool {
+// Nested TS/JS projects (and pnpm workspaces) need the retained workspace
+// reader even if all the selected sources use a single language. Do not opt
+// flat projects into this path merely because a different, unselected package
+// exists or because a disabled language appears outside active settings.
+fn has_typescript_workspace(config: &Value, discovery: &Value) -> bool {
     let Some(files) = discovery["files"].as_array() else {
         return false;
     };
+    let languages = &config["languages"];
+    let ts_on = languages["typescript"] == "on";
+    let js_on = languages["javascript"] == "on";
+    if !ts_on && !js_on {
+        return false;
+    }
+    let mut root_workspace = false;
     let roots: BTreeSet<_> = discovery["candidates"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|row| row["relPath"].as_str()?.rsplit_once('/'))
-        .filter_map(|(root, name)| matches!(name, "package.json" | "tsconfig.json").then_some(root))
+        .filter_map(|row| {
+            let rel = row["relPath"].as_str()?;
+            if rel == "pnpm-workspace.yaml" {
+                root_workspace = true;
+                return None;
+            }
+            let (root, name) = rel.rsplit_once('/')?;
+            ((crate::acquire::compiler_configuration(name)
+                && !name.eq_ignore_ascii_case("node_modules"))
+                || name == "pnpm-workspace.yaml")
+                .then_some(root)
+        })
         .collect();
-    !roots.is_empty()
-        && files.iter().any(|file| {
-            file["language"] == "typescript"
-                && file["relPath"].as_str().is_some_and(|path| {
+    if !root_workspace && roots.is_empty() {
+        return false;
+    }
+    files.iter().any(|file| {
+        let enabled = match file["language"].as_str() {
+            Some("typescript") => ts_on,
+            Some("javascript") => js_on,
+            _ => false,
+        };
+        enabled
+            && (root_workspace
+                || file["relPath"].as_str().is_some_and(|path| {
                     path.match_indices('/')
                         .any(|(i, _)| roots.contains(&path[..i]))
-                })
-        })
+                }))
+    })
 }
 
 fn requires_workspace(config: &Value, discovery: &Value) -> bool {
@@ -106,14 +132,13 @@ fn requires_workspace(config: &Value, discovery: &Value) -> bool {
         || languages
             .as_object()
             .is_some_and(|settings| settings.values().any(|mode| mode == "off"));
-    mixed && has_mixed_sources(config, discovery)
-        || languages["typescript"] == "on" && has_typescript_workspace(discovery)
+    mixed && has_mixed_sources(config, discovery) || has_typescript_workspace(config, discovery)
 }
 
 #[cfg(test)]
 #[test]
-fn nested_workspace_capture_requires_a_selected_typescript_descendant() {
-    let cfg = json!({"languages":{"typescript":"on"}});
+fn nested_workspace_capture_requires_an_enabled_js_or_ts_descendant() {
+    let ts_only = json!({"languages":{"typescript":"on"}});
     for (manifest, path, language, expected) in [
         (
             "packages/app/package.json",
@@ -122,6 +147,17 @@ fn nested_workspace_capture_requires_a_selected_typescript_descendant() {
             true,
         ),
         ("lib/tsconfig.json", "lib/a.ts", "typescript", true),
+        ("lib/tsconfig.app.json", "lib/a.ts", "typescript", true),
+        ("lib/jsconfig.json", "lib/a.ts", "typescript", true),
+        ("lib/jsconfig.base.json", "lib/a.ts", "typescript", true),
+        ("pnpm-workspace.yaml", "packages/a/a.ts", "typescript", true),
+        (
+            "sub/pnpm-workspace.yaml",
+            "sub/packages/a/a.ts",
+            "typescript",
+            true,
+        ),
+        ("sub/pnpm-workspace.yaml", "other/a.ts", "typescript", false),
         ("lib/package.json", "library/a.ts", "typescript", false),
         ("lib/package.json", "lib/a.js", "javascript", false),
         ("package.json", "lib/a.ts", "typescript", false),
@@ -129,11 +165,43 @@ fn nested_workspace_capture_requires_a_selected_typescript_descendant() {
         let inventory = json!({"files":[{"language":language,"relPath":path}],
                                "candidates":[{"relPath":manifest}]});
         assert_eq!(
-            requires_workspace(&cfg, &inventory),
+            requires_workspace(&ts_only, &inventory),
             expected,
-            "{manifest} {path}"
+            "ts_only {manifest} {path}"
         );
     }
+
+    let js_only = json!({"languages":{"javascript":"on"}});
+    for (manifest, path, language, expected) in [
+        ("lib/package.json", "lib/a.js", "javascript", true),
+        ("lib/jsconfig.json", "lib/a.js", "javascript", true),
+        ("lib/jsconfig.app.json", "lib/a.js", "javascript", true),
+        ("lib/tsconfig.base.json", "lib/a.js", "javascript", true),
+        ("pnpm-workspace.yaml", "src/a.js", "javascript", true),
+        ("lib/package.json", "other/a.js", "javascript", false),
+        ("package.json", "lib/a.js", "javascript", false),
+        ("lib/package.json", "lib/a.ts", "typescript", false),
+    ] {
+        let inventory = json!({"files":[{"language":language,"relPath":path}],
+                               "candidates":[{"relPath":manifest}]});
+        assert_eq!(
+            requires_workspace(&js_only, &inventory),
+            expected,
+            "js_only {manifest} {path}"
+        );
+    }
+
+    let js_off = json!({"languages":{"typescript":"on","javascript":"off"}});
+    let js_inventory = json!({
+        "files": [{"language":"javascript","relPath":"lib/a.js"}],
+        "candidates": [{"relPath":"lib/package.json"}]
+    });
+    assert!(!requires_workspace(&js_off, &js_inventory));
+    let ts_inventory = json!({
+        "files": [{"language":"typescript","relPath":"lib/a.ts"}],
+        "candidates": [{"relPath":"lib/jsconfig.json"}]
+    });
+    assert!(requires_workspace(&js_off, &ts_inventory));
 }
 
 #[cfg(test)]

@@ -14,9 +14,10 @@ fn member_pattern(
     index: usize,
     pattern: &str,
 ) -> Result<(String, bool, Value)> {
-    // Resolve package.json's relative prefix without rewriting the evidence
-    // or accepting parent traversal, absolute paths or unsupported globs.
-    let relative = if matches!(field, "workspaces" | "workspaces.packages") {
+    // Resolve package.json and pnpm-workspace.yaml relative prefixes without
+    // rewriting the evidence or accepting parent traversal, absolute paths or
+    // unsupported globs.
+    let relative = if matches!(field, "workspaces" | "workspaces.packages" | "packages") {
         pattern.strip_prefix("./").unwrap_or(pattern)
     } else {
         pattern
@@ -44,6 +45,7 @@ fn member_pattern(
 // removes a package's own name or an independent declaration elsewhere.
 #[derive(Default)]
 struct Declarations {
+    owner: String,
     members: Vec<(String, bool, Value)>,
     excluded: BTreeSet<String>,
     excluded_children: BTreeSet<String>,
@@ -102,18 +104,23 @@ impl Declarations {
 // former needs a named package (or a virtual workspace declaring members).
 // The latter checks package version, edition and target ownership separately.
 #[cfg(feature = "partial-index")]
-fn cargo_members<'a>(value: &'a toml::Table, identity: Option<&str>) -> Result<&'a [toml::Value]> {
+fn cargo_members<'a>(
+    value: &'a toml::Table,
+    identity: Option<&str>,
+) -> std::result::Result<&'a [toml::Value], (&'static str, &'static str)> {
     if value.contains_key("package") && identity.is_none() {
-        return Err("Missing Cargo package name".into());
+        return Err(("package.name", "Missing Cargo package name"));
     }
     let Some(workspace) = value.get("workspace") else {
         return if identity.is_some() {
             Ok(&[])
         } else {
-            Err("Missing Cargo package or workspace".into())
+            Err(("manifest", "Missing Cargo package or workspace"))
         };
     };
-    let workspace = workspace.as_table().ok_or("Invalid Cargo workspace")?;
+    let workspace = workspace
+        .as_table()
+        .ok_or(("workspace", "Invalid Cargo workspace"))?;
     let Some(members) = workspace.get("members") else {
         return Ok(&[]);
     };
@@ -121,7 +128,444 @@ fn cargo_members<'a>(value: &'a toml::Table, identity: Option<&str>) -> Result<&
         .as_array()
         .filter(|items| items.iter().all(toml::Value::is_str))
         .map(Vec::as_slice)
-        .ok_or_else(|| "Invalid Cargo workspace members".into())
+        .ok_or(("workspace.members", "Invalid Cargo workspace members"))
+}
+
+#[cfg(feature = "partial-index")]
+fn uv_members(
+    workspace: Option<&toml::Value>,
+) -> std::result::Result<&[toml::Value], (&'static str, &'static str)> {
+    let Some(uv_workspace) = workspace else {
+        return Ok(&[]);
+    };
+    let table = uv_workspace
+        .as_table()
+        .ok_or(("tool.uv.workspace", "Invalid uv workspace table"))?;
+    let Some(members) = table.get("members") else {
+        return Ok(&[]);
+    };
+    members
+        .as_array()
+        .filter(|items| items.iter().all(toml::Value::is_str))
+        .map(Vec::as_slice)
+        .ok_or(("tool.uv.workspace.members", "Invalid uv workspace members"))
+}
+
+#[cfg(feature = "partial-index")]
+fn collect_toml_members(
+    root: &str,
+    path: &str,
+    field: &str,
+    members: &[toml::Value],
+    patterns: &mut Vec<(String, bool, Value)>,
+    diagnostics: &mut Vec<Value>,
+) -> Result<()> {
+    let expected = members.len();
+    for (i, item) in members.iter().enumerate() {
+        let pattern = item.as_str().ok_or("invalid workspace member")?;
+        match member_pattern(root, path, field, i, pattern) {
+            Ok(record) => patterns.push(record),
+            Err(message) => diagnostics.push(json!({
+                "code": "AMBIGUOUS_LAYOUT",
+                "roots": [pattern],
+                "message": message,
+                "evidence": [{"manifestPath": path, "field": format!("{field}[{i}]"), "value": pattern}]
+            })),
+        }
+    }
+    if patterns.len() != expected {
+        patterns.clear();
+    }
+    Ok(())
+}
+
+fn strip_yaml_comment(line: &str) -> Result<&str> {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        match quote {
+            Some(b'"') => {
+                if bytes[i] == b'\\' {
+                    i += 1;
+                } else if bytes[i] == b'"' {
+                    quote = None;
+                }
+            }
+            Some(b'\'') => {
+                if bytes[i] == b'\'' {
+                    if bytes.get(i + 1) == Some(&b'\'') {
+                        i += 1;
+                    } else {
+                        quote = None;
+                    }
+                }
+            }
+            None => match bytes[i] {
+                b'"' | b'\''
+                    if i == 0
+                        || matches!(bytes[i - 1], b' ' | b'\t' | b':' | b',' | b'[' | b'{') =>
+                {
+                    quote = Some(bytes[i]);
+                }
+                b'#' if i == 0 || matches!(bytes[i - 1], b' ' | b'\t') => {
+                    return Ok(&line[..i]);
+                }
+                _ => {}
+            },
+            Some(_) => {}
+        }
+        i += 1;
+    }
+    if quote.is_some() {
+        return Err("Unterminated string in pnpm-workspace.yaml".into());
+    }
+    Ok(line)
+}
+
+fn is_yaml_non_string_literal(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "null" | "~" | "true" | "false" | ".inf" | "+.inf" | "-.inf" | ".nan"
+    ) || lower
+        .strip_prefix("0x")
+        .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        || lower
+            .strip_prefix("0o")
+            .is_some_and(|oct| !oct.is_empty() && oct.bytes().all(|b| matches!(b, b'0'..=b'7')))
+        || text.parse::<i64>().is_ok()
+        || text.parse::<f64>().is_ok()
+}
+
+fn parse_yaml_scalar(raw: &str) -> Result<String> {
+    let text = raw.trim();
+    if text.is_empty() {
+        return Err("Empty workspace pattern in pnpm-workspace.yaml".into());
+    }
+    if text.starts_with('"') {
+        return serde_json::from_str::<String>(text)
+            .map_err(|_| "Invalid quoted string in pnpm-workspace.yaml".into());
+    }
+    if let Some(inner) = text.strip_prefix('\'') {
+        let Some(inner) = inner.strip_suffix('\'') else {
+            return Err("Invalid single-quoted string in pnpm-workspace.yaml".into());
+        };
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '\'' {
+                if chars.next_if_eq(&'\'').is_some() {
+                    out.push('\'');
+                } else {
+                    return Err("Invalid single-quoted string in pnpm-workspace.yaml".into());
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        return Ok(out);
+    }
+    let nested_or_doc_marker = matches!(text, "-" | "---" | "...")
+        || text.starts_with("- ")
+        || text.starts_with("-\t")
+        || text.starts_with("--- ")
+        || text.starts_with("---\t")
+        || text.starts_with("... ")
+        || text.starts_with("...\t");
+    if nested_or_doc_marker
+        || text.starts_with([
+            '&', '*', '!', '%', '@', '`', '[', ']', '{', '}', '|', '>', '?', ',',
+        ])
+        || text.contains(['"', '\'', '\t'])
+        || text.contains(": ")
+        || text.contains(":\t")
+        || text.ends_with(':')
+        || is_yaml_non_string_literal(text)
+    {
+        return Err(format!(
+            "Unsupported YAML scalar in pnpm-workspace.yaml: {text}"
+        ));
+    }
+    Ok(text.to_owned())
+}
+
+fn parse_yaml_flow_list(raw: &str) -> Result<Vec<String>> {
+    let inner = raw
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .ok_or("Invalid inline packages list in pnpm-workspace.yaml")?;
+    if inner.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let bytes = inner.as_bytes();
+    let mut items = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        match quote {
+            Some(b'"') => {
+                if bytes[i] == b'\\' {
+                    i += 1;
+                } else if bytes[i] == b'"' {
+                    quote = None;
+                }
+            }
+            Some(b'\'') => {
+                if bytes[i] == b'\'' {
+                    if bytes.get(i + 1) == Some(&b'\'') {
+                        i += 1;
+                    } else {
+                        quote = None;
+                    }
+                }
+            }
+            None => match bytes[i] {
+                b'"' | b'\'' => {
+                    if !inner[start..i].trim().is_empty() {
+                        return Err(
+                            "Unexpected quote inside unquoted scalar in pnpm-workspace.yaml".into(),
+                        );
+                    }
+                    quote = Some(bytes[i]);
+                }
+                b'[' | b']' | b'{' | b'}' => {
+                    return Err("Unsupported nested flow syntax in pnpm-workspace.yaml".into());
+                }
+                b',' => {
+                    items.push(parse_yaml_scalar(&inner[start..i])?);
+                    start = i + 1;
+                }
+                _ => {}
+            },
+            Some(_) => {}
+        }
+        i += 1;
+    }
+    if quote.is_some() {
+        return Err("Unterminated string in pnpm-workspace.yaml".into());
+    }
+    items.push(parse_yaml_scalar(&inner[start..])?);
+    Ok(items)
+}
+
+fn check_sibling_quote_end(bytes: &[u8], i: usize) -> Result<()> {
+    if let Some(&next) = bytes.get(i + 1)
+        && !matches!(next, b' ' | b':' | b',' | b']' | b'}')
+    {
+        return Err("Invalid quoted scalar in pnpm-workspace.yaml".into());
+    }
+    Ok(())
+}
+
+fn validate_sibling_yaml(text: &str, flow_stack: &mut Vec<u8>) -> Result<()> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        if quote == Some(b'"') {
+            if byte == b'\\' {
+                i += 1;
+            } else if byte == b'"' {
+                quote = None;
+                check_sibling_quote_end(bytes, i)?;
+            }
+            i += 1;
+            continue;
+        }
+        if quote == Some(b'\'') {
+            if byte == b'\'' {
+                if bytes.get(i + 1) == Some(&b'\'') {
+                    i += 1;
+                } else {
+                    quote = None;
+                    check_sibling_quote_end(bytes, i)?;
+                }
+            }
+            i += 1;
+            continue;
+        }
+        if byte == b'\t' {
+            return Err("Unsupported tab character in pnpm-workspace.yaml".into());
+        }
+        let at_token_start = i == 0 || matches!(bytes[i - 1], b' ' | b':' | b',' | b'[' | b'{');
+        match byte {
+            b'"' | b'\'' => {
+                if !at_token_start {
+                    return Err("Unexpected quote in pnpm-workspace.yaml".into());
+                }
+                quote = Some(byte);
+            }
+            b'[' => flow_stack.push(b']'),
+            b'{' => flow_stack.push(b'}'),
+            b']' | b'}' if flow_stack.pop() != Some(byte) => {
+                return Err("Unbalanced flow syntax in pnpm-workspace.yaml".into());
+            }
+            b'&' if at_token_start => {
+                return Err("Unsupported YAML anchor in pnpm-workspace.yaml".into());
+            }
+            b'*' if at_token_start => {
+                return Err("Unsupported YAML alias in pnpm-workspace.yaml".into());
+            }
+            b'!' if at_token_start => {
+                return Err("Unsupported YAML tag in pnpm-workspace.yaml".into());
+            }
+            b'|' | b'>' if at_token_start => {
+                return Err("Unsupported YAML block scalar in pnpm-workspace.yaml".into());
+            }
+            b'<' if at_token_start
+                && bytes[i..].starts_with(b"<<")
+                && matches!(bytes.get(i + 2), None | Some(b':' | b' ')) =>
+            {
+                return Err("Unsupported YAML merge key in pnpm-workspace.yaml".into());
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if quote.is_some() {
+        return Err("Unterminated string in pnpm-workspace.yaml".into());
+    }
+    Ok(())
+}
+
+// Parse only the modeled `packages:` string list from pnpm-workspace.yaml.
+// Unmodeled YAML syntax (anchors, aliases, multi-document streams, block
+// scalars, nested mappings/lists, or non-string entries) fails closed.
+fn pnpm_workspace_members(contents: &str) -> Result<Vec<String>> {
+    let contents = contents.strip_prefix('\u{feff}').unwrap_or(contents);
+    if contents
+        .bytes()
+        .any(|b| b == 0 || (b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r')))
+    {
+        return Err("Invalid control character in pnpm-workspace.yaml".into());
+    }
+    let mut found_packages = false;
+    let mut in_packages = false;
+    let mut packages_indent: Option<usize> = None;
+    let mut has_flow_packages = false;
+    let mut in_other_key = false;
+    let mut sibling_flow_stack = Vec::new();
+    let mut seen_content = false;
+    let mut ended = false;
+    let mut items = Vec::new();
+
+    for raw_line in contents.lines() {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if line.starts_with('\t') {
+            return Err("Unsupported tab indentation in pnpm-workspace.yaml".into());
+        }
+        let stripped = strip_yaml_comment(line)?.trim_end();
+        if stripped.trim().is_empty() {
+            continue;
+        }
+        if ended {
+            return Err("Unsupported multi-document pnpm-workspace.yaml".into());
+        }
+        let trimmed = stripped.trim();
+        if trimmed == "---" || trimmed.starts_with("--- ") {
+            if seen_content || trimmed != "---" {
+                return Err("Unsupported multi-document pnpm-workspace.yaml".into());
+            }
+            seen_content = true;
+            continue;
+        }
+        if trimmed == "..." {
+            if !sibling_flow_stack.is_empty() {
+                return Err("Unclosed flow syntax in pnpm-workspace.yaml".into());
+            }
+            ended = true;
+            in_packages = false;
+            in_other_key = false;
+            continue;
+        }
+        seen_content = true;
+        let indent = stripped.bytes().take_while(|&b| b == b' ').count();
+        let rest = &stripped[indent..];
+        if rest.starts_with('\t') {
+            return Err("Unsupported tab indentation in pnpm-workspace.yaml".into());
+        }
+        if in_other_key && !sibling_flow_stack.is_empty() {
+            validate_sibling_yaml(rest, &mut sibling_flow_stack)?;
+            continue;
+        }
+        let is_seq_item = rest == "-" || rest.starts_with("- ");
+        if indent == 0 && !(in_packages && is_seq_item) {
+            in_packages = false;
+            in_other_key = false;
+            let Some((key, value)) = rest
+                .split_once(": ")
+                .or_else(|| rest.strip_suffix(':').map(|k| (k, "")))
+            else {
+                return Err("Invalid pnpm-workspace.yaml syntax".into());
+            };
+            let key = key.trim();
+            if key.is_empty()
+                || key == "<<"
+                || key.starts_with(['&', '*', '?', '-', '[', '{', '!', '%', '@', '`'])
+                || key.contains(['"', '\'', '\t'])
+            {
+                return Err("Unsupported YAML key in pnpm-workspace.yaml".into());
+            }
+            if key == "packages" {
+                if found_packages {
+                    return Err("Duplicate packages key in pnpm-workspace.yaml".into());
+                }
+                found_packages = true;
+                let value = value.trim();
+                if value.is_empty() {
+                    in_packages = true;
+                    packages_indent = None;
+                } else if value.starts_with('[') && value.ends_with(']') {
+                    items = parse_yaml_flow_list(value)?;
+                    has_flow_packages = true;
+                } else {
+                    return Err(
+                        "Invalid pnpm-workspace.yaml packages value; expected a list of strings"
+                            .into(),
+                    );
+                }
+            } else {
+                let value = value.trim();
+                if !value.is_empty() {
+                    validate_sibling_yaml(value, &mut sibling_flow_stack)?;
+                }
+                in_other_key = true;
+            }
+            continue;
+        }
+        if in_packages {
+            if !rest.starts_with("- ") {
+                return Err(
+                    "Unsupported pnpm-workspace.yaml packages entry; expected '- <pattern>'".into(),
+                );
+            }
+            match packages_indent {
+                None => packages_indent = Some(indent),
+                Some(expected) if expected == indent => {}
+                Some(_) => {
+                    return Err("Inconsistent indentation in pnpm-workspace.yaml packages".into());
+                }
+            }
+            items.push(parse_yaml_scalar(&rest[2..])?);
+        } else if in_other_key {
+            validate_sibling_yaml(rest, &mut sibling_flow_stack)?;
+        } else {
+            return Err("Invalid indentation in pnpm-workspace.yaml".into());
+        }
+    }
+    if !sibling_flow_stack.is_empty() {
+        return Err("Unclosed flow syntax in pnpm-workspace.yaml".into());
+    }
+    if !found_packages {
+        return Err("Missing packages list in pnpm-workspace.yaml".into());
+    }
+    if !has_flow_packages && packages_indent.is_none() {
+        return Err("Empty packages key in pnpm-workspace.yaml; expected a list of strings".into());
+    }
+    Ok(items)
 }
 
 // Validate the full list before using any declaration or package identity.
@@ -153,7 +597,10 @@ pub(super) fn layout(sources: &CapturedSources) -> Result<Value> {
             .file_name()
             .and_then(|s| s.to_str())
             .ok_or("invalid captured path")?;
-        if !matches!(leaf, "package.json" | "pyproject.toml" | "Cargo.toml") {
+        if !matches!(
+            leaf,
+            "package.json" | "pnpm-workspace.yaml" | "pyproject.toml" | "Cargo.toml"
+        ) {
             continue;
         }
         let path = path
@@ -163,13 +610,54 @@ pub(super) fn layout(sources: &CapturedSources) -> Result<Value> {
             .ok_or("invalid package path")?
             .replace('\\', "/");
         let root = path.rsplit_once('/').map_or(".", |(parent, _)| parent);
-        let mut group = Declarations::default();
+        let mut group = Declarations {
+            owner: root.to_owned(),
+            ..Declarations::default()
+        };
         let patterns = &mut group.members;
+        if leaf == "pnpm-workspace.yaml" {
+            let list = match pnpm_workspace_members(contents) {
+                Ok(list) => list,
+                Err(message) => {
+                    malformed.insert(root.to_owned());
+                    diagnostics.push(json!({
+                        "code": "AMBIGUOUS_LAYOUT",
+                        "roots": [root],
+                        "message": message,
+                        "evidence": [{"manifestPath": path, "field": "packages", "value": message}]
+                    }));
+                    continue;
+                }
+            };
+            let expected = list.len();
+            for (i, pattern) in list.into_iter().enumerate() {
+                match member_pattern(root, &path, "packages", i, &pattern) {
+                    Ok(record) => patterns.push(record),
+                    Err(message) => {
+                        diagnostics.push(json!({
+                            "code": "AMBIGUOUS_LAYOUT",
+                            "roots": [pattern],
+                            "message": message,
+                            "evidence": [{"manifestPath": path, "field": format!("packages[{i}]"), "value": pattern}]
+                        }));
+                    }
+                }
+            }
+            if !patterns.is_empty() && patterns.len() == expected {
+                declarations.push(group);
+            }
+            continue;
+        }
         #[cfg(feature = "partial-index")]
-        if leaf != "package.json" {
+        if matches!(leaf, "Cargo.toml" | "pyproject.toml") {
             let Ok(value) = contents.parse::<toml::Table>() else {
                 malformed.insert(root.to_owned());
-                diagnostics.push(json!({"code":"AMBIGUOUS_LAYOUT","roots":[root],"message":"Unreadable project manifest","evidence":[]}));
+                diagnostics.push(json!({
+                    "code": "AMBIGUOUS_LAYOUT",
+                    "roots": [root],
+                    "message": "Unreadable project manifest",
+                    "evidence": [{"manifestPath": path, "field": "manifest", "value": "invalid TOML"}]
+                }));
                 continue;
             };
             let section = if leaf == "Cargo.toml" {
@@ -202,29 +690,25 @@ pub(super) fn layout(sources: &CapturedSources) -> Result<Value> {
             if leaf == "Cargo.toml" {
                 let members = match cargo_members(&value, identity) {
                     Ok(members) => members,
-                    Err(message) => {
+                    Err((field, message)) => {
                         malformed.insert(root.to_owned());
-                        diagnostics.push(json!({"code":"AMBIGUOUS_LAYOUT","roots":[root],"message":message,"evidence":[]}));
+                        diagnostics.push(json!({
+                            "code": "AMBIGUOUS_LAYOUT",
+                            "roots": [root],
+                            "message": message,
+                            "evidence": [{"manifestPath": path, "field": field, "value": message}]
+                        }));
                         continue;
                     }
                 };
-                let expected = members.len();
-                for (i, item) in members.iter().enumerate() {
-                    let pattern = item.as_str().ok_or("invalid Cargo workspace member")?;
-                    match member_pattern(root, &path, "workspace.members", i, pattern) {
-                        Ok(record) => patterns.push(record),
-                        Err(message) => diagnostics.push(json!({"code":"AMBIGUOUS_LAYOUT","roots":[pattern],"message":message,
-                            "evidence":[{"manifestPath":path,"field":format!("workspace.members[{i}]"),"value":pattern}]})),
-                    }
-                }
-                if patterns.len() != expected {
-                    patterns.clear();
-                }
-            }
-            if let Some(name) = identity {
-                let evidence =
-                    json!({"manifestPath":path,"field":format!("{section}.name"),"value":name});
-                register(&mut packages, &mut conflicts, root, name, evidence);
+                collect_toml_members(
+                    root,
+                    &path,
+                    "workspace.members",
+                    members,
+                    patterns,
+                    &mut diagnostics,
+                )?;
             }
             let (workspace, exclusion_field) = if leaf == "Cargo.toml" {
                 (value.get("workspace"), "workspace.exclude")
@@ -238,20 +722,35 @@ pub(super) fn layout(sources: &CapturedSources) -> Result<Value> {
                 )
             };
             // A virtual uv workspace can declare members without a project name.
-            if leaf == "pyproject.toml"
-                && let Some(members) = workspace.and_then(|table| table.get("members"))
-            {
-                let list = members.as_array().ok_or("unsupported uv workspace list")?;
-                for (i, item) in list.iter().enumerate() {
-                    let pattern = item.as_str().ok_or("unsupported uv workspace pattern")?;
-                    patterns.push(member_pattern(
-                        root,
-                        &path,
-                        "tool.uv.workspace.members",
-                        i,
-                        pattern,
-                    )?);
-                }
+            // Emit non-fatal AMBIGUOUS_LAYOUT diagnostics for invalid or unsupported
+            // member lists instead of aborting indexing for the whole repository.
+            if leaf == "pyproject.toml" {
+                let members = match uv_members(workspace) {
+                    Ok(members) => members,
+                    Err((field, message)) => {
+                        malformed.insert(root.to_owned());
+                        diagnostics.push(json!({
+                            "code": "AMBIGUOUS_LAYOUT",
+                            "roots": [root],
+                            "message": message,
+                            "evidence": [{"manifestPath": path, "field": field, "value": message}]
+                        }));
+                        continue;
+                    }
+                };
+                collect_toml_members(
+                    root,
+                    &path,
+                    "tool.uv.workspace.members",
+                    members,
+                    patterns,
+                    &mut diagnostics,
+                )?;
+            }
+            if let Some(name) = identity {
+                let evidence =
+                    json!({"manifestPath":path,"field":format!("{section}.name"),"value":name});
+                register(&mut packages, &mut conflicts, root, name, evidence);
             }
             if let Some(exclude) = workspace.and_then(|table| table.get("exclude")) {
                 group.apply_exclusions(
@@ -268,9 +767,17 @@ pub(super) fn layout(sources: &CapturedSources) -> Result<Value> {
             }
             continue;
         }
+        if leaf != "package.json" {
+            continue;
+        }
         let Ok(value) = serde_json::from_str::<serde_json::Map<String, Value>>(contents) else {
             malformed.insert(root.to_owned());
-            diagnostics.push(json!({"code":"AMBIGUOUS_LAYOUT","roots":[root],"message":"Unreadable package manifest","evidence":[]}));
+            diagnostics.push(json!({
+                "code": "AMBIGUOUS_LAYOUT",
+                "roots": [root],
+                "message": "Unreadable package manifest",
+                "evidence": [{"manifestPath": path, "field": "manifest", "value": "invalid JSON"}]
+            }));
             continue;
         };
         let Some((field, list)) = package_members(value.get("workspaces")) else {
@@ -320,6 +827,11 @@ pub(super) fn layout(sources: &CapturedSources) -> Result<Value> {
     // A declaration selects a root, not a language. Resolve the one
     // unambiguous identity at that root across the captured manifests.
     let mut declared = BTreeSet::new();
+    for group in &declarations {
+        if packages.contains_key(&group.owner) {
+            declared.insert(group.owner.clone());
+        }
+    }
     for (root, (identity, evidence)) in &mut packages {
         let folded;
         let key = if sources.case_sensitive {
@@ -463,7 +975,12 @@ fn projected_diagnostics(layout: &Value) -> Result<Vec<Value>> {
             continue;
         };
         let field = text(item, "field")?;
-        if field.starts_with("workspaces[") || field.starts_with("workspaces.packages[") {
+        if field.starts_with("workspaces[")
+            || field.starts_with("workspaces.packages[")
+            || field.starts_with("packages[")
+            || field.starts_with("workspace.members[")
+            || field.starts_with("tool.uv.workspace.members[")
+        {
             let path = text(item, "manifestPath")?;
             let root = path.rsplit_once('/').map_or(".", |(dir, _)| dir);
             owners.entry(root.to_owned()).or_insert_with(|| json!({
@@ -1147,7 +1664,8 @@ mod tests {
     }
 
     #[test]
-    fn malformed_or_escaping_uv_patterns_are_refused() {
+    fn malformed_or_escaping_uv_patterns_emit_ambiguous_layout_and_never_prioritize_duplicates()
+    -> Result<()> {
         for members in [
             "'libs/*'",
             "[7]",
@@ -1157,12 +1675,291 @@ mod tests {
             "['nested/../escape']",
             "['.']",
             "['libs/**']",
+            "['libs/*', 'libs/**']",
         ] {
             let manifest = format!("[tool.uv.workspace]\nmembers = {members}\n");
+            let result = workspace(
+                &[
+                    ("pyproject.toml", &manifest),
+                    ("libs/a/pyproject.toml", CLAIM),
+                    ("copy/pyproject.toml", CLAIM),
+                ],
+                None,
+            )?;
+            assert_eq!(result["nodes"], json!([]), "{members}");
+            let diagnostics = result["diagnostics"].as_array().unwrap();
             assert!(
-                workspace(&[("pyproject.toml", &manifest)], None).is_err(),
+                diagnostics.len() >= 2
+                    && diagnostics.iter().all(|d| d["code"] == "AMBIGUOUS_LAYOUT"),
+                "{members}: {diagnostics:?}"
+            );
+            assert_eq!(
+                diagnostics[0]["evidence"][0]["manifestPath"], "pyproject.toml",
+                "{members}"
+            );
+            assert_eq!(
+                diagnostics.last().unwrap()["roots"],
+                json!(["copy", "libs/a"]),
                 "{members}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn unreadable_manifests_always_report_manifest_path_evidence() -> Result<()> {
+        let result = workspace(
+            &[
+                ("broken-json/package.json", "{invalid"),
+                ("broken-toml/Cargo.toml", "[package"),
+                ("missing-name/Cargo.toml", "[package]\nversion='1.0.0'"),
+                ("broken-py/pyproject.toml", "[[broken"),
+                ("broken-pnpm/pnpm-workspace.yaml", "packages: 42\n"),
+            ],
+            None,
+        )?;
+        assert_eq!(result["nodes"], json!([]));
+        let diagnostics = result["diagnostics"].as_array().unwrap();
+        assert_eq!(diagnostics.len(), 5);
+        let paths: BTreeSet<_> = diagnostics
+            .iter()
+            .map(|d| {
+                let ev = &d["evidence"][0];
+                assert!(ev["field"].as_str().is_some_and(|s| !s.is_empty()));
+                assert!(ev["value"].as_str().is_some_and(|s| !s.is_empty()));
+                ev["manifestPath"].as_str().unwrap()
+            })
+            .collect();
+        assert_eq!(
+            paths,
+            BTreeSet::from([
+                "broken-json/package.json",
+                "broken-pnpm/pnpm-workspace.yaml",
+                "broken-py/pyproject.toml",
+                "broken-toml/Cargo.toml",
+                "missing-name/Cargo.toml",
+            ])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn workspace_root_keeps_identity_against_non_member_fixture_while_member_collision_fails_closed()
+    -> Result<()> {
+        let root_manifest = r#"{"name":"app","workspaces":["packages/*"]}"#;
+        let fixture_clash = workspace(
+            &[
+                ("package.json", root_manifest),
+                ("packages/core/package.json", r#"{"name":"core"}"#),
+                ("fixtures/template/package.json", r#"{"name":"app"}"#),
+                ("fixtures/core/package.json", r#"{"name":"core"}"#),
+            ],
+            None,
+        )?;
+        let nodes = fixture_clash["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(nodes[0]["root"], ".");
+        assert_eq!(nodes[0]["identity"], "app");
+        assert_eq!(nodes[1]["root"], "packages/core");
+        assert_eq!(nodes[1]["identity"], "core");
+        let diag_roots: BTreeSet<_> = fixture_clash["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|d| d["roots"].as_array().unwrap())
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(
+            diag_roots,
+            BTreeSet::from(["fixtures/core", "fixtures/template"])
+        );
+
+        let root_vs_member = workspace(
+            &[
+                ("package.json", root_manifest),
+                ("packages/app/package.json", r#"{"name":"app"}"#),
+            ],
+            None,
+        )?;
+        assert_eq!(root_vs_member["nodes"], json!([]));
+        assert_eq!(
+            root_vs_member["diagnostics"][0]["roots"],
+            json!([".", "packages/app"])
+        );
+
+        let two_members = workspace(
+            &[
+                ("package.json", root_manifest),
+                ("packages/a/package.json", r#"{"name":"shared"}"#),
+                ("packages/b/package.json", r#"{"name":"shared"}"#),
+            ],
+            None,
+        )?;
+        assert_eq!(two_members["nodes"].as_array().unwrap().len(), 1);
+        assert_eq!(two_members["nodes"][0]["root"], ".");
+        assert_eq!(
+            two_members["diagnostics"][0]["roots"],
+            json!(["packages/a", "packages/b"])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn pnpm_workspace_yaml_resolves_declared_members_and_refuses_unmodeled_syntax() -> Result<()> {
+        let yaml = "\u{feff}# workspace config\npackages:\n  - \"./packages/*\" # member glob\n  - 'tools/cli'\nonlyBuiltDependencies:\n  - esbuild\n";
+        let result = workspace(
+            &[
+                ("pnpm-workspace.yaml", yaml),
+                ("package.json", r#"{"name":"monorepo"}"#),
+                ("packages/core/package.json", r#"{"name":"@org/core"}"#),
+                ("tools/cli/package.json", r#"{"name":"@org/cli"}"#),
+                ("fixtures/core/package.json", r#"{"name":"@org/core"}"#),
+                ("fixtures/root/package.json", r#"{"name":"monorepo"}"#),
+            ],
+            None,
+        )?;
+        let nodes = result["nodes"].as_array().unwrap();
+        let kept: BTreeMap<_, _> = nodes
+            .iter()
+            .map(|n| (n["root"].as_str().unwrap(), n["identity"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            kept,
+            BTreeMap::from([
+                (".", "monorepo"),
+                ("packages/core", "@org/core"),
+                ("tools/cli", "@org/cli"),
+            ])
+        );
+        let core = nodes.iter().find(|n| n["root"] == "packages/core").unwrap();
+        assert!(core["evidence"].as_array().unwrap().contains(&json!({
+            "manifestPath": "pnpm-workspace.yaml",
+            "field": "packages[0]",
+            "value": "./packages/*"
+        })));
+        let diag_roots: BTreeSet<_> = result["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|d| d["roots"].as_array().unwrap())
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(
+            diag_roots,
+            BTreeSet::from(["fixtures/core", "fixtures/root"])
+        );
+
+        let flow = workspace(
+            &[
+                ("pnpm-workspace.yaml", "packages: [\"packages/*\"]\n"),
+                ("packages/a/package.json", r#"{"name":"shared"}"#),
+                ("packages/b/package.json", r#"{"name":"shared"}"#),
+            ],
+            None,
+        )?;
+        assert_eq!(flow["nodes"], json!([]));
+        assert_eq!(
+            flow["diagnostics"][0]["roots"],
+            json!(["packages/a", "packages/b"])
+        );
+
+        let negated = workspace(
+            &[
+                (
+                    "pnpm-workspace.yaml",
+                    "packages:\n  - \"packages/*\"\n  - \"!packages/fixtures\"\n",
+                ),
+                ("packages/fixtures/package.json", r#"{"name":"shared"}"#),
+                ("other/package.json", r#"{"name":"shared"}"#),
+            ],
+            None,
+        )?;
+        assert_eq!(negated["nodes"], json!([]));
+        assert_eq!(
+            negated["diagnostics"][0]["evidence"],
+            json!([{"manifestPath":"pnpm-workspace.yaml","field":"packages[1]","value":"!packages/fixtures"}])
+        );
+        assert_eq!(
+            negated["diagnostics"][1]["roots"],
+            json!(["other", "packages/fixtures"])
+        );
+
+        let bad_glob = workspace(
+            &[
+                ("pnpm-workspace.yaml", "packages:\n  - \"packages/**\"\n"),
+                ("packages/a/package.json", r#"{"name":"a"}"#),
+            ],
+            None,
+        )?;
+        let projected = project("repo:test", &bad_glob, &json!({"graph":{"nodes":[]}}))?;
+        let issues = projected["diagnostics"].as_array().unwrap();
+        assert_eq!(issues.len(), 2);
+        assert_eq!(issues[0]["roots"], json!(["packages/**"]));
+        assert_eq!(issues[1]["roots"], json!(["."]));
+        assert_eq!(
+            issues[1]["evidence"][0]["manifestPath"],
+            "pnpm-workspace.yaml"
+        );
+
+        for invalid in [
+            "packages: \"packages/*\"\n",
+            "packages:\n",
+            "onlyBuiltDependencies:\n  - esbuild\n",
+            "packages:\n  - 7\n",
+            "packages:\n  - 0x10\n",
+            "packages:\n  - 0o77\n",
+            "packages:\n  - .inf\n",
+            "packages:\n  - +.INF\n",
+            "packages:\n  - -.inf\n",
+            "packages:\n  - .NaN\n",
+            "packages:\n  - - packages/*\n",
+            "packages:\n  - -\n",
+            "packages:\n  - ---\n",
+            "packages:\n  - ...\n",
+            "packages:\n  - a\"b\"c\n",
+            "packages:\n  - a'b'c\n",
+            "packages: [a\"b,c\"d]\n",
+            "packages: [a'b'c]\n",
+            "\"packages\":\n  - packages/*\n",
+            "'packages':\n  - packages/*\n",
+            "packages:\n  - packages/*\n\"packages\":\n  - other/*\n",
+            "packages:\n  - packages/*\nother: &anchor\n  - a\n",
+            "packages:\n  - packages/*\nother:\n  - *alias\n",
+            "packages:\n  - packages/*\nother:\n  <<: base\n",
+            "packages:\n  - packages/*\nother: !custom foo\n",
+            "packages:\n  - packages/*\nother:\n  - a\tb\n",
+            "other: [unclosed\npackages:\n  - packages/*\n",
+            "packages:\n  - packages/*\nother: [a, b]]\n",
+            "packages:\n  - *alias\n",
+            "packages:\n  - foo: bar\n",
+            "packages:\n  - \"unclosed\n",
+            "packages:\n\t- packages/*\n",
+            "packages:\n  - |\n    packages/*\n",
+            "---\npackages:\n  - packages/*\n---\npackages:\n  - other/*\n",
+        ] {
+            let bad = workspace(
+                &[
+                    ("pnpm-workspace.yaml", invalid),
+                    ("packages/a/package.json", r#"{"name":"shared"}"#),
+                    ("copy/package.json", r#"{"name":"shared"}"#),
+                ],
+                None,
+            )?;
+            assert_eq!(bad["nodes"], json!([]), "{invalid}");
+            assert_eq!(
+                bad["diagnostics"][0]["code"], "AMBIGUOUS_LAYOUT",
+                "{invalid}"
+            );
+            assert_eq!(
+                bad["diagnostics"][0]["evidence"][0]["manifestPath"], "pnpm-workspace.yaml",
+                "{invalid}"
+            );
+            assert_eq!(
+                bad["diagnostics"][1]["roots"],
+                json!(["copy", "packages/a"]),
+                "{invalid}"
+            );
+        }
+        Ok(())
     }
 }

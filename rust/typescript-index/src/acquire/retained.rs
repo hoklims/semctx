@@ -151,12 +151,21 @@ pub(super) fn check_layout(root: &Path, candidates: &[Value], mixed: bool) -> Re
             }
             let path = entry.path();
             let rel = path.strip_prefix(root).map_err(|e| e.to_string())?;
+            let rel_text = path_text(rel)?.replace('\\', "/");
             if (compiler_configuration(&name)
-                || mixed && matches!(name.as_str(), "Cargo.toml" | "pyproject.toml"))
-                && ((!mixed && dir != root)
-                    || !paths.contains(path_text(rel)?.replace('\\', "/").as_str()))
+                || mixed
+                    && matches!(
+                        name.as_str(),
+                        "Cargo.toml" | "pyproject.toml" | "pnpm-workspace.yaml"
+                    ))
+                && ((!mixed && dir != root) || !paths.contains(rel_text.as_str()))
             {
-                return Err(format!("uncaptured compiler input: {name}"));
+                let detail = if !mixed && dir != root {
+                    "nested project configuration is not supported in flat/v1 mode; migrate .semctx/config.json to version 2 with selectionMode \"globs-v1\" or exclude it"
+                } else {
+                    "configuration file on disk is missing from discovery candidates; check include/exclude rules in .semctx/config.json and re-run semctx index"
+                };
+                return Err(format!("uncaptured compiler input: {rel_text} ({detail})"));
             }
             if EXCLUDED.contains(&name.as_str()) {
                 continue;
@@ -167,20 +176,22 @@ pub(super) fn check_layout(root: &Path, candidates: &[Value], mixed: bool) -> Re
                     path.extension().and_then(|v| v.to_str()),
                     Some("ts" | "mts" | "cts" | "tsx" | "js" | "jsx" | "mjs" | "cjs")
                 )
-                && !paths.contains(path_text(rel)?.replace('\\', "/").as_str())
+                && !paths.contains(rel_text.as_str())
             {
-                return Err(format!("uncaptured compiler source: {name}"));
+                return Err(format!(
+                    "uncaptured compiler source: {rel_text} (source file on disk is missing from discovery candidates; check include/exclude rules in .semctx/config.json and re-run semctx index)"
+                ));
             }
             if kind.is_symlink() || rel.components().count() > MAX_DEPTH + 1 {
                 return Err("unsupported link or directory depth".into());
             }
-            if name == "pnpm-workspace.yaml"
-                || !mixed
-                    && (name == "pyproject.toml"
-                        || kind.is_dir()
-                            && (dir == root.join("packages") || dir == root.join("apps")))
+            if !mixed
+                && (matches!(name.as_str(), "pnpm-workspace.yaml" | "pyproject.toml")
+                    || kind.is_dir() && (dir == root.join("packages") || dir == root.join("apps")))
             {
-                return Err(format!("unsupported workspace item: {name}"));
+                return Err(format!(
+                    "unsupported workspace item: {rel_text} (multi-package workspace layout is not supported in flat/v1 mode; migrate .semctx/config.json to version 2 with selectionMode \"globs-v1\" and enable the needed languages)"
+                ));
             }
             if kind.is_dir() {
                 pending.push(path);
@@ -439,25 +450,33 @@ mod protocol_tests {
 
     #[test]
     fn refuses_unmodeled_workspaces_and_excluded_manifests() {
+        let uncaptured_source = discover_for(
+            json!({"version":1,"repositoryRoot":"."}),
+            None,
+            &[("src/distance.ts", "export const x=1;")],
+        )
+        .err()
+        .unwrap();
         assert!(
-            discover_for(
-                json!({"version":1,"repositoryRoot":"."}),
-                None,
-                &[("src/distance.ts", "export const x=1;")]
-            )
-            .is_err()
+            uncaptured_source.contains("src/distance.ts")
+                && uncaptured_source.contains("semctx index"),
+            "{uncaptured_source}"
         );
         let cfg = json!({"version":2,"repositoryRoot":"."});
-        for path in [
-            "pyproject.toml",
-            "nested/pyproject.toml",
-            "apps/sample/x.txt",
-            "packages/core/x.txt",
-            "nested/package.json",
+        for (path, expected_rel) in [
+            ("pyproject.toml", "pyproject.toml"),
+            ("nested/pyproject.toml", "nested/pyproject.toml"),
+            ("pnpm-workspace.yaml", "pnpm-workspace.yaml"),
+            ("apps/sample/x.txt", "apps/sample"),
+            ("packages/core/x.txt", "packages/core"),
+            ("nested/package.json", "nested/package.json"),
         ] {
+            let err = discover_for(cfg.clone(), None, &[(path, "{}")])
+                .err()
+                .unwrap();
             assert!(
-                discover_for(cfg.clone(), None, &[(path, "{}")]).is_err(),
-                "{path}"
+                err.contains(expected_rel) && err.contains("globs-v1"),
+                "{path}: {err}"
             );
         }
         let manifest = [(
@@ -479,6 +498,29 @@ mod protocol_tests {
                 &manifest
             )
             .is_ok()
+        );
+    }
+
+    #[test]
+    fn check_layout_allows_captured_pnpm_workspace_only_in_mixed_mode() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = normal_root(temp.path().canonicalize().unwrap()).unwrap();
+        fs::write(
+            root.join("pnpm-workspace.yaml"),
+            "packages:\n  - 'packages/*'\n",
+        )
+        .unwrap();
+        let candidates = [excluded("pnpm-workspace.yaml", "INCLUDE_MISS")];
+        assert!(check_layout(&root, &candidates, true).is_ok());
+        let missing = check_layout(&root, &[], true).err().unwrap();
+        assert!(
+            missing.contains("pnpm-workspace.yaml") && missing.contains("semctx index"),
+            "{missing}"
+        );
+        let flat = check_layout(&root, &candidates, false).err().unwrap();
+        assert!(
+            flat.contains("pnpm-workspace.yaml") && flat.contains("globs-v1"),
+            "{flat}"
         );
     }
 }
