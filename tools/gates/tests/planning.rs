@@ -167,7 +167,7 @@ fn docs_keep_contract_and_plan_is_deterministic() {
 }
 #[test]
 fn source_change_keeps_linux_complete_and_selects_native_os_boundaries() {
-    assert_eq!(semctx_gates::os_boundaries::TESTS.len(), 72);
+    assert_eq!(semctx_gates::os_boundaries::TESTS.len(), 74);
     assert!(
         semctx_gates::os_boundaries::TESTS
             .windows(2)
@@ -226,6 +226,8 @@ fn source_change_keeps_linux_complete_and_selects_native_os_boundaries() {
                     "packages/ts-analyzer/test/retained-directory-alias.test.ts",
                     "packages/ts-analyzer/test/semantic-context-memory.test.ts",
                     "packages/change-authorization-verifier/test/architecture.test.ts",
+                    "scripts/test/cli-launcher-cache.test.ts",
+                    "scripts/test/direct-installers.test.ts",
                 ] {
                     assert!(
                         lane.targets.split(',').any(|p| p == witness),

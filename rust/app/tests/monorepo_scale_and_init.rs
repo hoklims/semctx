@@ -309,3 +309,136 @@ fn status_budget_returns_promptly_on_v2_monorepo_with_many_excluded_files() {
         "status --budget-ms 5000 should finish promptly, took {elapsed:?}"
     );
 }
+
+#[cfg(feature = "native-only")]
+fn native_bin_dir() -> &'static Path {
+    static PAYLOAD: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    PAYLOAD
+        .get_or_init(|| {
+            let dir = tempfile::tempdir().expect("create temporary native bin directory");
+            let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .canonicalize()
+                .expect("resolve repository root");
+            let built = Command::new("bun")
+                .current_dir(&repo_root)
+                .arg(repo_root.join("scripts/build-typescript-indexer.ts"))
+                .arg(dir.path())
+                .output()
+                .expect("run build-typescript-indexer.ts");
+            assert!(
+                built.status.success(),
+                "build-typescript-indexer.ts failed: {}",
+                String::from_utf8_lossy(&built.stderr)
+            );
+            let target = dir
+                .path()
+                .join(format!("semctx{}", std::env::consts::EXE_SUFFIX));
+            fs::copy(env!("CARGO_BIN_EXE_semctx"), &target).expect("copy semctx binary");
+            dir
+        })
+        .path()
+}
+
+#[cfg(feature = "native-only")]
+#[test]
+fn setup_polyglot_dry_run_and_apply_agree_on_mixed_cargo_only_ts_python_monorepo() {
+    let bin_dir = native_bin_dir();
+    let semctx_bin = bin_dir.join(format!("semctx{}", std::env::consts::EXE_SUFFIX));
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    init_git_repo(root);
+    fs::write(root.join(".gitignore"), ".semctx/\n").unwrap();
+    fs::create_dir_all(root.join("apps/web/src")).unwrap();
+    fs::create_dir_all(root.join("packages/lib/src")).unwrap();
+    fs::create_dir_all(root.join("crates/core/src")).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/*\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("crates/core/Cargo.toml"),
+        "[package]\nname = \"core\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("apps/web/src/api.ts"),
+        "export const apiVersion = 1;\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("packages/lib/src/user.ts"),
+        "export interface User { id: string }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("packages/lib/src/feature.py"),
+        "def compute_score(value: int) -> int:\n    return value + 1\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("crates/core/src/lib.rs"),
+        "pub fn core_ready() -> bool {\n    true\n}\n",
+    )
+    .unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "mixed cargo ts python monorepo"]);
+
+    let dry = Command::new(&semctx_bin)
+        .args(["setup", "--polyglot", "--dry-run", "--json", "--root"])
+        .arg(root)
+        .output()
+        .unwrap();
+    assert_eq!(dry.status.code(), Some(0), "{dry:?}");
+    assert!(dry.stderr.is_empty(), "{dry:?}");
+    let dry_report: Value = serde_json::from_slice(&dry.stdout).unwrap();
+    assert_eq!(dry_report["kind"], "setup_plan");
+    assert_eq!(dry_report["selection"]["selectedFiles"], 4);
+    assert_eq!(
+        dry_report["selection"]["selectedByLanguage"],
+        json!({
+            "typescript": 2,
+            "javascript": 0,
+            "python": 1,
+            "markdown": 0,
+            "sql": 0,
+            "rust": 1
+        })
+    );
+    assert_eq!(
+        dry_report["scope"]["counts"],
+        json!({"observed": 3, "selected": 3, "excluded": 0, "unavailable": 0})
+    );
+    assert!(!root.join(".semctx").exists());
+
+    let applied = Command::new(&semctx_bin)
+        .args(["setup", "--polyglot", "--json", "--root"])
+        .arg(root)
+        .output()
+        .unwrap();
+    assert_eq!(applied.status.code(), Some(0), "{applied:?}");
+    assert!(applied.stderr.is_empty(), "{applied:?}");
+    let apply_report: Value = serde_json::from_slice(&applied.stdout).unwrap();
+    assert_eq!(apply_report["kind"], "setup");
+    assert_eq!(apply_report["polyglot"], true);
+    assert_eq!(
+        apply_report["selectedFiles"],
+        dry_report["selection"]["selectedFiles"]
+    );
+    assert_eq!(
+        apply_report["selection"]["selectedByLanguage"],
+        dry_report["selection"]["selectedByLanguage"]
+    );
+    assert_eq!(apply_report["scope"], dry_report["scope"]);
+
+    let written_config: Value =
+        serde_json::from_str(&fs::read_to_string(root.join(".semctx/config.json")).unwrap())
+            .unwrap();
+    assert_eq!(written_config["version"], 2);
+    assert_eq!(written_config["languages"]["rust"], "on");
+    let includes = written_config["include"].as_array().unwrap();
+    assert!(includes.contains(&json!("apps/*/src/**/*.{ts,tsx,mts,cts,py}")));
+    assert!(includes.contains(&json!("packages/*/src/**/*.{ts,tsx,mts,cts,py}")));
+    assert!(includes.contains(&json!("crates/*/**/*.rs")));
+}

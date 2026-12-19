@@ -71,4 +71,6 @@ pub const TESTS: &[&str] = &[
     "plugins/lifecycle-hook.test.ts",
     "plugins/plugin-build.test.ts",
     "plugins/plugin-parity.test.ts",
+    "scripts/test/cli-launcher-cache.test.ts",
+    "scripts/test/direct-installers.test.ts",
 ];

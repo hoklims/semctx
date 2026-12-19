@@ -49,6 +49,9 @@ const WINDOWS_PR_TRIGGER_EXACT = new Set([
   "scripts/build-cli-package.ts",
   "scripts/build-native-product.ts",
   "scripts/build-plugin-runtime.ts",
+  "scripts/install.ps1",
+  "scripts/test/cli-launcher-cache.test.ts",
+  "scripts/test/direct-installers.test.ts",
   "packages/semantic-engine/src/paths.ts",
   "packages/semantic-engine/test/path-safety.test.ts",
   "packages/app-services/src/bounded-process.ts",
@@ -132,6 +135,7 @@ export function isWindowsTriggerPath(path) {
   if (!isValidPath(path) || isDocumentationPath(path)) return false;
   if (WINDOWS_PR_TRIGGER_EXACT.has(path)) return true;
   if (WINDOWS_PR_TRIGGER_PREFIXES.some((prefix) => path.startsWith(prefix))) return true;
+  if (path.toLowerCase().endsWith(".ps1")) return true;
   return /(?:^|[/._-])windows(?:$|[/._-])/.test(path.toLowerCase());
 }
 
@@ -222,6 +226,10 @@ export function classifyChanges({ event, paths }) {
 
   for (const path of list) {
     if (isDocumentationPath(path)) continue;
+
+    if (path.toLowerCase().endsWith(".ps1")) {
+      runBun = true;
+    }
 
     if (path.startsWith("rust/assets/")) {
       runRustProduct = true;
