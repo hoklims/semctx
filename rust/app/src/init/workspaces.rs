@@ -519,7 +519,7 @@ fn has_following_unescaped_bracket(pattern: &str, from: usize) -> bool {
         match ch {
             '\\' => escaped = true,
             ']' => return true,
-            '}' | ',' => return false,
+            '}' => return false,
             _ => {}
         }
     }
@@ -1082,11 +1082,29 @@ mod tests {
         assert!(escaped_bracket.is_match("packages/]/src/x.ts"));
         assert!(escaped_bracket.is_match("packages/b/src/x.ts"));
 
-        // Brace groups containing character classes, including empty/invalid classes.
+        // Brace groups containing character classes, including leading `]` with comma and empty classes.
         let brace_with_class = compile_glob("packages/{[a,b],core}/src/*.ts").unwrap();
         assert!(brace_with_class.is_match("packages/a/src/index.ts"));
         assert!(brace_with_class.is_match("packages/,/src/index.ts"));
         assert!(brace_with_class.is_match("packages/core/src/index.ts"));
+
+        let brace_leading_close_comma = compile_glob("packages/{[]a,b],core}/**/*.ts").unwrap();
+        for path in [
+            "packages/]/src/x.ts",
+            "packages/a/src/x.ts",
+            "packages/,/src/x.ts",
+            "packages/b/src/x.ts",
+            "packages/core/src/x.ts",
+        ] {
+            assert!(
+                brace_leading_close_comma.is_match(path),
+                "expected match for {path}"
+            );
+        }
+
+        let brace_empty_followed_by_class = compile_glob("packages/{a,[]}/[b]").unwrap();
+        assert!(brace_empty_followed_by_class.is_match("packages/a/b"));
+        assert!(!brace_empty_followed_by_class.is_match("packages/[]/b"));
         for pat in [
             "packages/{a,[]}/src/*.ts",
             "packages/{[],a}/src/*.ts",
