@@ -442,3 +442,82 @@ fn setup_polyglot_dry_run_and_apply_agree_on_mixed_cargo_only_ts_python_monorepo
     assert!(includes.contains(&json!("packages/*/src/**/*.{ts,tsx,mts,cts,py}")));
     assert!(includes.contains(&json!("crates/*/**/*.rs")));
 }
+
+#[cfg(feature = "native-only")]
+#[test]
+fn setup_polyglot_dry_run_and_apply_agree_on_glob_character_class_exclusions() {
+    let bin_dir = native_bin_dir();
+    let semctx_bin = bin_dir.join(format!("semctx{}", std::env::consts::EXE_SUFFIX));
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    init_git_repo(root);
+    fs::write(root.join(".gitignore"), ".semctx/\n").unwrap();
+    fs::create_dir_all(root.join("apps/web/src")).unwrap();
+    fs::create_dir_all(root.join("crates/core/src")).unwrap();
+    fs::create_dir_all(root.join("crates/-keep/src")).unwrap();
+    fs::create_dir_all(root.join("crates/z-keep/src")).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"crates/[!-z]*\"]\n",
+    )
+    .unwrap();
+    for (dir, pkg) in [
+        ("crates/core", "core"),
+        ("crates/-keep", "dash_keep"),
+        ("crates/z-keep", "z_keep"),
+    ] {
+        fs::write(
+            root.join(dir).join("Cargo.toml"),
+            format!("[package]\nname = \"{pkg}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        )
+        .unwrap();
+        fs::write(
+            root.join(dir).join("src/lib.rs"),
+            "pub fn ready() -> bool { true }\n",
+        )
+        .unwrap();
+    }
+    fs::write(
+        root.join("apps/web/src/api.ts"),
+        "export const apiVersion = 1;\n",
+    )
+    .unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "glob character class exclusion"]);
+
+    let dry = Command::new(&semctx_bin)
+        .args(["setup", "--polyglot", "--dry-run", "--json", "--root"])
+        .arg(root)
+        .output()
+        .unwrap();
+    assert_eq!(dry.status.code(), Some(0), "{dry:?}");
+    assert!(dry.stderr.is_empty(), "{dry:?}");
+    let dry_report: Value = serde_json::from_slice(&dry.stdout).unwrap();
+    assert_eq!(dry_report["kind"], "setup_plan");
+    // `crates/[!-z]*` excludes `crates/core` (c is neither `-` nor `z`) while keeping
+    // `crates/-keep`, `crates/z-keep`, and `apps/web/src/api.ts` — matching Bun.Glob.
+    assert_eq!(dry_report["selection"]["selectedFiles"], 3);
+    assert_eq!(
+        dry_report["selection"]["selectedByLanguage"]["typescript"],
+        1
+    );
+    assert_eq!(dry_report["selection"]["selectedByLanguage"]["rust"], 2);
+
+    let applied = Command::new(&semctx_bin)
+        .args(["setup", "--polyglot", "--json", "--root"])
+        .arg(root)
+        .output()
+        .unwrap();
+    assert_eq!(applied.status.code(), Some(0), "{applied:?}");
+    assert!(applied.stderr.is_empty(), "{applied:?}");
+    let apply_report: Value = serde_json::from_slice(&applied.stdout).unwrap();
+    assert_eq!(
+        apply_report["selectedFiles"],
+        dry_report["selection"]["selectedFiles"]
+    );
+    assert_eq!(
+        apply_report["selection"]["selectedByLanguage"],
+        dry_report["selection"]["selectedByLanguage"]
+    );
+    assert_eq!(apply_report["scope"], dry_report["scope"]);
+}
