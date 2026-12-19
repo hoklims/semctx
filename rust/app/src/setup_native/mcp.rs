@@ -75,12 +75,15 @@ fn fresh_report(
     polyglot: bool,
     allow_publication: impl FnOnce() -> bool,
 ) -> Result<Value, Failure> {
-    let (plan, exit) = plan_fresh(root, polyglot).ok_or(Failure::Unsupported)?;
-    if exit != 0 {
-        return Err(Failure::ConfigInvalid);
-    }
     if !confirm {
+        let (plan, exit) = plan_fresh(root, polyglot).ok_or(Failure::Unsupported)?;
+        if exit != 0 {
+            return Err(Failure::ConfigInvalid);
+        }
         return Ok(preflight(root, false, plan["scope"].clone()));
+    }
+    if super::plan_fresh_structural_conflict(root, polyglot).is_some() {
+        return Err(Failure::ConfigInvalid);
     }
     #[cfg(feature = "native-only")]
     {

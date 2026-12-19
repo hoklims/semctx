@@ -777,7 +777,7 @@ fn run_general_setup(
         Ok(canon) => canon,
         Err(error) => return Some(setup_error("CONFIG_INVALID", &error.to_string())),
     };
-    if let Some((conflict, 1)) = super::plan_fresh(&canon, polyglot)
+    if let Some((conflict, 1)) = super::plan_fresh_structural_conflict(&canon, polyglot)
         && conflict["kind"] == "setup_conflict"
     {
         return Some((conflict, 1));
