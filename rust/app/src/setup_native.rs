@@ -149,6 +149,7 @@ fn render_text_dry_run(root: &Path, polyglot: bool) -> Option<i32> {
         let message = conflict["message"].as_str()?;
         if message != "workspace entry must be a directory"
             && message != "linked .semctx entries are unsupported"
+            && message != "unsupported workspace glob pattern in setup dry-run"
         {
             return None;
         }
@@ -255,6 +256,19 @@ fn plan_fresh_inner(root: &Path, polyglot: bool) -> Option<(Value, i32)> {
         Err(_) => return None,
     };
     let workspace_selection = crate::init::workspaces::setup_workspace_selection(root, polyglot);
+    if polyglot
+        && let Some(pattern) = workspace_selection
+            .include
+            .iter()
+            .chain(workspace_selection.exclude.iter())
+            .find(|pattern| crate::init::workspaces::compile_glob(pattern).is_none())
+    {
+        return Some(conflict(
+            root,
+            "unsupported workspace glob pattern in setup dry-run",
+            json!({"pattern": pattern}),
+        ));
+    }
     let discovery = discover_with_polyglot(root, polyglot, &workspace_selection).ok()?;
     let has_cargo = polyglot && workspace_selection.has_cargo;
     let projection = selection_with_polyglot(&discovery, polyglot, has_cargo);

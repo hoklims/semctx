@@ -445,83 +445,71 @@ fn setup_polyglot_dry_run_and_apply_agree_on_mixed_cargo_only_ts_python_monorepo
 
 #[cfg(feature = "native-only")]
 #[test]
-fn setup_polyglot_dry_run_and_apply_agree_on_glob_character_class_exclusions() {
-    let bin_dir = native_bin_dir();
-    let semctx_bin = bin_dir.join(format!("semctx{}", std::env::consts::EXE_SUFFIX));
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path();
-    init_git_repo(root);
-    fs::write(root.join(".gitignore"), ".semctx/\n").unwrap();
-    fs::create_dir_all(root.join("apps/web/src")).unwrap();
-    fs::create_dir_all(root.join("crates/alpha/src")).unwrap();
-    fs::create_dir_all(root.join("crates/core/src")).unwrap();
-    fs::create_dir_all(root.join("crates/-keep/src")).unwrap();
-    fs::create_dir_all(root.join("crates/z-keep/src")).unwrap();
-    fs::write(
-        root.join("Cargo.toml"),
-        "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"crates/[!-z]*\"]\n",
-    )
-    .unwrap();
-    for (dir, pkg) in [
-        ("crates/alpha", "alpha"),
-        ("crates/core", "core"),
-        ("crates/-keep", "dash_keep"),
-        ("crates/z-keep", "z_keep"),
-    ] {
+fn setup_polyglot_dry_run_declines_character_class_globs_fail_closed() {
+    let semctx_bin = Path::new(env!("CARGO_BIN_EXE_semctx"));
+    for exclude_pattern in ["crates/[!-z]*", "crates/*[!a]*src"] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        init_git_repo(root);
+        fs::write(root.join(".gitignore"), ".semctx/\n").unwrap();
+        fs::create_dir_all(root.join("apps/web/src")).unwrap();
+        fs::create_dir_all(root.join("crates/alpha/src")).unwrap();
+        fs::create_dir_all(root.join("crates/core/src")).unwrap();
+        fs::create_dir_all(root.join("crates/-keep/src")).unwrap();
+        fs::create_dir_all(root.join("crates/z-keep/src")).unwrap();
         fs::write(
-            root.join(dir).join("Cargo.toml"),
-            format!("[package]\nname = \"{pkg}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+            root.join("Cargo.toml"),
+            format!("[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"{exclude_pattern}\"]\n"),
         )
         .unwrap();
+        for (dir, pkg) in [
+            ("crates/alpha", "alpha"),
+            ("crates/core", "core"),
+            ("crates/-keep", "dash_keep"),
+            ("crates/z-keep", "z_keep"),
+        ] {
+            fs::write(
+                root.join(dir).join("Cargo.toml"),
+                format!("[package]\nname = \"{pkg}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+            )
+            .unwrap();
+            fs::write(
+                root.join(dir).join("src/lib.rs"),
+                "pub fn ready() -> bool { true }\n",
+            )
+            .unwrap();
+        }
         fs::write(
-            root.join(dir).join("src/lib.rs"),
-            "pub fn ready() -> bool { true }\n",
+            root.join("apps/web/src/api.ts"),
+            "export const apiVersion = 1;\n",
         )
         .unwrap();
+        git(root, &["add", "."]);
+        git(root, &["commit", "-qm", "character class exclusion"]);
+
+        let dry = Command::new(semctx_bin)
+            .args(["setup", "--polyglot", "--dry-run", "--json", "--root"])
+            .arg(root)
+            .output()
+            .unwrap();
+        assert_eq!(
+            dry.status.code(),
+            Some(1),
+            "dry-run must decline unsupported glob {exclude_pattern:?} fail-closed with setup_conflict: {dry:?}"
+        );
+        let dry_report: Value = serde_json::from_slice(&dry.stdout).unwrap();
+        assert_eq!(dry_report["kind"], "setup_conflict");
+        assert_eq!(dry_report["verdict"], "SETUP_REFUSED");
+        assert_eq!(dry_report["setupReady"], false);
+        assert_eq!(dry_report["conflict"]["code"], "CONFIG_INVALID");
+        assert_eq!(
+            dry_report["conflict"]["message"],
+            "unsupported workspace glob pattern in setup dry-run"
+        );
+        assert_eq!(
+            dry_report["conflict"]["details"]["pattern"],
+            format!("{exclude_pattern}/**")
+        );
+        assert!(!root.join(".semctx").exists());
     }
-    fs::write(
-        root.join("apps/web/src/api.ts"),
-        "export const apiVersion = 1;\n",
-    )
-    .unwrap();
-    git(root, &["add", "."]);
-    git(root, &["commit", "-qm", "glob character class exclusion"]);
-
-    let dry = Command::new(&semctx_bin)
-        .args(["setup", "--polyglot", "--dry-run", "--json", "--root"])
-        .arg(root)
-        .output()
-        .unwrap();
-    assert_eq!(dry.status.code(), Some(0), "{dry:?}");
-    assert!(dry.stderr.is_empty(), "{dry:?}");
-    let dry_report: Value = serde_json::from_slice(&dry.stdout).unwrap();
-    assert_eq!(dry_report["kind"], "setup_plan");
-    // `crates/[!-z]*` excludes BOTH `crates/alpha` and `crates/core` (neither starts with
-    // `-` or `z`) while keeping `crates/-keep`, `crates/z-keep`, and `apps/web/src/api.ts`.
-    // Under the buggy `[^/-z]` regex, `alpha`/`core`/`z-keep` were all kept (`rust == 3`),
-    // so asserting `rust == 2` strictly discriminates fixed Bun.Glob parity.
-    assert_eq!(dry_report["selection"]["selectedFiles"], 3);
-    assert_eq!(
-        dry_report["selection"]["selectedByLanguage"]["typescript"],
-        1
-    );
-    assert_eq!(dry_report["selection"]["selectedByLanguage"]["rust"], 2);
-
-    let applied = Command::new(&semctx_bin)
-        .args(["setup", "--polyglot", "--json", "--root"])
-        .arg(root)
-        .output()
-        .unwrap();
-    assert_eq!(applied.status.code(), Some(0), "{applied:?}");
-    assert!(applied.stderr.is_empty(), "{applied:?}");
-    let apply_report: Value = serde_json::from_slice(&applied.stdout).unwrap();
-    assert_eq!(
-        apply_report["selectedFiles"],
-        dry_report["selection"]["selectedFiles"]
-    );
-    assert_eq!(
-        apply_report["selection"]["selectedByLanguage"],
-        dry_report["selection"]["selectedByLanguage"]
-    );
-    assert_eq!(apply_report["scope"], dry_report["scope"]);
 }
