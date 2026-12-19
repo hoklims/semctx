@@ -1,6 +1,15 @@
 use std::path::Path;
 
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(any(
+    all(unix, feature = "python-index-first-record-preview"),
+    all(
+        windows,
+        feature = "native-only",
+        feature = "python-index-windows-first-record-proof"
+    )
+))]
+use serde_json::json;
 
 #[cfg(all(
     feature = "python-index-workspace-first-probe",

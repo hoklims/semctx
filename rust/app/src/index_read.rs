@@ -65,6 +65,7 @@ pub(crate) use baseline::{
 #[cfg(all(unix, feature = "rust-ordinary-record-preview"))]
 pub(crate) use health::ordinary_rust_index_health;
 #[cfg(all(unix, feature = "rust-index-preview"))]
+#[allow(unused_imports)]
 pub(crate) use health::rust_index_health;
 #[allow(unused_imports)]
 pub(crate) use health::{HealthProducer, index_health, index_health_projection};

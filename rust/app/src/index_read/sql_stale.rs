@@ -15,7 +15,7 @@ use super::baseline::{
 };
 #[cfg(feature = "native-only")]
 use super::health::index_health;
-#[cfg(feature = "native-only")]
+#[cfg(all(feature = "native-only", any(unix, windows)))]
 use crate::index_v2_shared::CLEAN_WORKING_DIFF;
 use crate::index_v2_shared::{stale_baseline_status, tool_version};
 
