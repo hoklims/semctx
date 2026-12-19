@@ -202,7 +202,12 @@ fn strip_yaml_comment(line: &str) -> Result<&str> {
                 }
             }
             None => match bytes[i] {
-                b'"' | b'\'' => quote = Some(bytes[i]),
+                b'"' | b'\''
+                    if i == 0
+                        || matches!(bytes[i - 1], b' ' | b'\t' | b':' | b',' | b'[' | b'{') =>
+                {
+                    quote = Some(bytes[i]);
+                }
                 b'#' if i == 0 || matches!(bytes[i - 1], b' ' | b'\t') => {
                     return Ok(&line[..i]);
                 }
@@ -216,6 +221,21 @@ fn strip_yaml_comment(line: &str) -> Result<&str> {
         return Err("Unterminated string in pnpm-workspace.yaml".into());
     }
     Ok(line)
+}
+
+fn is_yaml_non_string_literal(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "null" | "~" | "true" | "false" | ".inf" | "+.inf" | "-.inf" | ".nan"
+    ) || lower
+        .strip_prefix("0x")
+        .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        || lower
+            .strip_prefix("0o")
+            .is_some_and(|oct| !oct.is_empty() && oct.bytes().all(|b| matches!(b, b'0'..=b'7')))
+        || text.parse::<i64>().is_ok()
+        || text.parse::<f64>().is_ok()
 }
 
 fn parse_yaml_scalar(raw: &str) -> Result<String> {
@@ -246,17 +266,22 @@ fn parse_yaml_scalar(raw: &str) -> Result<String> {
         }
         return Ok(out);
     }
-    if text.starts_with([
-        '&', '*', '!', '%', '@', '`', '[', ']', '{', '}', '|', '>', '?', ',',
-    ]) || text.contains(": ")
+    let nested_or_doc_marker = matches!(text, "-" | "---" | "...")
+        || text.starts_with("- ")
+        || text.starts_with("-\t")
+        || text.starts_with("--- ")
+        || text.starts_with("---\t")
+        || text.starts_with("... ")
+        || text.starts_with("...\t");
+    if nested_or_doc_marker
+        || text.starts_with([
+            '&', '*', '!', '%', '@', '`', '[', ']', '{', '}', '|', '>', '?', ',',
+        ])
+        || text.contains(['"', '\'', '\t'])
+        || text.contains(": ")
         || text.contains(":\t")
         || text.ends_with(':')
-        || text.eq_ignore_ascii_case("null")
-        || text == "~"
-        || text.eq_ignore_ascii_case("true")
-        || text.eq_ignore_ascii_case("false")
-        || text.parse::<i64>().is_ok()
-        || text.parse::<f64>().is_ok()
+        || is_yaml_non_string_literal(text)
     {
         return Err(format!(
             "Unsupported YAML scalar in pnpm-workspace.yaml: {text}"
@@ -297,7 +322,14 @@ fn parse_yaml_flow_list(raw: &str) -> Result<Vec<String>> {
                 }
             }
             None => match bytes[i] {
-                b'"' | b'\'' => quote = Some(bytes[i]),
+                b'"' | b'\'' => {
+                    if !inner[start..i].trim().is_empty() {
+                        return Err(
+                            "Unexpected quote inside unquoted scalar in pnpm-workspace.yaml".into(),
+                        );
+                    }
+                    quote = Some(bytes[i]);
+                }
                 b'[' | b']' | b'{' | b'}' => {
                     return Err("Unsupported nested flow syntax in pnpm-workspace.yaml".into());
                 }
@@ -318,6 +350,87 @@ fn parse_yaml_flow_list(raw: &str) -> Result<Vec<String>> {
     Ok(items)
 }
 
+fn check_sibling_quote_end(bytes: &[u8], i: usize) -> Result<()> {
+    if let Some(&next) = bytes.get(i + 1)
+        && !matches!(next, b' ' | b':' | b',' | b']' | b'}')
+    {
+        return Err("Invalid quoted scalar in pnpm-workspace.yaml".into());
+    }
+    Ok(())
+}
+
+fn validate_sibling_yaml(text: &str, flow_stack: &mut Vec<u8>) -> Result<()> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        if quote == Some(b'"') {
+            if byte == b'\\' {
+                i += 1;
+            } else if byte == b'"' {
+                quote = None;
+                check_sibling_quote_end(bytes, i)?;
+            }
+            i += 1;
+            continue;
+        }
+        if quote == Some(b'\'') {
+            if byte == b'\'' {
+                if bytes.get(i + 1) == Some(&b'\'') {
+                    i += 1;
+                } else {
+                    quote = None;
+                    check_sibling_quote_end(bytes, i)?;
+                }
+            }
+            i += 1;
+            continue;
+        }
+        if byte == b'\t' {
+            return Err("Unsupported tab character in pnpm-workspace.yaml".into());
+        }
+        let at_token_start = i == 0 || matches!(bytes[i - 1], b' ' | b':' | b',' | b'[' | b'{');
+        match byte {
+            b'"' | b'\'' => {
+                if !at_token_start {
+                    return Err("Unexpected quote in pnpm-workspace.yaml".into());
+                }
+                quote = Some(byte);
+            }
+            b'[' => flow_stack.push(b']'),
+            b'{' => flow_stack.push(b'}'),
+            b']' | b'}' if flow_stack.pop() != Some(byte) => {
+                return Err("Unbalanced flow syntax in pnpm-workspace.yaml".into());
+            }
+            b'&' if at_token_start => {
+                return Err("Unsupported YAML anchor in pnpm-workspace.yaml".into());
+            }
+            b'*' if at_token_start => {
+                return Err("Unsupported YAML alias in pnpm-workspace.yaml".into());
+            }
+            b'!' if at_token_start => {
+                return Err("Unsupported YAML tag in pnpm-workspace.yaml".into());
+            }
+            b'|' | b'>' if at_token_start => {
+                return Err("Unsupported YAML block scalar in pnpm-workspace.yaml".into());
+            }
+            b'<' if at_token_start
+                && bytes[i..].starts_with(b"<<")
+                && matches!(bytes.get(i + 2), None | Some(b':' | b' ')) =>
+            {
+                return Err("Unsupported YAML merge key in pnpm-workspace.yaml".into());
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if quote.is_some() {
+        return Err("Unterminated string in pnpm-workspace.yaml".into());
+    }
+    Ok(())
+}
+
 // Parse only the modeled `packages:` string list from pnpm-workspace.yaml.
 // Unmodeled YAML syntax (anchors, aliases, multi-document streams, block
 // scalars, nested mappings/lists, or non-string entries) fails closed.
@@ -334,6 +447,7 @@ fn pnpm_workspace_members(contents: &str) -> Result<Vec<String>> {
     let mut packages_indent: Option<usize> = None;
     let mut has_flow_packages = false;
     let mut in_other_key = false;
+    let mut sibling_flow_stack = Vec::new();
     let mut seen_content = false;
     let mut ended = false;
     let mut items = Vec::new();
@@ -359,6 +473,9 @@ fn pnpm_workspace_members(contents: &str) -> Result<Vec<String>> {
             continue;
         }
         if trimmed == "..." {
+            if !sibling_flow_stack.is_empty() {
+                return Err("Unclosed flow syntax in pnpm-workspace.yaml".into());
+            }
             ended = true;
             in_packages = false;
             in_other_key = false;
@@ -369,6 +486,10 @@ fn pnpm_workspace_members(contents: &str) -> Result<Vec<String>> {
         let rest = &stripped[indent..];
         if rest.starts_with('\t') {
             return Err("Unsupported tab indentation in pnpm-workspace.yaml".into());
+        }
+        if in_other_key && !sibling_flow_stack.is_empty() {
+            validate_sibling_yaml(rest, &mut sibling_flow_stack)?;
+            continue;
         }
         let is_seq_item = rest == "-" || rest.starts_with("- ");
         if indent == 0 && !(in_packages && is_seq_item) {
@@ -383,7 +504,8 @@ fn pnpm_workspace_members(contents: &str) -> Result<Vec<String>> {
             let key = key.trim();
             if key.is_empty()
                 || key == "<<"
-                || key.starts_with(['&', '*', '?', '-', '[', '{', '!', '%', '@'])
+                || key.starts_with(['&', '*', '?', '-', '[', '{', '!', '%', '@', '`'])
+                || key.contains(['"', '\'', '\t'])
             {
                 return Err("Unsupported YAML key in pnpm-workspace.yaml".into());
             }
@@ -406,6 +528,10 @@ fn pnpm_workspace_members(contents: &str) -> Result<Vec<String>> {
                     );
                 }
             } else {
+                let value = value.trim();
+                if !value.is_empty() {
+                    validate_sibling_yaml(value, &mut sibling_flow_stack)?;
+                }
                 in_other_key = true;
             }
             continue;
@@ -425,10 +551,13 @@ fn pnpm_workspace_members(contents: &str) -> Result<Vec<String>> {
             }
             items.push(parse_yaml_scalar(&rest[2..])?);
         } else if in_other_key {
-            continue;
+            validate_sibling_yaml(rest, &mut sibling_flow_stack)?;
         } else {
             return Err("Invalid indentation in pnpm-workspace.yaml".into());
         }
+    }
+    if !sibling_flow_stack.is_empty() {
+        return Err("Unclosed flow syntax in pnpm-workspace.yaml".into());
     }
     if !found_packages {
         return Err("Missing packages list in pnpm-workspace.yaml".into());
@@ -1777,6 +1906,30 @@ mod tests {
             "packages:\n",
             "onlyBuiltDependencies:\n  - esbuild\n",
             "packages:\n  - 7\n",
+            "packages:\n  - 0x10\n",
+            "packages:\n  - 0o77\n",
+            "packages:\n  - .inf\n",
+            "packages:\n  - +.INF\n",
+            "packages:\n  - -.inf\n",
+            "packages:\n  - .NaN\n",
+            "packages:\n  - - packages/*\n",
+            "packages:\n  - -\n",
+            "packages:\n  - ---\n",
+            "packages:\n  - ...\n",
+            "packages:\n  - a\"b\"c\n",
+            "packages:\n  - a'b'c\n",
+            "packages: [a\"b,c\"d]\n",
+            "packages: [a'b'c]\n",
+            "\"packages\":\n  - packages/*\n",
+            "'packages':\n  - packages/*\n",
+            "packages:\n  - packages/*\n\"packages\":\n  - other/*\n",
+            "packages:\n  - packages/*\nother: &anchor\n  - a\n",
+            "packages:\n  - packages/*\nother:\n  - *alias\n",
+            "packages:\n  - packages/*\nother:\n  <<: base\n",
+            "packages:\n  - packages/*\nother: !custom foo\n",
+            "packages:\n  - packages/*\nother:\n  - a\tb\n",
+            "other: [unclosed\npackages:\n  - packages/*\n",
+            "packages:\n  - packages/*\nother: [a, b]]\n",
             "packages:\n  - *alias\n",
             "packages:\n  - foo: bar\n",
             "packages:\n  - \"unclosed\n",
