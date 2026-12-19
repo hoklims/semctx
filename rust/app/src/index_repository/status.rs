@@ -273,8 +273,57 @@ fn observe_inputs_with_mode(
             "repository changed during native verification",
         ));
     }
-    let git = semctx_index_publication::capture_index_git_state(&root)
-        .map_err(|error| super::coded("GIT_ERROR", error))?;
+    let needs_tracked_patch = cfg!(feature = "native-analysis-preview") && config["version"] == 1;
+    let capture_git = || {
+        if needs_tracked_patch {
+            semctx_index_publication::capture_index_git_state(&root)
+        } else {
+            semctx_index_publication::capture_index_git_status(&root)
+        }
+    };
+    #[cfg(not(feature = "native-analysis-preview"))]
+    let (git, preloaded_capture, preloaded_snapshot, preloaded_binding) = {
+        // Overlap read-only Git capture, SQLite snapshot binding, and initial
+        // backend discovery so freshness checks stay under 2s on large
+        // monorepos while preserving exact error precedence below.
+        let snapshot_res = read_checkpointed_index_health_snapshot(&root);
+        let control_raw = snapshot_res
+            .as_ref()
+            .ok()
+            .and_then(|s| s.control_index_snapshot.as_deref());
+        let request = json!({"schemaVersion": 1, "operation": "capture", "config": config, "workers": "auto"});
+        let pg_ctx = semctx_git_observation::ProcessGroupContext::current();
+        let (git_res, capture_res, binding_res) = std::thread::scope(|scope| {
+            let capture_handle = control_raw.is_some().then(|| {
+                scope.spawn(|| {
+                    pg_ctx
+                        .run(|| backend::capture(&request).map(|c| (c.input_hash.clone(), Some(c))))
+                })
+            });
+            let git_handle = scope.spawn(|| pg_ctx.run(capture_git));
+            let binding_res = match (&snapshot_res, control_raw) {
+                (Ok(snap), Some(raw)) => Some(binding(snap, raw).ok()),
+                _ => None,
+            };
+            let git_res = git_handle
+                .join()
+                .unwrap_or_else(|_| Err(std::io::Error::other("git capture worker panicked")));
+            let capture_res = capture_handle.map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|_| Err("capture worker panicked".to_owned()))
+            });
+            (git_res, capture_res, binding_res)
+        });
+        (
+            git_res.map_err(|error| super::coded("GIT_ERROR", error))?,
+            capture_res,
+            Some(snapshot_res),
+            binding_res,
+        )
+    };
+    #[cfg(feature = "native-analysis-preview")]
+    let git = capture_git().map_err(|error| super::coded("GIT_ERROR", error))?;
     let (semantics, model) = match IndexingSemantics::read_with_model(&root) {
         Ok((semantics, _)) if semantics.stale_baseline && !ignore_stale_baseline => {
             return Ok(ObservedStatus::diagnostic(
@@ -298,6 +347,11 @@ fn observe_inputs_with_mode(
         },
     };
     let semantic_input_hash = Some(semantics.semantic_input_hash()?);
+    #[cfg(not(feature = "native-analysis-preview"))]
+    let snapshot = preloaded_snapshot
+        .unwrap_or_else(|| read_checkpointed_index_health_snapshot(&root))
+        .map_err(|error| format!("{error:?}"))?;
+    #[cfg(feature = "native-analysis-preview")]
     let snapshot =
         read_checkpointed_index_health_snapshot(&root).map_err(|error| format!("{error:?}"))?;
     let Some(raw) = snapshot.control_index_snapshot.as_deref() else {
@@ -310,7 +364,15 @@ fn observe_inputs_with_mode(
             semantic_input_hash,
         ));
     };
-    let (indexed, plane_hash) = match binding(&snapshot, raw) {
+    #[cfg(not(feature = "native-analysis-preview"))]
+    let resolved_binding = match preloaded_binding {
+        Some(Some(bound)) => Ok(bound),
+        Some(None) => Err("invalid persisted index binding".into()),
+        None => binding(&snapshot, raw),
+    };
+    #[cfg(feature = "native-analysis-preview")]
+    let resolved_binding = binding(&snapshot, raw);
+    let (indexed, plane_hash) = match resolved_binding {
         Ok(binding) => binding,
         Err(_) => {
             return Ok(ObservedStatus::diagnostic(
@@ -410,8 +472,9 @@ fn observe_inputs_with_mode(
         }
     };
     #[cfg(not(feature = "native-analysis-preview"))]
-    let (input_hash, captured) =
-        read(config.clone()).map_err(|error| super::coded("INVALID_TASK_INPUT", error))?;
+    let (input_hash, captured) = preloaded_capture
+        .unwrap_or_else(|| read(config.clone()))
+        .map_err(|error| super::coded("INVALID_TASK_INPUT", error))?;
     let current = ObservedInputs {
         repository_root: root
             .to_str()
@@ -460,26 +523,51 @@ fn observe_inputs_with_mode(
         }
     };
     #[cfg(not(feature = "native-analysis-preview"))]
-    let (after_hash, capture_mismatch) = {
-        let (after_hash, after) =
-            read(load_config(&root)?).map_err(|error| super::coded("GIT_ERROR", error))?;
+    let (after_hash, capture_mismatch, after_git, after_snapshot) = {
+        let after_config = load_config(&root)?;
+        let pg_ctx = semctx_git_observation::ProcessGroupContext::current();
+        let (read_res, git_res, snapshot_res) = std::thread::scope(|scope| {
+            let git_handle = scope.spawn(|| pg_ctx.run(capture_git));
+            let snapshot_handle = scope.spawn(|| {
+                read_checkpointed_index_health_snapshot(&root).map_err(|error| format!("{error:?}"))
+            });
+            let read_res = read(after_config);
+            let git_res = git_handle
+                .join()
+                .unwrap_or_else(|_| Err(std::io::Error::other("git capture worker panicked")));
+            let snapshot_res = snapshot_handle
+                .join()
+                .unwrap_or_else(|_| Err("snapshot worker panicked".to_owned()));
+            (read_res, git_res, snapshot_res)
+        });
+        let (after_hash, after) = read_res.map_err(|error| super::coded("GIT_ERROR", error))?;
         let mismatch = after.as_ref().map(candidates) != captured.as_ref().map(candidates);
-        (after_hash, mismatch)
+        let after_git = git_res.map_err(|error| super::coded("GIT_ERROR", error))?;
+        let after_snapshot = snapshot_res.map_err(|error| {
+            super::coded(
+                "GIT_ERROR",
+                format!("index changed during capture: {error}"),
+            )
+        })?;
+        (after_hash, mismatch, after_git, after_snapshot)
     };
     semantics
         .require_current(&root)
         .map_err(|error| super::coded("GIT_ERROR", error))?;
-    if after_hash != input_hash
-        || capture_mismatch
-        || semctx_index_publication::capture_index_git_state(&root)
-            .map_err(|error| super::coded("GIT_ERROR", error))?
-            != git
-        || read_checkpointed_index_health_snapshot(&root).map_err(|error| {
+    #[cfg(feature = "native-analysis-preview")]
+    let (after_git, after_snapshot) = (
+        capture_git().map_err(|error| super::coded("GIT_ERROR", error))?,
+        read_checkpointed_index_health_snapshot(&root).map_err(|error| {
             super::coded(
                 "GIT_ERROR",
                 format!("index changed during capture: {error:?}"),
             )
-        })? != snapshot
+        })?,
+    );
+    if after_hash != input_hash
+        || capture_mismatch
+        || after_git != git
+        || after_snapshot != snapshot
     {
         return Err(super::coded(
             "GIT_ERROR",

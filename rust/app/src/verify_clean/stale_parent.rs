@@ -10,6 +10,13 @@ pub(super) fn observe(
     root: &Path,
     baseline: &index_record::Baseline,
 ) -> Option<VerificationInputs> {
+    #[cfg(all(feature = "native-only", any(unix, windows)))]
+    if crate::index_repository::is_v2_config(root) {
+        return None;
+    }
+    if semctx_sql_index::legacy_sql_excluded_by_typescript(root) {
+        return None;
+    }
     let index_record::Baseline::Existing(prior) = baseline else {
         return None;
     };

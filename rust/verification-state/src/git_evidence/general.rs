@@ -1,5 +1,5 @@
 use super::{BlobContent, MAX_CAPTURE_BYTES, blob_id, finish, frame, framed, refuse};
-use semctx_git_observation::{git_object_output_with_stdin, git_output};
+use semctx_git_observation::{DEFAULT_GIT_TIMEOUT, git_object_output_with_stdin, git_output};
 use serde_json::{Value, json};
 use sha2::Sha256;
 use std::collections::{BTreeMap, BTreeSet};
@@ -7,7 +7,6 @@ use std::fs::{self, Metadata};
 use std::io;
 use std::path::Path;
 use std::process::Output;
-use std::time::Duration;
 
 const ATTRIBUTES: [&str; 3] = ["filter", "ident", "working-tree-encoding"];
 
@@ -124,15 +123,54 @@ fn tracked_entries(root: &Path) -> io::Result<BTreeMap<String, IndexEntry>> {
     Ok(entries)
 }
 
+fn check_attr_stdin_text(root: &Path, args: &[&str], request: Vec<u8>) -> io::Result<String> {
+    let git_args: Vec<_> = [
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "diff.autoRefreshIndex=false",
+    ]
+    .into_iter()
+    .chain(args.iter().copied())
+    .collect();
+    let output = git_object_output_with_stdin(
+        root,
+        &git_args,
+        request,
+        DEFAULT_GIT_TIMEOUT,
+        MAX_CAPTURE_BYTES as usize,
+    )?;
+    if !output.status.success() {
+        return Err(io::Error::other(format!(
+            "Git verification command failed: check-attr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+    Ok(decode(&output.stdout))
+}
+
 fn attributes(root: &Path, paths: &[String]) -> io::Result<BTreeMap<String, Attributes>> {
     let mut result = BTreeMap::new();
-    for chunk in paths.chunks(32) {
-        let requested = chunk.iter().map(String::as_str).collect::<BTreeSet<_>>();
-        let mut args = vec!["check-attr", "-z"];
-        args.extend(ATTRIBUTES);
-        args.push("--");
-        args.extend(chunk.iter().map(String::as_str));
-        let raw = text(root, &args)?;
+    for chunk in paths.chunks(65_536) {
+        let mut request = Vec::new();
+        let mut requested = BTreeSet::new();
+        for path in chunk {
+            requested.insert(path.as_str());
+            request.extend_from_slice(path.as_bytes());
+            request.push(0);
+        }
+        let small = chunk.len() <= 32 && request.len() <= 4096;
+        let raw = if small {
+            let mut args = vec!["check-attr", "-z"];
+            args.extend(ATTRIBUTES);
+            args.push("--");
+            args.extend(chunk.iter().map(String::as_str));
+            text(root, &args)?
+        } else {
+            let mut args = vec!["check-attr", "-z", "--stdin"];
+            args.extend(ATTRIBUTES);
+            check_attr_stdin_text(root, &args, request.clone())?
+        };
         let fields = records(&raw)?.collect::<Vec<_>>();
         if fields.len() % 3 != 0 {
             return Err(refuse("invalid Git attribute output"));
@@ -148,9 +186,13 @@ fn attributes(root: &Path, paths: &[String]) -> io::Result<BTreeMap<String, Attr
                 return Err(refuse("invalid Git attribute output"));
             }
         }
-        let mut args = vec!["check-attr", "-z", "--all", "--"];
-        args.extend(chunk.iter().map(String::as_str));
-        let raw_all = text(root, &args)?;
+        let raw_all = if small {
+            let mut args = vec!["check-attr", "-z", "--all", "--"];
+            args.extend(chunk.iter().map(String::as_str));
+            text(root, &args)?
+        } else {
+            check_attr_stdin_text(root, &["check-attr", "-z", "--all", "--stdin"], request)?
+        };
         let all = records(&raw_all)?.collect::<Vec<_>>();
         if all.len() % 3 != 0 {
             return Err(refuse("invalid Git all-attribute output"));
@@ -206,7 +248,7 @@ fn hash_object(root: &Path, path: &str, payload: &[u8]) -> io::Result<String> {
         root,
         &["hash-object", &path_arg, "--stdin"],
         payload.to_vec(),
-        Duration::from_secs(5),
+        DEFAULT_GIT_TIMEOUT,
         MAX_CAPTURE_BYTES as usize,
     )?;
     if !output.status.success() {
@@ -375,8 +417,13 @@ fn content_state(
                 .clone()
         } else if stat.as_ref().is_some_and(Metadata::is_file)
             && mode != "120000"
-            && !payload.contains(&b'\r')
             && attributes.identity_conversion()
+            && (!payload.contains(&b'\r')
+                || indexed.is_some_and(|entry| {
+                    entry.mode == mode
+                        && !changed.contains(&path)
+                        && blob_id(&payload, width, BlobContent::Raw) == entry.object
+                }))
         {
             fast_paths.push(path.clone());
             blob_id(&payload, width, BlobContent::Raw)
@@ -635,11 +682,36 @@ fn ensure_recordable_inputs(root: &Path, head: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Fast preflight check verifying the working tree has no untracked files,
+/// hidden tracked entries, or intent-to-add index entries before paying for
+/// full repository hashing or indexing.
+pub fn check_recordable_git_inputs(root: &Path) -> io::Result<()> {
+    let head = text(root, &["rev-parse", "--verify", "HEAD"])?;
+    let head = head.trim();
+    if !matches!(head.len(), 40 | 64) || !object_id(head) {
+        return Err(refuse("invalid Git HEAD"));
+    }
+    ensure_recordable_inputs(root, head)
+}
+
 pub fn capture_recordable_verification_git_state(root: &Path) -> io::Result<Value> {
+    // Fail fast on untracked, hidden, or intent-to-add entries before reading
+    // and hashing every tracked file in the repository.
+    let initial_head = text(root, &["rev-parse", "--verify", "HEAD"])?;
+    let initial_head = initial_head.trim();
+    if !matches!(initial_head.len(), 40 | 64) || !object_id(initial_head) {
+        return Err(refuse("invalid Git HEAD"));
+    }
+    ensure_recordable_inputs(root, initial_head)?;
     let first = capture_verification_git_state(root)?;
     let head = first["headCommit"]
         .as_str()
         .ok_or_else(|| refuse("missing headCommit in captured state"))?;
+    if head != initial_head {
+        return Err(unsafe_record(
+            "repository changed during recordable git capture",
+        ));
+    }
     ensure_recordable_inputs(root, head)?;
     let second = capture_verification_git_state(root)?;
     ensure_recordable_inputs(root, head)?;

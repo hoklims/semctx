@@ -422,6 +422,13 @@ fn observe_clean_impact(
     decode: impl Fn(IndexHealthSnapshot) -> Result<Value, Box<dyn std::error::Error>>,
     read_status: impl FnOnce(&Path) -> Option<Value>,
 ) -> Option<Value> {
+    #[cfg(all(feature = "native-only", any(unix, windows)))]
+    if crate::index_repository::is_v2_config(root) {
+        return None;
+    }
+    if semctx_sql_index::legacy_sql_excluded_by_typescript(root) {
+        return None;
+    }
     let index = index_inputs(root, &decode)?;
     let before = capture_clean_git_state(root).ok()?;
     let head = before["headCommit"].as_str()?;
@@ -735,6 +742,13 @@ fn observe_bound_python_impact(root: &Path, source: &Source<'_>) -> Option<Value
 }
 
 fn observe_dirty_sql_impact(root: &Path, source: &Source<'_>) -> Option<Value> {
+    #[cfg(all(feature = "native-only", any(unix, windows)))]
+    if crate::index_repository::is_v2_config(root) {
+        return None;
+    }
+    if semctx_sql_index::legacy_sql_excluded_by_typescript(root) {
+        return None;
+    }
     let git = capture_recordable_git_observation(root).ok()?;
     let head = git.0["headCommit"].as_str()?;
     if git.1.is_empty() || !source.is_same_commit(head) {

@@ -370,3 +370,55 @@ fn uses_utf16_path_order_and_the_repository_object_format() {
         );
     }
 }
+
+#[test]
+fn batched_stdin_check_attr_handles_large_inventories_and_refuses_late_conversion() {
+    let directory = fixture_with_format("sha1");
+    let root = directory.path();
+    fs::create_dir_all(root.join("packages/mod")).unwrap();
+    for i in 0..80 {
+        let path = root.join(format!("packages/mod/file_{i:03}.ts"));
+        fs::write(path, format!("export const v{i} = {i};\n")).unwrap();
+    }
+    // Include an unchanged binary-like file with CR bytes to exercise the raw-blob fast path.
+    fs::write(
+        root.join("packages/mod/asset.bin"),
+        b"PNG\r\n\x1a\n\x00\r\xff",
+    )
+    .unwrap();
+    git(root, &["add", "--", "."]);
+    git(root, &["commit", "-qm", "batch inventory"]);
+
+    let general = semctx_verification_state_native::capture_recordable_verification_git_state(root)
+        .expect("batched general verification state should succeed");
+    assert_eq!(general["repositoryStateHash"], general["indexStateHash"]);
+    let (legacy, patch) =
+        semctx_verification_state_native::capture_recordable_git_observation(root)
+            .expect("batched legacy verification state should succeed");
+    assert!(patch.is_empty());
+    assert_eq!(legacy["contentStateHash"], general["contentStateHash"]);
+
+    // Adding an untracked file causes fail-fast refusal, while gitignoring it allows recording.
+    fs::write(root.join("scratch.tmp"), "untracked\n").unwrap();
+    let refused = semctx_verification_state_native::check_recordable_git_inputs(root).unwrap_err();
+    assert!(semctx_verification_state_native::is_recordable_git_refusal(
+        &refused
+    ));
+    assert!(refused.to_string().contains("scratch.tmp"));
+    fs::write(root.join(".gitignore"), "scratch.tmp\n").unwrap();
+    git(root, &["add", ".gitignore"]);
+    git(root, &["commit", "-qm", "ignore scratch"]);
+    semctx_verification_state_native::check_recordable_git_inputs(root)
+        .expect("gitignored files must not trigger untracked refusal");
+
+    // A late conversion attribute on file 79 must still fail closed.
+    fs::write(root.join(".gitattributes"), "*079.ts ident\n").unwrap();
+    git(root, &["add", ".gitattributes"]);
+    git(root, &["commit", "-qm", "add conversion attr"]);
+    let attr_err =
+        semctx_verification_state_native::capture_recordable_git_observation(root).unwrap_err();
+    assert!(
+        attr_err.to_string().contains("unsupported Git attributes"),
+        "{attr_err}"
+    );
+}

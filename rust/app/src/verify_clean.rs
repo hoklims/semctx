@@ -969,6 +969,13 @@ impl VerificationInputs {
     }
 
     fn observe_with_index(root: &Path) -> Option<(Self, Option<semctx_sql_index::PreparedIndex>)> {
+        #[cfg(all(feature = "native-only", any(unix, windows)))]
+        if crate::index_repository::is_v2_config(root) {
+            return None;
+        }
+        if semctx_sql_index::legacy_sql_excluded_by_typescript(root) {
+            return None;
+        }
         let git = capture_recordable_git_observation(root).ok()?;
         let capture = semctx_sql_index::capture(root).ok()?;
         index_record::validate_change_scope(&git.1, &capture).ok()?;

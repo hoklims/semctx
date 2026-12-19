@@ -244,17 +244,19 @@ fn plan_fresh_inner(root: &Path, polyglot: bool) -> Option<(Value, i32)> {
         }
         Ok(_) => {
             let contents = read_regular(&gitignore, 1024 * 1024).ok()?;
-            if gitignore::compute_gitignore(&contents).1 {
-                "update"
+            let changed = if polyglot {
+                gitignore::compute_gitignore_preserving_ignore_all(&contents).1
             } else {
-                "present"
-            }
+                gitignore::compute_gitignore(&contents).1
+            };
+            if changed { "update" } else { "present" }
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => "create",
         Err(_) => return None,
     };
     let discovery = discover_with_polyglot(root, polyglot).ok()?;
-    let projection = selection_with_polyglot(&discovery, polyglot);
+    let has_cargo = polyglot && !crate::init::workspaces::detect(root).cargo.is_empty();
+    let projection = selection_with_polyglot(&discovery, polyglot, has_cargo);
     let paths = templates()?
         .into_iter()
         .map(|(name, _)| format!(".semctx/semantic/{name}"))
@@ -288,18 +290,27 @@ fn plan_fresh_inner(root: &Path, polyglot: bool) -> Option<(Value, i32)> {
 }
 
 fn selection(discovery: &DiscoveryObservation) -> Value {
-    selection_with_polyglot(discovery, false)
+    selection_with_polyglot(discovery, false, false)
 }
 
-fn selection_with_polyglot(discovery: &DiscoveryObservation, polyglot: bool) -> Value {
+fn selection_with_polyglot(
+    discovery: &DiscoveryObservation,
+    polyglot: bool,
+    include_rust: bool,
+) -> Value {
     summarize_setup_selection(
         &SetupSelectionConfig {
             version: if polyglot { 2 } else { 1 },
             languages: if polyglot {
-                ["typescript", "python", "markdown", "sql"]
-                    .into_iter()
-                    .map(|language| (language.to_owned(), "on".to_owned()))
-                    .collect()
+                let mut langs: std::collections::HashMap<String, String> =
+                    ["typescript", "python", "markdown", "sql"]
+                        .into_iter()
+                        .map(|language| (language.to_owned(), "on".to_owned()))
+                        .collect();
+                if include_rust {
+                    langs.insert("rust".to_owned(), "on".to_owned());
+                }
+                langs
             } else {
                 Default::default()
             },

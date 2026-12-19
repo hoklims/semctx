@@ -295,6 +295,18 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         _ => return None,
     };
     let root = root_path.as_path();
+    #[cfg(all(feature = "native-only", any(unix, windows)))]
+    if !sql_v2
+        && !windows_plain_sql_v2
+        && !cfg!(any(
+            feature = "sql-v2-ordinary-record-preview",
+            feature = "sql-v2-windows-ordinary-first-record-preview",
+            feature = "sql-v2-windows-ordinary-repeat-record-preview"
+        ))
+        && crate::index_repository::is_v2_config(root)
+    {
+        return None;
+    }
     let workers = match parsed.flag_string("workers") {
         Some("auto") => json!("auto"),
         Some(value) => json!(
@@ -306,6 +318,13 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         None if parsed.flags().iter().any(|(name, _)| *name == "workers") => return None,
         None => json!(1),
     };
+    if !record
+        && !sql_v2
+        && !windows_plain_sql_v2
+        && semctx_sql_index::legacy_sql_excluded_by_typescript(root)
+    {
+        return None;
+    }
     let destination = root.join(Path::new(STATE_PATH).components().collect::<PathBuf>());
     let baseline = Baseline::capture(root)?;
     let first_generation = matches!(baseline, Baseline::Absent)

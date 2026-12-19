@@ -16,6 +16,47 @@ thread_local! {
     static INHERIT_PROCESS_GROUP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Captures the current thread's isolated process-group inheritance mode so
+/// scoped worker threads inherit the same setting without weakening leader
+/// verification.
+#[derive(Clone, Copy)]
+pub struct ProcessGroupContext {
+    #[cfg(unix)]
+    inherit: bool,
+}
+
+impl ProcessGroupContext {
+    pub fn current() -> Self {
+        Self {
+            #[cfg(unix)]
+            inherit: INHERIT_PROCESS_GROUP.with(std::cell::Cell::get),
+        }
+    }
+
+    pub fn run<T>(self, operation: impl FnOnce() -> T) -> T {
+        #[cfg(unix)]
+        {
+            if !self.inherit {
+                return operation();
+            }
+            struct Restore<'a>(&'a std::cell::Cell<bool>, bool);
+            impl Drop for Restore<'_> {
+                fn drop(&mut self) {
+                    self.0.set(self.1);
+                }
+            }
+            INHERIT_PROCESS_GROUP.with(|mode| {
+                let _restore = Restore(mode, mode.replace(true));
+                operation()
+            })
+        }
+        #[cfg(windows)]
+        {
+            operation()
+        }
+    }
+}
+
 pub fn within_isolated_process_group<T>(operation: impl FnOnce() -> T) -> io::Result<T> {
     #[cfg(unix)]
     {
@@ -41,7 +82,8 @@ pub fn within_isolated_process_group<T>(operation: impl FnOnce() -> T) -> io::Re
     }
 }
 
-const GIT_TIMEOUT: Duration = Duration::from_secs(5);
+pub const DEFAULT_GIT_TIMEOUT: Duration = Duration::from_secs(30);
+const GIT_TIMEOUT: Duration = DEFAULT_GIT_TIMEOUT;
 
 // A successful Git command can warn about a future checkout conversion.
 // Callers still decide which commands and results may carry this warning.
@@ -729,5 +771,38 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    }
+
+    #[test]
+    fn process_group_context_propagates_across_scoped_threads() {
+        let context = ProcessGroupContext::current();
+        let observed = std::thread::scope(|scope| {
+            scope
+                .spawn(|| context.run(ProcessGroupContext::current))
+                .join()
+                .unwrap()
+        });
+        #[cfg(unix)]
+        {
+            assert_eq!(observed.inherit, context.inherit);
+            let inherited = ProcessGroupContext { inherit: true };
+            let (inside, after) = std::thread::scope(|scope| {
+                scope
+                    .spawn(|| {
+                        let inside =
+                            inherited.run(|| INHERIT_PROCESS_GROUP.with(std::cell::Cell::get));
+                        let after = INHERIT_PROCESS_GROUP.with(std::cell::Cell::get);
+                        (inside, after)
+                    })
+                    .join()
+                    .unwrap()
+            });
+            assert!(inside);
+            assert!(!after);
+        }
+        #[cfg(windows)]
+        {
+            let _ = observed;
+        }
     }
 }

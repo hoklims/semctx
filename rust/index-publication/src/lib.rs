@@ -127,6 +127,7 @@ mod git_capture;
 mod plane_a;
 pub use git_capture::{
     IndexGitState, capture_index_git_state, capture_index_git_state_during_publication,
+    capture_index_git_status,
 };
 mod publication;
 pub use plane_a::{
