@@ -247,7 +247,8 @@ fn append_setup_declared_js_ts(
 }
 
 /// Compile a workspace `include`/`exclude` glob into a full-path regex matching
-/// normalized `/` relative paths (supporting `*`, `**`, `**/`, `?`, and `{a,b}`).
+/// normalized `/` relative paths (supporting `*`, `**`, `**/`, `?`, `[...]`,
+/// and `{a,b}`).
 pub(crate) fn compile_glob(pattern: &str) -> Option<regex::Regex> {
     let normalized = pattern.replace('\\', "/");
     let mut regex = String::from("^");
@@ -279,6 +280,14 @@ fn append_glob_regex(pattern: &str, out: &mut String) {
                 out.push_str("[^/]");
                 index += 1;
             }
+            b'[' => {
+                if let Some(end) = append_char_class(pattern, index, out) {
+                    index = end + 1;
+                } else {
+                    out.push_str("\\[");
+                    index += 1;
+                }
+            }
             b'{' => {
                 if let Some((alternatives, end)) = split_brace_group(pattern, index) {
                     append_brace_alternatives(&alternatives, out);
@@ -303,6 +312,65 @@ fn append_glob_regex(pattern: &str, out: &mut String) {
     }
 }
 
+fn append_char_class(pattern: &str, open: usize, out: &mut String) -> Option<usize> {
+    let bytes = pattern.as_bytes();
+    let mut cursor = open + 1;
+    let negated = matches!(bytes.get(cursor), Some(b'!' | b'^'));
+    if negated {
+        cursor += 1;
+    }
+    let body_start = cursor;
+    let mut end = None;
+    let mut scan = cursor;
+    while scan < bytes.len() {
+        let ch = pattern[scan..].chars().next()?;
+        if ch == ']' && scan > body_start {
+            end = Some(scan);
+            break;
+        }
+        scan += ch.len_utf8();
+    }
+    let close = end?;
+    let body = &pattern[body_start..close];
+    if body.is_empty() {
+        return None;
+    }
+    // Positive character classes must not match path separators; negated classes
+    // exclude `/` as well so `[!a]` never crosses a directory boundary.
+    if !negated && body.contains('/') {
+        let filtered: String = body.chars().filter(|ch| *ch != '/').collect();
+        if filtered.is_empty() {
+            return None;
+        }
+        out.push('[');
+        push_escaped_char_class_body(&filtered, out);
+        out.push(']');
+        return Some(close);
+    }
+    out.push('[');
+    if negated {
+        out.push_str("^/");
+    }
+    push_escaped_char_class_body(body, out);
+    out.push(']');
+    Some(close)
+}
+
+fn push_escaped_char_class_body(body: &str, out: &mut String) {
+    for (idx, ch) in body.char_indices() {
+        match ch {
+            '\\' | '[' | ']' | '&' | '~' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            '^' if idx == 0 => {
+                out.push_str("\\^");
+            }
+            _ => out.push(ch),
+        }
+    }
+}
+
 fn append_brace_alternatives(alternatives: &[&str], out: &mut String) {
     out.push_str("(?:");
     for (alt_index, alt) in alternatives.iter().enumerate() {
@@ -316,11 +384,26 @@ fn append_brace_alternatives(alternatives: &[&str], out: &mut String) {
 
 fn split_brace_group(pattern: &str, open: usize) -> Option<(Vec<&str>, usize)> {
     let mut depth = 0usize;
+    let mut in_class = false;
+    let mut class_body_start = 0usize;
     let mut start = open + 1;
     let mut alternatives = Vec::new();
     for (offset, ch) in pattern[open..].char_indices() {
         let idx = open + offset;
+        if in_class {
+            if ch == ']' && idx > class_body_start {
+                in_class = false;
+            }
+            continue;
+        }
         match ch {
+            '[' => {
+                in_class = true;
+                class_body_start = idx + 1;
+                if matches!(pattern.as_bytes().get(class_body_start), Some(b'!' | b'^')) {
+                    class_body_start += 1;
+                }
+            }
             '{' => depth += 1,
             '}' => {
                 depth = depth.checked_sub(1)?;
@@ -829,5 +912,31 @@ mod tests {
                 "src/**/*.ts".to_owned()
             ]
         );
+    }
+
+    #[test]
+    fn compile_glob_supports_character_classes_and_escapes_literals() {
+        let include = compile_glob("packages/[ab]/src/**/*.{ts,tsx}").unwrap();
+        assert!(include.is_match("packages/a/src/index.ts"));
+        assert!(include.is_match("packages/b/src/nested/view.tsx"));
+        assert!(!include.is_match("packages/c/src/index.ts"));
+        assert!(!include.is_match("packages/[ab]/src/index.ts"));
+
+        let range = compile_glob("packages/[a-c]/src/?.ts").unwrap();
+        assert!(range.is_match("packages/b/src/x.ts"));
+        assert!(!range.is_match("packages/d/src/x.ts"));
+        assert!(!range.is_match("packages/b/src/xy.ts"));
+
+        let negated = compile_glob("packages/[!a]/src/*.ts").unwrap();
+        assert!(negated.is_match("packages/b/src/app.ts"));
+        assert!(!negated.is_match("packages/a/src/app.ts"));
+        assert!(!negated.is_match("packages///src/app.ts"));
+
+        let brace_with_class = compile_glob("packages/{[a,b],core}/src/*.ts").unwrap();
+        assert!(brace_with_class.is_match("packages/a/src/index.ts"));
+        assert!(brace_with_class.is_match("packages/core/src/index.ts"));
+
+        let literal_unclosed = compile_glob("packages/[unclosed/src/a+b(1).ts").unwrap();
+        assert!(literal_unclosed.is_match("packages/[unclosed/src/a+b(1).ts"));
     }
 }
