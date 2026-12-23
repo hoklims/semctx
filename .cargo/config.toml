@@ -1,3 +1,6 @@
+[alias]
+xtask = "run --manifest-path tools/gates/Cargo.toml --locked --"
+
 [build]
 target-dir = "target.noindex"
 jobs = 6

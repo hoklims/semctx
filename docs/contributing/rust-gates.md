@@ -247,18 +247,19 @@ compilation enabled and `strip` disabled.
   - On native Windows outside CI, set `RUSTC_WRAPPER=""` because the Unix wrapper relies on POSIX
     `flock`.
 - **APFS Copy-on-Write worktree seeding** (`bun run worktree:setup` or `bun run rust:seed`):
-  runs `scripts/seed-rust-target.py`, which clones `target.noindex/debug` (plus `.rustc_info.json`
-  and `CACHEDIR.TAG`) with `cp -cpR` from the closest compatible sibling worktree that has a
-  completed `semctx` fingerprint (`dep-*`), holds a non-blocking shared lock on the source
-  `.cargo-lock`, aligns file/directory `mtime`s against Git state so only the diff recompiles, and
-  never fails setup (`SEMCTX_SEED_TARGET=0` disables; inactive in CI and outside macOS APFS).
-- **Artifact retention** (`bun run rust:prune` or `python3 scripts/prune-rust-target.py`):
-  supports `--keep-newest` (follows Cargo's fingerprint graph), `--cap-gb <N>` (LRU cap on
-  `incremental/`, default `4`), `--max-age-days <N>`, `--all-worktrees`, and `--dry-run`, skipping
-  profiles with an active `.cargo-lock`. `scripts/cargo-pruned.sh` optionally runs `--keep-newest`
-  after a successful build or `--max-age-days 7` after a failure.
+  runs `semctx-gates seed-target` (built in `${SEMCTX_STATE_DIR:-~/.semctx/state}/xtask-target` so
+  it never creates or locks `<worktree>/target.noindex/debug`), which clones `target.noindex/debug`
+  (plus `.rustc_info.json` and `CACHEDIR.TAG`) with `cp -cpR` from the closest compatible sibling
+  worktree that has a completed `semctx` fingerprint (`dep-*`), holds a non-blocking shared lock on
+  the source `.cargo-lock`, aligns file/directory `mtime`s against Git state so only the diff
+  recompiles, and never fails setup (`SEMCTX_SEED_TARGET=0` disables; inactive in CI and outside
+  macOS APFS).
+- **Artifact retention** (`bun run rust:prune`, or `cargo xtask prune-target` with an external
+  `CARGO_TARGET_DIR`): runs `semctx-gates prune-target` with `--keep-newest` (follows Cargo's
+  fingerprint graph), `--cap-gb <N>` (LRU cap on `incremental/`, default `4`), `--max-age-days <N>`,
+  `--all-worktrees`, and `--dry-run`, skipping profiles with an active `.cargo-lock`.
 - **Git hooks** (`.githooks/pre-commit`, `.githooks/pre-push`): opt-in via
-  `bash scripts/worktree-setup.sh --install-hooks`. `pre-commit` runs whitespace/conflict checks
+  `git config --local core.hooksPath .githooks`. `pre-commit` runs whitespace/conflict checks
   and `cargo fmt --check` only for manifests with staged `.rs` files; `pre-push` performs no
   compilation.
 

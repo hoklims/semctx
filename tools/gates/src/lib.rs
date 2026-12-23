@@ -3,6 +3,7 @@ pub mod plan;
 pub mod process;
 pub mod receipt;
 pub mod rust_workspace;
+pub mod worktree_ops;
 
 pub type Result<T> = std::result::Result<T, String>;
 

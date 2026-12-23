@@ -30,7 +30,9 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) before changing this repository.
   `cargo clippy --manifest-path <manifest> --locked --all-targets -- -D warnings`.
 - New macOS APFS worktrees can be Copy-on-Write seeded from a sibling worktree via
   `bun run worktree:setup` (or `bun run rust:seed`), and stale artifacts pruned via
-  `bun run rust:prune` (`python3 scripts/prune-rust-target.py --keep-newest --cap-gb 4`).
+  `bun run rust:prune` (`tools/gates` subcommands `seed-target` and `prune-target`, built in
+  `${SEMCTX_STATE_DIR:-~/.semctx/state}/xtask-target` so they never lock `target.noindex`; also
+  available via `cargo xtask`).
 - Override switches (wrapper is automatically inactive when `CI` is set):
   `SEMCTX_SEED_TARGET=0`, `SEMCTX_SCCACHE=0`, `SEMCTX_RUSTC_SLOTS=0` (default `8`),
   `SEMCTX_STATE_DIR` (default `~/.semctx/state`), `CARGO_BUILD_JOBS`, `RUSTC_WRAPPER=""`.
