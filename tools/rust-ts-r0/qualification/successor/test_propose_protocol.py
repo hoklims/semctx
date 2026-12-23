@@ -309,7 +309,7 @@ class ProposalTests(unittest.TestCase):
                          {name: row["after"]["sha256"] for name, row in self.rows.items()})
         for path in ("packages/rust-analyzer/vendor/tree-sitter-rust.wasm",
                      "packages/core/src/config-defaults-v1.json", "package.json", "bun.lock",
-                     "rust/app/Cargo.lock", "rust-toolchain.toml", "tools/gates/Cargo.toml",
+                     "rust/Cargo.lock", "rust-toolchain.toml", "tools/gates/Cargo.toml",
                      p.QUALIFICATION + "suite_replay.rs", p.NATIVE + "tests/unit/received_ownership.rs",
                      p.QUALIFICATION + "supplement/runtime-manifest.json"):
             self.assertIn(path, members)

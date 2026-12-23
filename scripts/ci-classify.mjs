@@ -27,6 +27,8 @@ const FULL_TRIGGER_EXACT = new Set([
   "scripts/ci-rust-product-test.mjs",
   "scripts/ci-run-os-boundaries.mjs",
   "rust-toolchain.toml",
+  "rust/Cargo.toml",
+  "rust/Cargo.lock",
   "clippy.toml",
   "package.json",
   "bun.lock",
@@ -40,6 +42,8 @@ const WINDOWS_PR_TRIGGER_EXACT = new Set([
   "scripts/ci-rust-product-test.mjs",
   "scripts/ci-run-os-boundaries.mjs",
   "rust-toolchain.toml",
+  "rust/Cargo.toml",
+  "rust/Cargo.lock",
   "rust/app/src/anchored_local_read.rs",
   "rust/app/src/cli_control/input_file.rs",
   "rust/app/src/cli_control/bind_scope.rs",
@@ -72,6 +76,8 @@ const WINDOWS_PR_TRIGGER_PREFIXES = [
 ];
 
 const NATIVE_PREVIEW_TRIGGER_EXACT = new Set([
+  "rust/Cargo.toml",
+  "rust/Cargo.lock",
   "rust/app/src/index_repository/backend.rs",
   "rust/app/tests/mcp_native_preview.rs",
   ".github/workflows/native-analysis-comparison.yml",

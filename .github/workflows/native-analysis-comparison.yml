@@ -94,13 +94,13 @@ jobs:
           cargo +1.95.0 build --release --locked --manifest-path rust/app/Cargo.toml --features "$app_features" --bin semctx
           # Reuse the CLI target directory to avoid rebuilding Wasmtime for each test binary.
           cargo +1.95.0 test --release --locked --manifest-path rust/app/Cargo.toml --features "$app_features" --bin semctx --test task_create --test change_lists --test change_inspect -- --test-threads=3
-          cargo +1.95.0 test --release --locked --manifest-path rust/typescript-index/Cargo.toml --target-dir rust/app/target --features partial-rust --lib --test preview_protocol -- --test-threads=3
-          cargo +1.95.0 test --release --locked --manifest-path rust/rust-extract/Cargo.toml --target-dir rust/app/target --package semctx-rust-extract --features pinned-wasm --lib --test frozen_input --test recorded_extraction -- --test-threads=3
-          cargo +1.95.0 test --release --locked --manifest-path rust/context-pack/Cargo.toml --target-dir rust/app/target --lib
+          cargo +1.95.0 test --release --locked --manifest-path rust/typescript-index/Cargo.toml --target-dir rust/target --features partial-rust --lib --test preview_protocol -- --test-threads=3
+          cargo +1.95.0 test --release --locked --manifest-path rust/rust-extract/Cargo.toml --target-dir rust/target --package semctx-rust-extract --features pinned-wasm --lib --test frozen_input --test recorded_extraction -- --test-threads=3
+          cargo +1.95.0 test --release --locked --manifest-path rust/context-pack/Cargo.toml --target-dir rust/target --lib
       - name: Exercise CLI and MCP in a new Rust-only bundle
         run: |
           set -euo pipefail
-          cargo +1.95.0 build --release --locked --manifest-path tools/qualification/Cargo.toml --target-dir rust/app/target --bin semctx-qualification
+          cargo +1.95.0 build --release --locked --manifest-path tools/qualification/Cargo.toml --target-dir rust/target --bin semctx-qualification
           python -B rust/typescript-index/examples/qualify_bundle.py "$TARGET" "$RUNNER_TEMP/rehearsal"
       - name: Check the preview index against the rehearsed bundle
         env:
@@ -120,7 +120,7 @@ jobs:
           ext=""
           if [[ "$RUNNER_OS" == Windows ]]; then ext=".exe"; fi
           python -B rust/typescript-index/examples/check_ordinary.py --volume \
-            --native-cli "rust/app/target/release/semctx$ext" \
+            --native-cli "rust/target/release/semctx$ext" \
             "$RUNNER_TEMP/reference/bin/semctx$ext" "$RUNNER_TEMP/observations"
       - name: Compare both SQLite stores on the complete checked-out Semctx revision
         run: |
@@ -128,7 +128,7 @@ jobs:
           ext=""
           if [[ "$RUNNER_OS" == Windows ]]; then ext=".exe"; fi
           python -B rust/typescript-index/examples/check_self.py \
-            "$RUNNER_TEMP/reference/bin/semctx$ext" "rust/app/target/release/semctx$ext" \
+            "$RUNNER_TEMP/reference/bin/semctx$ext" "rust/target/release/semctx$ext" \
             "$RUNNER_TEMP/observations/self"
       - name: Summarize navigation, refusals and end-to-end timings
         run: |

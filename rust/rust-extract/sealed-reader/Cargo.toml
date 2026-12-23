@@ -1,9 +1,9 @@
 [package]
 name = "semctx-rust-markdown-observe"
-version = "0.1.0"
-edition = "2024"
-rust-version = "1.95"
-publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
 
 [features]
 sealed-recorded-reader = ["sealed-reader", "dep:semctx-verify-diff"]
@@ -28,25 +28,25 @@ name = "semctx-rust-markdown-observe"
 required-features = ["sealed-reader"]
 
 [dependencies]
-context-scoring = { path = "../../context-scoring", optional = true }
-semctx-canonical = { path = "../../canonical-json", optional = true }
-semctx-config-projection = { path = "../../config-projection", optional = true }
-semctx-git-observation = { path = "../../git-observation", optional = true }
-semctx-index-publication = { path = "../../index-publication" }
-semctx-index-write = { path = "../../index-write", optional = true }
-semctx-verify-diff = { path = "../../verify-diff", optional = true }
-semctx-index-snapshot = { path = "../../index-snapshot" }
-semctx-markdown-index = { path = "../../markdown-index", optional = true }
-semctx-rust-extract = { path = "..", features = ["pinned-wasm"], optional = true }
-semctx-verification-state-native = { path = "../../verification-state", optional = true }
-semver = { version = "=1.0.28", optional = true }
-serde_json = { version = "=1.0.151", features = ["preserve_order"] }
-sha2 = { version = "=0.10.9", optional = true }
-time = { version = "=0.3.47", features = ["parsing", "macros"], optional = true }
-toml = { version = "=1.2.3", optional = true }
-unicode-normalization = { version = "=0.1.26", optional = true }
+context-scoring = { workspace = true, optional = true }
+semctx-canonical = { workspace = true, optional = true }
+semctx-config-projection = { workspace = true, optional = true }
+semctx-git-observation = { workspace = true, optional = true }
+semctx-index-publication.workspace = true
+semctx-index-write = { workspace = true, optional = true }
+semctx-verify-diff = { workspace = true, optional = true }
+semctx-index-snapshot.workspace = true
+semctx-markdown-index = { workspace = true, optional = true }
+semctx-rust-extract = { workspace = true, features = ["pinned-wasm"], optional = true }
+semctx-verification-state-native = { workspace = true, optional = true }
+semver = { workspace = true, optional = true }
+serde_json = { workspace = true, features = ["preserve_order"] }
+sha2 = { workspace = true, optional = true }
+time = { workspace = true, features = ["parsing", "macros"], optional = true }
+toml = { workspace = true, optional = true }
+unicode-normalization = { workspace = true, optional = true }
 
 [dev-dependencies]
-semctx-index-write = { path = "../../index-write" }
-rusqlite = { version = "0.38", features = ["bundled"] }
-tempfile = "=3.27.0"
+semctx-index-write.workspace = true
+rusqlite = { workspace = true, default-features = true, features = ["bundled"] }
+tempfile.workspace = true

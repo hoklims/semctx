@@ -22,11 +22,11 @@ $env:SEMCTX_PINNED_RUST_BUILD_INPUT = (Resolve-Path 'packages/rust-analyzer/vend
 cargo +1.95.0 build --release --locked --manifest-path tools/rust-ts-r0/Cargo.toml --bin semctx-r0-probe
 $env:SEMCTX_NATIVE_COMPILER_SHA256 = (Get-FileHash -LiteralPath 'tools/rust-ts-r0/target/release/semctx-r0-probe.exe').Hash.ToLowerInvariant()
 cargo +1.95.0 build --release --locked --manifest-path rust/app/Cargo.toml --features distribution-windows,native-analysis-preview --bin semctx
-cargo +1.95.0 build --release --locked --manifest-path tools/qualification/Cargo.toml --target-dir rust/app/target --bin semctx-qualification
+cargo +1.95.0 build --release --locked --manifest-path tools/qualification/Cargo.toml --target-dir rust/target --bin semctx-qualification
 python -B rust/typescript-index/examples/qualify_bundle.py win32-x64 C:\work\rehearsal
 $env:SEMCTX_PREVIEW_TEST_BUNDLE = 'C:\work\rehearsal\bin'
 cargo +1.95.0 test --release --locked --manifest-path rust/app/Cargo.toml --features distribution-windows,native-analysis-preview --test index_repository verify::native_preview:: -- --test-threads=3
-python -B rust/typescript-index/examples/check_ordinary.py --volume --native-cli rust/app/target/release/semctx.exe C:\reference\bin\semctx.exe C:\work\comparison
+python -B rust/typescript-index/examples/check_ordinary.py --volume --native-cli rust/target/release/semctx.exe C:\reference\bin\semctx.exe C:\work\comparison
 ```
 
 On Linux, export `SEMCTX_PINNED_RUST_BUILD_INPUT` with the absolute

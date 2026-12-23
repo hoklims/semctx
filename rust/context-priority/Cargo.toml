@@ -1,13 +1,13 @@
 [package]
 name = "context-priority"
-version = "0.1.0"
-edition = "2024"
-rust-version = "1.95"
-publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
 
 [dependencies]
-context-scoring = { path = "../context-scoring" }
-serde = { version = "1", features = ["derive"] }
+context-scoring.workspace = true
+serde = { workspace = true, features = ["derive"] }
 
 [dev-dependencies]
-serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order"] }

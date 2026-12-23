@@ -88,7 +88,7 @@ def rehearse(target, output):
     if output.is_relative_to(ROOT):
         raise ValueError("use a new rehearsal directory outside the checkout")
     output.mkdir(parents=True)
-    release = ROOT / "rust/app/target/release"
+    release = ROOT / "rust/target/release"
     directory = output / "bin"
     source = release / ("semctx" + SUFFIX)
     cli = stage(directory, source, source)

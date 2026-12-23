@@ -8,7 +8,12 @@ import {
   isValidPath,
   isWindowsTriggerPath,
 } from "../ci-classify.mjs";
-import { hasPositiveLibtestSummary, privateFeatureSuites } from "../ci-rust-product-test.mjs";
+import {
+  hasPositiveLibtestSummary,
+  matchesScope,
+  privateFeatureSuites,
+  selectWorkspaceMembers,
+} from "../ci-rust-product-test.mjs";
 import { readOsBoundaryTests } from "../ci-run-os-boundaries.mjs";
 
 const repoRoot = resolve(import.meta.dir, "../..");
@@ -312,6 +317,86 @@ describe("ci-classify", () => {
     expect(privateFeatureSuites("app").map((s) => s.label)).toEqual([
       "rust/app/Cargo.toml (semctx --features native-analysis-preview --bin semctx)",
     ]);
+  });
+
+  test("filters Cargo workspace members by scope and refuses untracked manifests or locks", () => {
+    const fakeRoot = "/repo";
+    const meta = {
+      workspace_root: `${fakeRoot}/rust`,
+      workspace_members: ["id-app", "id-lib-a", "id-lib-b"],
+      packages: [
+        { id: "id-app", name: "semctx", manifest_path: `${fakeRoot}/rust/app/Cargo.toml` },
+        { id: "id-lib-a", name: "semctx-canonical", manifest_path: `${fakeRoot}/rust/canonical-json/Cargo.toml` },
+        { id: "id-lib-b", name: "semctx-verify-diff", manifest_path: `${fakeRoot}/rust/verify-diff/Cargo.toml` },
+      ],
+    };
+    const tracked = new Set([
+      "rust/Cargo.toml",
+      "rust/Cargo.lock",
+      "rust/app/Cargo.toml",
+      "rust/canonical-json/Cargo.toml",
+      "rust/verify-diff/Cargo.toml",
+    ]);
+
+    expect(selectWorkspaceMembers(meta, fakeRoot, "app", tracked)).toEqual({
+      wsManifest: "rust/Cargo.toml",
+      members: ["semctx"],
+      covered: [
+        "rust/Cargo.toml",
+        "rust/app/Cargo.toml",
+        "rust/canonical-json/Cargo.toml",
+        "rust/verify-diff/Cargo.toml",
+      ],
+    });
+    expect(selectWorkspaceMembers(meta, fakeRoot, "crates", tracked).members).toEqual([
+      "semctx-canonical",
+      "semctx-verify-diff",
+    ]);
+    expect(selectWorkspaceMembers(meta, fakeRoot, "all", tracked).members).toEqual([
+      "semctx",
+      "semctx-canonical",
+      "semctx-verify-diff",
+    ]);
+    expect(matchesScope("tools/gates/Cargo.toml", "all")).toBe(false);
+    expect(() => matchesScope("rust/app/Cargo.toml", "unknown")).toThrow("unsupported scope");
+
+    const missingLock = new Set(tracked);
+    missingLock.delete("rust/Cargo.lock");
+    expect(() => selectWorkspaceMembers(meta, fakeRoot, "app", missingLock)).toThrow(
+      "workspace manifest or lock is untracked",
+    );
+
+    const untrackedMember = new Set(tracked);
+    untrackedMember.delete("rust/verify-diff/Cargo.toml");
+    expect(() => selectWorkspaceMembers(meta, fakeRoot, "crates", untrackedMember)).toThrow(
+      "workspace member manifest is untracked",
+    );
+
+    const nestedMeta = {
+      workspace_root: `${fakeRoot}/rust/excluded-sub`,
+      workspace_members: ["id-sub"],
+      packages: [
+        { id: "id-sub", name: "excluded-sub", manifest_path: `${fakeRoot}/rust/excluded-sub/Cargo.toml` },
+      ],
+    };
+    const nestedTracked = new Set([
+      "rust/Cargo.toml",
+      "rust/Cargo.lock",
+      "rust/excluded-sub/Cargo.toml",
+    ]);
+    expect(() => selectWorkspaceMembers(nestedMeta, fakeRoot, "crates", nestedTracked)).toThrow(
+      "workspace manifest or lock is untracked",
+    );
+
+    for (const rootRustFile of ["rust/Cargo.toml", "rust/Cargo.lock"]) {
+      const plan = classifyChanges({ event: "pull_request", paths: [rootRustFile] });
+      expect(plan.mode).toBe("full");
+      expect(plan.os_matrix).toEqual(["ubuntu-latest", "windows-latest"]);
+      expect(plan.run_rust_product).toBe(true);
+      expect(plan.run_native_qualify).toBe(true);
+      expect(plan.run_bun).toBe(true);
+      expect(plan.run_native_preview).toBe(true);
+    }
   });
 
   test("CLI skips git diff resolution for push events even when base commit is absent locally", () => {

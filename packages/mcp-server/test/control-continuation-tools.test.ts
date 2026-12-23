@@ -44,7 +44,7 @@ async function ensurePackagedNativeRuntime(): Promise<void> {
     [resolve(repoRoot, "plugins/semctx-control/dist/bin"), "semctx-mcp"],
     [resolve(repoRoot, "plugins/semctx-control/dist"), "semctx-mcp"],
     [resolve(repoRoot, "apps/cli/dist/bin"), "semctx-mcp"],
-    [resolve(repoRoot, "rust/app/target/release"), "semctx"],
+    [resolve(repoRoot, "rust/target/release"), "semctx"],
   ] as const;
   for (const [directory, executable] of candidates) {
     if (!existsSync(join(directory, `${executable}${exeSuffix}`))) continue;

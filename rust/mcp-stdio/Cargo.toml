@@ -1,10 +1,10 @@
 [package]
 name = "semctx-mcp-stdio"
-version = "0.1.0"
-edition = "2024"
-rust-version = "1.95"
-publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
 
 [dependencies]
-serde_json = { version = "=1.0.151", features = ["preserve_order", "raw_value"] }
-url = "2"
+serde_json = { workspace = true, features = ["preserve_order", "raw_value"] }
+url.workspace = true
