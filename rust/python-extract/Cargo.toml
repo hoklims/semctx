@@ -1,30 +1,30 @@
 [package]
 name = "semctx-python-extract"
-version = "0.1.0"
-edition = "2024"
-rust-version = "1.95"
-publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
 
 [dependencies]
-tree-sitter = "=0.27.1"
-tree-sitter-python = "=0.25.0"
-serde = { version = "1", features = ["derive"] }
-regex = "=1.13.2"
-rquickjs = { version = "=0.11.0", default-features = false, features = ["std", "loader"], optional = true }
-serde_json = "1"
+tree-sitter.workspace = true
+tree-sitter-python.workspace = true
+serde = { workspace = true, features = ["derive"] }
+regex.workspace = true
+rquickjs = { workspace = true, features = ["std", "loader"], optional = true }
+serde_json.workspace = true
 
-semctx-canonical = { path = "../canonical-json" }
-semctx-config-projection = { path = "../config-projection" }
-sha2 = "0.10"
+semctx-canonical.workspace = true
+semctx-config-projection.workspace = true
+sha2.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs"] }
+rustix = { workspace = true, features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "=0.61.2", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 
 [target.'cfg(windows)'.dev-dependencies]
-tempfile = "3"
+tempfile.workspace = true
 
 [features]
 pinned-lezer = ["dep:rquickjs"]
@@ -36,4 +36,4 @@ name = "mixed-source-proof-witness"
 required-features = ["mixed-source-proof-witness"]
 
 [build-dependencies]
-sha2 = "=0.10.9"
+sha2.workspace = true

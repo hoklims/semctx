@@ -25,12 +25,40 @@ function hasTrackedAncestorLock(root, manifestPath, tracked) {
   return false;
 }
 
-function matchesScope(manifest, scope) {
+export function matchesScope(manifest, scope) {
   if (manifest.startsWith("tools/")) return false;
   if (scope === "app") return manifest === "rust/app/Cargo.toml";
   if (scope === "crates") return manifest !== "rust/app/Cargo.toml";
   if (scope === "all") return true;
   throw new Error(`unsupported scope: ${scope}`);
+}
+
+export function selectWorkspaceMembers(meta, root, scope, tracked) {
+  const wsRoot = resolve(meta.workspace_root);
+  const wsManifest = relative(root, resolve(wsRoot, "Cargo.toml")).replaceAll("\\", "/");
+  const wsLock = relative(root, resolve(wsRoot, "Cargo.lock")).replaceAll("\\", "/");
+  if (!tracked.has(wsManifest) || !tracked.has(wsLock)) {
+    throw new Error(`workspace manifest or lock is untracked: ${wsManifest}`);
+  }
+  const packagesById = new Map((meta.packages ?? []).map((pkg) => [pkg.id, pkg]));
+  const covered = [wsManifest];
+  const members = [];
+  for (const memberId of meta.workspace_members ?? []) {
+    const pkg = packagesById.get(memberId);
+    if (!pkg) {
+      throw new Error(`unresolved Cargo workspace member: ${memberId}`);
+    }
+    const pkgManifest = relative(root, resolve(pkg.manifest_path)).replaceAll("\\", "/");
+    if (!tracked.has(pkgManifest)) {
+      throw new Error(`workspace member manifest is untracked: ${pkgManifest}`);
+    }
+    covered.push(pkgManifest);
+    if (matchesScope(pkgManifest, scope)) {
+      members.push(pkg.name);
+    }
+  }
+  members.sort();
+  return { wsManifest, members, covered };
 }
 
 export function hasPositiveLibtestSummary(stdout) {
@@ -123,7 +151,7 @@ if (process.argv[1]?.endsWith("ci-rust-product-test.mjs")) {
   const { scope, root } = parseArgs(process.argv.slice(2));
   const tracked = gitLsFiles(root);
   const manifests = [...tracked]
-    .filter((entry) => (entry === "Cargo.toml" || entry.endsWith("/Cargo.toml")) && matchesScope(entry, scope))
+    .filter((entry) => (entry === "Cargo.toml" || entry.endsWith("/Cargo.toml")) && !entry.startsWith("tools/"))
     .sort();
 
   if (manifests.length === 0) {
@@ -144,22 +172,18 @@ if (process.argv[1]?.endsWith("ci-rust-product-test.mjs")) {
       { cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
     );
     const meta = JSON.parse(metaOut);
-    const wsRoot = resolve(meta.workspace_root);
-    const wsManifest = relative(root, resolve(wsRoot, "Cargo.toml")).replaceAll("\\", "/");
-    if (!tracked.has(wsManifest) || !hasTrackedAncestorLock(root, wsManifest, tracked)) {
-      throw new Error(`workspace manifest or lock is untracked: ${wsManifest}`);
+    const selected = selectWorkspaceMembers(meta, root, scope, tracked);
+    for (const path of selected.covered) covered.add(path);
+    if (!covered.has(manifest)) {
+      throw new Error(`Cargo workspace does not account for ${manifest}`);
     }
-    const memberIds = new Set(meta.workspace_members ?? []);
-    const members = [];
-    for (const pkg of meta.packages ?? []) {
-      const pkgManifest = relative(root, resolve(pkg.manifest_path)).replaceAll("\\", "/");
-      covered.add(pkgManifest);
-      if (memberIds.has(pkg.id)) {
-        members.push(pkg.name);
-      }
+    if (selected.members.length > 0) {
+      workspaces.set(selected.wsManifest, selected.members);
     }
-    members.sort();
-    workspaces.set(wsManifest, members);
+  }
+
+  if (workspaces.size === 0) {
+    throw new Error(`no tracked Cargo workspace members matched scope=${scope}`);
   }
 
   let executed = 0;

@@ -149,7 +149,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             ${{ runner.temp }}/cargo-target
-          key: rust-app-${{ runner.os }}-1.95.0-${{ hashFiles('rust/app/Cargo.lock', 'bun.lock') }}
+          key: rust-app-${{ runner.os }}-1.95.0-${{ hashFiles('rust/Cargo.lock', 'bun.lock') }}
           restore-keys: rust-app-${{ runner.os }}-1.95.0-
       - run: bun install --frozen-lockfile
       - name: Execute native app tests
@@ -192,7 +192,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             ${{ runner.temp }}/cargo-target
-          key: rust-crates-${{ runner.os }}-1.95.0-${{ hashFiles('rust/*/Cargo.lock', 'examples/sample-rust-repo/Cargo.lock', 'bun.lock') }}
+          key: rust-crates-${{ runner.os }}-1.95.0-${{ hashFiles('rust/Cargo.lock', 'examples/sample-rust-repo/Cargo.lock', 'bun.lock') }}
           restore-keys: rust-crates-${{ runner.os }}-1.95.0-
       - run: bun install --frozen-lockfile
       - name: Discover and execute all native library crates
@@ -239,7 +239,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             ${{ runner.temp }}/cargo-target
-          key: native-qualify-${{ runner.os }}-1.95.0-${{ hashFiles('rust/app/Cargo.lock', 'tools/qualification/Cargo.lock', 'bun.lock') }}
+          key: native-qualify-${{ runner.os }}-1.95.0-${{ hashFiles('rust/Cargo.lock', 'tools/qualification/Cargo.lock', 'bun.lock') }}
           restore-keys: native-qualify-${{ runner.os }}-1.95.0-
       - run: bun install --frozen-lockfile
       - name: Build candidate native CLI/MCP and qualification harness
@@ -297,8 +297,8 @@ jobs:
           path: |
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            rust/app/target
-          key: bun-win-rust-1.95.0-${{ hashFiles('rust/app/Cargo.lock') }}
+            rust/target
+          key: bun-win-rust-1.95.0-${{ hashFiles('rust/Cargo.lock') }}
           restore-keys: bun-win-rust-1.95.0-
       - run: bun install --frozen-lockfile
       - name: Provision pinned Rust navigation tests

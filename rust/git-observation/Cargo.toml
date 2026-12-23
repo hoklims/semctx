@@ -1,15 +1,15 @@
 [package]
 name = "semctx-git-observation"
-version = "0.1.0"
-edition = "2024"
-rust-version = "1.95"
-publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["event", "fs", "process"] }
+rustix = { workspace = true, features = ["event", "fs", "process"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security"] }
 
 [dev-dependencies]
-tempfile = "=3.27.0"
+tempfile.workspace = true

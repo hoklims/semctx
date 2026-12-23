@@ -1,9 +1,9 @@
 [package]
 name = "semctx"
-version = "0.1.0"
-edition = "2024"
-rust-version = "1.95"
-publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
 default-run = "semctx"
 repository = "https://github.com/hoklims/semctx"
 
@@ -27,58 +27,56 @@ pkg-fmt = "zip"
 bin-dir = "bin/{ bin }{ binary-ext }"
 
 [dependencies]
-regex = "=1.13.2"
-base64 = "=0.22.1"
-semctx-index-health-projection = { path = "../index-health-projection" }
-semctx-cli-args = { path = "../cli-args" }
-semctx-canonical = { path = "../canonical-json" }
-semctx-co-change = { path = "../co-change" }
-semctx-config-projection = { path = "../config-projection" }
-semctx-context-pack = { path = "../context-pack" }
-semctx-git-observation = { path = "../git-observation" }
-semctx-index-publication = { path = "../index-publication" }
-semctx-index-snapshot = { path = "../index-snapshot" }
-semctx-index-write = { path = "../index-write" }
-semctx-sql-index = { path = "../sql-index" }
-semctx-typescript-index = { path = "../typescript-index" }
-semctx-markdown-index = { path = "../markdown-index", optional = true }
-semctx-setup-selection = { path = "../setup-selection" }
-semctx-mcp-root = { path = "../mcp-root" }
-semctx-mcp-stdio = { path = "../mcp-stdio" }
-semctx-verification-state-native = { path = "../verification-state" }
-semctx-verify-diff = { path = "../verify-diff" }
-semantic-dsl-native = { path = "../semantic-dsl-native" }
-serde = { version = "=1.0.229", features = ["derive"], optional = true }
-serde_json = { version = "=1.0.151", features = ["preserve_order", "raw_value"] }
-serde_json_canonicalizer = { version = "=0.3.2", optional = true }
-sha2 = "=0.10.9"
-time = { version = "=0.3.47", features = ["formatting", "macros"] }
-toml = { version = "=1.2.3", optional = true }
+regex.workspace = true
+base64.workspace = true
+semctx-index-health-projection.workspace = true
+semctx-cli-args.workspace = true
+semctx-canonical.workspace = true
+semctx-co-change.workspace = true
+semctx-config-projection.workspace = true
+semctx-context-pack.workspace = true
+semctx-git-observation.workspace = true
+semctx-index-publication.workspace = true
+semctx-index-snapshot.workspace = true
+semctx-index-write.workspace = true
+semctx-sql-index.workspace = true
+semctx-typescript-index.workspace = true
+semctx-markdown-index = { workspace = true, optional = true }
+semctx-setup-selection.workspace = true
+semctx-mcp-root.workspace = true
+semctx-mcp-stdio.workspace = true
+semctx-verification-state-native.workspace = true
+semctx-verify-diff.workspace = true
+semantic-dsl-native.workspace = true
+serde = { workspace = true, features = ["derive"], optional = true }
+serde_json = { workspace = true, features = ["preserve_order", "raw_value"] }
+serde_json_canonicalizer = { workspace = true, optional = true }
+sha2.workspace = true
+time = { workspace = true, features = ["formatting", "macros"] }
+toml = { workspace = true, optional = true }
 
 [target.'cfg(any(unix, windows))'.dependencies]
-getrandom = "=0.4.3"
-semctx-python-extract = { path = "../python-extract", optional = true, features = ["pinned-lezer"] }
+getrandom.workspace = true
+semctx-python-extract = { workspace = true, default-features = true, features = ["pinned-lezer"], optional = true }
 
-semctx-observed-diff = { path = "../observed-diff", optional = true }
+semctx-observed-diff = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
-semctx-rust-markdown-observe = { path = "../rust-extract/sealed-reader", optional = true, features = ["sealed-first-index"] }
-rustix = { version = "=1.1.6", features = ["fs"] }
-tempfile = "=3.27.0"
+semctx-rust-markdown-observe = { workspace = true, features = ["sealed-first-index"], optional = true }
+rustix = { workspace = true, features = ["fs"] }
+tempfile.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-semctx-rust-markdown-observe = { path = "../rust-extract/sealed-reader", optional = true, features = ["sealed-first-index"] }
-tempfile = "=3.27.0"
-windows-sys = { version = "=0.61.2", optional = true, features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_WindowsProgramming"] }
+semctx-rust-markdown-observe = { workspace = true, features = ["sealed-first-index"], optional = true }
+tempfile.workspace = true
+windows-sys = { workspace = true, features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_WindowsProgramming"], optional = true }
 
 [build-dependencies]
-serde_json = "=1.0.151"
+serde_json.workspace = true
 
 [dev-dependencies]
-rusqlite = { version = "=0.38.0", default-features = false, features = ["bundled"] }
-tempfile = "=3.27.0"
-
-[workspace]
+rusqlite = { workspace = true, features = ["bundled"] }
+tempfile.workspace = true
 
 [features]
 default = ["native-only"]

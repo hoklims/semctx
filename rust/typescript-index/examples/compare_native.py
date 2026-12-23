@@ -120,7 +120,7 @@ def stage(directory, cli, native_cli=None):
     shutil.copyfile(assets / "target/release" / ("semctx-r0-probe" + SUFFIX),
                     directory / ("semctx-r0-probe" + SUFFIX))
     if native_cli is None:
-        shutil.copyfile(ROOT / "rust/typescript-index/target/release/examples" / ("native_companion" + SUFFIX),
+        shutil.copyfile(ROOT / "rust/target/release/examples" / ("native_companion" + SUFFIX),
                         directory / ("semctx-typescript-indexer" + SUFFIX))
     for file in directory.iterdir():
         file.chmod(0o755)

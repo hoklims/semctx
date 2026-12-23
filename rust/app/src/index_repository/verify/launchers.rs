@@ -10,9 +10,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 const GENERATOR: &str = "scripts/build-plugin-runtime.ts";
-const GENERATOR_SHA: &str = "99a9eb20936d82e26ebc2c63714eb88c7339ff99d5281313e107f617b0af67b8";
-const CLI_SHA: &str = "a6a77fe61e934bc58fb5673702a66be88ce4e50bc859dd3f172b6788577b590f";
-const MCP_SHA: &str = "ed3fd95cf5102663c0d5b5bd74be4b2ee70d211b88cd6624f909916e355be706";
+const GENERATOR_SHA: &str = "21f33d197ff38a9a6684d01404af9391a5feb24969385704ccf7744826caa0e1";
+const CLI_SHA: &str = "d8cab17437f3a49fd6b6660060abc2a03d3fbfbff224364a85dada33957a4bc6";
+const MCP_SHA: &str = "4783adc2208a75184de165a0fe1194996a45840280012a6791d6de4529f80367";
 const DIRS: [&str; 2] = ["plugins/claude-code/dist", "plugins/semctx-control/dist"];
 pub(super) const PATHS: [&str; 4] = [
     "plugins/claude-code/dist/semctx.js",

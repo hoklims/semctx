@@ -1,25 +1,25 @@
 [package]
 name = "semctx-typescript-index"
-version = "0.1.0"
-edition = "2024"
-rust-version = "1.95"
-publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
 
 [features]
 partial-index = ["dep:semctx-python-extract", "dep:toml"]
 partial-rust = ["partial-index", "dep:semctx-rust-extract"]
 
 [dependencies]
-context-scoring = { path = "../context-scoring" }
-semctx-canonical = { path = "../canonical-json" }
-semctx-config-projection = { path = "../config-projection" }
-semctx-markdown-index = { path = "../markdown-index" }
-semctx-sql-index = { path = "../sql-index" }
-semctx-python-extract = { path = "../python-extract", default-features = false, optional = true }
-semctx-rust-extract = { path = "../rust-extract", features = ["pinned-wasm"], optional = true }
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
-sha2 = "=0.10.9"
-tempfile = "3"
-toml = { version = "=1.2.3", optional = true }
-unicode-normalization = "0.1"
+context-scoring.workspace = true
+semctx-canonical.workspace = true
+semctx-config-projection.workspace = true
+semctx-markdown-index.workspace = true
+semctx-sql-index.workspace = true
+semctx-python-extract = { workspace = true, optional = true }
+semctx-rust-extract = { workspace = true, features = ["pinned-wasm"], optional = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["preserve_order"] }
+sha2.workspace = true
+tempfile.workspace = true
+toml = { workspace = true, optional = true }
+unicode-normalization.workspace = true
