@@ -1,0 +1,12 @@
+{
+  "campaign_id": "c6-win2906-20261129",
+  "files": {
+    "native-review.json": "aa4d42445500d1abda82a81768e61be7205844d420d0fbffa4f9780adffa51b7",
+    "protocol.json.gz": "7673e9356d9fdc366b13419c03b04635e97c8dd1900da2166a3bf1fa72a4199e",
+    "windows-envelope.json": "22dea75cffd4ed10a7ebc39a0e96368a6a7fbb8a5ab94ae2b9cd48eec423a820"
+  },
+  "kind": "WINDOWS_R0_PUBLIC_INPUT_BUNDLE",
+  "schema_version": 1,
+  "source_head": "2906c05f2bf23dd21321a2b49c57d25e676ebba2",
+  "tooling_head": "644f6e8c175cc2b6a9431a0707e5e39a57dab63c"
+}
