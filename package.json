@@ -47,9 +47,6 @@
     "plugin:check": "bun scripts/build-plugin-runtime.ts --check",
     "cli:build": "bun scripts/build-cli-package.ts",
     "bench:index-workers": "bun scripts/benchmark-multicore-index.ts",
-    "rust:seed": "CARGO_TARGET_DIR=\"${SEMCTX_STATE_DIR:-$HOME/.semctx/state}/xtask-target\" RUSTC_WRAPPER= cargo run --manifest-path tools/gates/Cargo.toml --locked --quiet -- seed-target",
-    "rust:prune": "CARGO_TARGET_DIR=\"${SEMCTX_STATE_DIR:-$HOME/.semctx/state}/xtask-target\" RUSTC_WRAPPER= cargo run --manifest-path tools/gates/Cargo.toml --locked --quiet -- prune-target --keep-newest --cap-gb 4",
-    "worktree:setup": "bun run rust:seed && ([ -d node_modules ] || bun install --frozen-lockfile)",
     "semctx": "node apps/cli/dist/index.js"
   },
   "devDependencies": {

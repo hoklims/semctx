@@ -13,29 +13,7 @@ use std::process::{Command, Output};
 const CONFIG: &str = r#"{"version":2,"selectionMode":"globs-v1","languages":{"python":"on"},"include":["**/*.py"],"exclude":[],"docsDirs":[],"migrationsDirs":[],"testGlobs":[],"semanticProvider":"none","blockingRules":[]}"#;
 
 fn indexer_bin_dir() -> &'static Path {
-    static PAYLOAD: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
-    PAYLOAD
-        .get_or_init(|| {
-            let dir = tempfile::tempdir().unwrap();
-            let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../..")
-                .canonicalize()
-                .unwrap();
-            let built = Command::new("bun")
-                .current_dir(&repo_root)
-                .arg(repo_root.join("scripts/build-typescript-indexer.ts"))
-                .arg(dir.path())
-                .output()
-                .unwrap();
-            assert!(
-                built.status.success(),
-                "build-typescript-indexer.ts failed: {}",
-                String::from_utf8_lossy(&built.stderr)
-            );
-            fs::copy(env!("CARGO_BIN_EXE_semctx"), dir.path().join("semctx")).unwrap();
-            dir
-        })
-        .path()
+    crate::native_bin_dir()
 }
 
 fn workspace_bytes(workspace: &Path) -> BTreeMap<String, Vec<u8>> {

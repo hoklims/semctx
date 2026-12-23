@@ -348,7 +348,7 @@ test("native comparison exercises the shipping commands in an isolated Rust bund
   expect(rehearsal[0]?.["continue-on-error"]).toBeUndefined();
   expect(rehearsal[0]?.run?.trimEnd().split("\n")).toEqual([
     "set -euo pipefail",
-    "cargo +1.95.0 build --release --locked --manifest-path tools/qualification/Cargo.toml --target-dir target.noindex --bin semctx-qualification",
+    "cargo +1.95.0 build --release --locked --manifest-path tools/qualification/Cargo.toml --target-dir rust/app/target --bin semctx-qualification",
     'python -B rust/typescript-index/examples/qualify_bundle.py "$TARGET" "$RUNNER_TEMP/rehearsal"',
   ]);
   expect(commands(comparison)).toContain('app_features="$distribution,$app_features"');
@@ -362,7 +362,7 @@ test("native comparison exercises the shipping commands in an isolated Rust bund
   const lines = build[0]?.run?.trimEnd().split("\n") ?? [];
   expect(lines[0]).toBe("set -euo pipefail");
   expect(lines.filter((line) => line.includes("rust/rust-extract/Cargo.toml"))).toEqual([
-    "cargo +1.95.0 test --release --locked --manifest-path rust/rust-extract/Cargo.toml --target-dir target.noindex --package semctx-rust-extract --features pinned-wasm --lib --test frozen_input --test recorded_extraction -- --test-threads=3",
+    "cargo +1.95.0 test --release --locked --manifest-path rust/rust-extract/Cargo.toml --target-dir rust/app/target --package semctx-rust-extract --features pinned-wasm --lib --test frozen_input --test recorded_extraction -- --test-threads=3",
   ]);
 });
 

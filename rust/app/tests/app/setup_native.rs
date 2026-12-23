@@ -239,32 +239,7 @@ fn fresh_typescript_setup_outside_native_admission_leaves_workspace_untouched() 
 }
 
 fn native_bin_dir() -> &'static Path {
-    static PAYLOAD: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
-    PAYLOAD
-        .get_or_init(|| {
-            let dir = tempfile::tempdir().expect("create temporary native bin directory");
-            let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../..")
-                .canonicalize()
-                .expect("resolve repository root");
-            let built = Command::new("bun")
-                .current_dir(&repo_root)
-                .arg(repo_root.join("scripts/build-typescript-indexer.ts"))
-                .arg(dir.path())
-                .output()
-                .expect("run build-typescript-indexer.ts");
-            assert!(
-                built.status.success(),
-                "build-typescript-indexer.ts failed: {}",
-                String::from_utf8_lossy(&built.stderr)
-            );
-            let target = dir
-                .path()
-                .join(format!("semctx{}", std::env::consts::EXE_SUFFIX));
-            fs::copy(env!("CARGO_BIN_EXE_semctx"), &target).expect("copy semctx binary");
-            dir
-        })
-        .path()
+    crate::native_bin_dir()
 }
 
 fn path_without_bun(bin_dir: &Path) -> std::ffi::OsString {

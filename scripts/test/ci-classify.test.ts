@@ -239,8 +239,6 @@ describe("ci-classify", () => {
       { event: "push", paths: ["README.md"] },
       { event: "workflow_dispatch", paths: [] },
       { event: "pull_request", paths: [".github/workflows/ci.yml"] },
-      { event: "pull_request", paths: [".cargo/config.toml"] },
-      { event: "pull_request", paths: ["scripts/rustc-wrapper"] },
       { event: "pull_request", paths: ["rust-toolchain.toml"] },
     ]) {
       const plan = classifyChanges(input);

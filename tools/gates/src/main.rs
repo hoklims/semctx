@@ -1,5 +1,5 @@
 mod oracle_receipts;
-use semctx_gates::{Result, plan, process, receipt, rust_workspace, worktree_ops};
+use semctx_gates::{Result, plan, process, receipt, rust_workspace};
 use std::{
     collections::BTreeMap,
     io::Write,
@@ -47,12 +47,6 @@ fn main_result(args: &[String]) -> Result<u8> {
     }
     if operation == "verify-release-group" {
         return verify_release_group(args);
-    }
-    if operation == "seed-target" {
-        return Ok(worktree_ops::seed::run(args));
-    }
-    if operation == "prune-target" {
-        return worktree_ops::prune::run(args);
     }
     let mut opts = options(args)?;
     let root = PathBuf::from(take(&mut opts, "--root")?)

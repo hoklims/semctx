@@ -119,12 +119,12 @@ jobs:
         shell: bash
         run: |
           cargo build --manifest-path tools/gates/Cargo.toml --locked --release --bin semctx-gates-fixture
-          test -x "$GITHUB_WORKSPACE/target.noindex/release/semctx-gates-fixture"
+          test -x "$GITHUB_WORKSPACE/tools/gates/target/release/semctx-gates-fixture"
       - name: Run the assigned source checks
         shell: bash
         env:
-          SEMCTX_PROCESS_HELPER: ${{ github.workspace }}/target.noindex/release/semctx-gates
-          SEMCTX_TRANSPORT_FIXTURE: ${{ github.workspace }}/target.noindex/release/semctx-gates-fixture
+          SEMCTX_PROCESS_HELPER: ${{ github.workspace }}/tools/gates/target/release/semctx-gates
+          SEMCTX_TRANSPORT_FIXTURE: ${{ github.workspace }}/tools/gates/target/release/semctx-gates-fixture
           GROUP_NAME: ${{ matrix.group }}
           GROUP_INDEX: ${{ strategy.job-index }}
           GROUP_TOTAL: ${{ strategy.job-total }}
@@ -299,7 +299,6 @@ jobs:
         env:
           SEMCTX_TARGET: ${{ matrix.target }}
           SEMCTX_EXT: ${{ matrix.ext }}
-          RUSTC_WRAPPER: ""
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
@@ -595,7 +594,6 @@ jobs:
         env:
           SEMCTX_TARGET: ${{ matrix.target }}
           SEMCTX_EXT: ${{ matrix.ext }}
-          RUSTC_WRAPPER: ""
         shell: bash
         run: |
           set -euo pipefail

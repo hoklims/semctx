@@ -40,14 +40,11 @@ function nativeRuntimeReady(directory: string, executable: string): boolean {
 }
 
 async function ensurePackagedNativeRuntime(): Promise<void> {
-  const targetRoot = process.env.CARGO_TARGET_DIR
-    ? resolve(repoRoot, process.env.CARGO_TARGET_DIR)
-    : resolve(repoRoot, "target.noindex");
   const candidates = [
     [resolve(repoRoot, "plugins/semctx-control/dist/bin"), "semctx-mcp"],
     [resolve(repoRoot, "plugins/semctx-control/dist"), "semctx-mcp"],
     [resolve(repoRoot, "apps/cli/dist/bin"), "semctx-mcp"],
-    [resolve(targetRoot, "release"), "semctx"],
+    [resolve(repoRoot, "rust/app/target/release"), "semctx"],
   ] as const;
   for (const [directory, executable] of candidates) {
     if (!existsSync(join(directory, `${executable}${exeSuffix}`))) continue;

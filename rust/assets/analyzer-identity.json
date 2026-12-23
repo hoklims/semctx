@@ -2,5 +2,5 @@
   "schemaVersion": 1,
   "profile": "public-monorepo-static-v1",
   "engine": "legacy-ts-companion",
-  "digest": "sha256:8627291ec850a089a97b852156c4274f15e98ec71bf1a30cb0aa3e51056ffc30"
+  "digest": "sha256:8f70ad72bfead7709a8e41fe4373d279ed78e3b3d558d36dfb1cc4d1569976d1"
 }

@@ -145,10 +145,7 @@ describe("OMP embedded CLI shim (ADR 0020)", () => {
       mkdirSync(binDir, { recursive: true });
       const exe = process.platform === "win32" ? ".exe" : "";
       const fakeCli = join(binDir, `semctx${exe}`);
-      const targetRoot = process.env.CARGO_TARGET_DIR
-        ? resolve(repoRoot, process.env.CARGO_TARGET_DIR)
-        : resolve(repoRoot, "target.noindex");
-      copyFileSync(resolve(targetRoot, "debug", `semctx${exe}`), fakeCli);
+      copyFileSync(resolve(repoRoot, "rust/app/target/debug/semctx" + exe), fakeCli);
       const result = execFileSync(
         "node",
         [join(stagedRoot, "skills", "semctx-control", "scripts", "omp-cli.mjs"), "--version"],

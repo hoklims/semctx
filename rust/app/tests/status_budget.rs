@@ -35,11 +35,11 @@ fn supervised_status_preserves_readiness_and_text_rendering() -> io::Result<()> 
     for (arguments, expected) in [
         (
             &["status", "--json", "--budget-ms=00000000000000000000000000000000600000"][..],
-            &include_bytes!("../../../app-cases/status-uninitialized.stdout")[..],
+            &include_bytes!("../../app-cases/status-uninitialized.stdout")[..],
         ),
         (
             &["status", "--json", "--version", "--budget-ms=600000"][..],
-            &include_bytes!("../../../app-cases/status-uninitialized.stdout")[..],
+            &include_bytes!("../../app-cases/status-uninitialized.stdout")[..],
         ),
         (
             &["status", "--budget-ms", "600000"][..],

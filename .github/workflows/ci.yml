@@ -17,7 +17,6 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_NET_RETRY: "5"
   CARGO_TERM_COLOR: always
-  RUSTC_WRAPPER: ""
 
 jobs:
   classify:
@@ -298,7 +297,7 @@ jobs:
           path: |
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            target.noindex
+            rust/app/target
           key: bun-win-rust-1.95.0-${{ hashFiles('rust/app/Cargo.lock') }}
           restore-keys: bun-win-rust-1.95.0-
       - run: bun install --frozen-lockfile
@@ -472,7 +471,7 @@ jobs:
       run:
         shell: bash
     env:
-      SEMCTX_PROCESS_HELPER: ${{ github.workspace }}/target.noindex/debug/semctx-gates${{ matrix.os == 'windows-latest' && '.exe' || '' }}
+      SEMCTX_PROCESS_HELPER: ${{ github.workspace }}/tools/gates/target/debug/semctx-gates${{ matrix.os == 'windows-latest' && '.exe' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -496,7 +495,8 @@ jobs:
             ~/.bun/install/cache
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            target.noindex
+            tools/gates/target
+            tools/rust-ts-r0/target
           key: tools-r0-${{ runner.os }}-1.95.0-${{ hashFiles('tools/gates/Cargo.lock', 'tools/rust-ts-r0/Cargo.lock', 'bun.lock') }}
           restore-keys: tools-r0-${{ runner.os }}-1.95.0-
       - run: bun install --frozen-lockfile

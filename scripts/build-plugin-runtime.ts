@@ -720,7 +720,7 @@ export function renderNativePluginLauncher(tool: "semctx" | "semctx-mcp"): strin
     "  const localCli = [",
     '    join(distDir, "bin", cliExe),',
     '    join(pluginRoot, "..", "..", "apps", "cli", "dist", "bin", cliExe),',
-    '    join(pluginRoot, "..", "..", "target.noindex", "release", cliExe),',
+    '    join(pluginRoot, "..", "..", "rust", "app", "target", "release", cliExe),',
     '    join(cacheRoot(), "bin", cliExe),',
     "  ];",
     "  for (const candidate of localCli) {",

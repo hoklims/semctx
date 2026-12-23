@@ -23,10 +23,8 @@ mod install_hosts_cli;
 mod install_preview_windows_cli;
 mod launcher;
 mod mcp_change_open;
-mod mcp_cli_compatibility;
 mod mcp_python_provided_verify;
 mod mcp_read_only;
-mod monorepo_scale_and_init;
 mod plugin_status_cli;
 mod plugin_status_windows_cli;
 mod pre_commit;
@@ -47,10 +45,42 @@ mod semantic_render_cli;
 mod semantic_resume;
 mod semantic_slice;
 mod setup_native;
-mod status_budget;
 mod support_native;
 mod verify_formats;
 mod verify_mixed_markdown;
 mod verify_preflight;
 mod version;
 mod windows_sql_v2_first_record;
+
+pub(crate) fn native_bin_dir() -> &'static std::path::Path {
+    static PAYLOAD: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    PAYLOAD
+        .get_or_init(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .canonicalize()
+                .unwrap();
+            let built = std::process::Command::new("bun")
+                .current_dir(&repo_root)
+                .arg(repo_root.join("scripts/build-typescript-indexer.ts"))
+                .arg(dir.path())
+                .output()
+                .unwrap();
+            assert!(
+                built.status.success(),
+                "build-typescript-indexer.ts failed: {}",
+                String::from_utf8_lossy(&built.stderr)
+            );
+            let final_path = dir
+                .path()
+                .join(format!("semctx{}", std::env::consts::EXE_SUFFIX));
+            let tmp_path = dir
+                .path()
+                .join(format!("semctx.tmp{}", std::env::consts::EXE_SUFFIX));
+            std::fs::copy(env!("CARGO_BIN_EXE_semctx"), &tmp_path).unwrap();
+            std::fs::rename(&tmp_path, &final_path).unwrap();
+            dir
+        })
+        .path()
+}

@@ -127,7 +127,7 @@ const releaseVerificationProblems = (workflow: Workflow): string[] => {
     problems.push("six release groups required");
   }
   const verifier = verify.steps[canonical[0] ?? -1];
-  if (verifier?.env?.SEMCTX_PROCESS_HELPER !== "${{ github.workspace }}/target.noindex/release/semctx-gates") {
+  if (verifier?.env?.SEMCTX_PROCESS_HELPER !== "${{ github.workspace }}/tools/gates/target/release/semctx-gates") {
     problems.push("missing process supervisor for Rust tests");
   }
   if (verifier?.env?.GROUP_NAME !== "${{ matrix.group }}" || verifier?.env?.GROUP_INDEX !== "${{ strategy.job-index }}"
@@ -360,7 +360,7 @@ describe("CI governance", () => {
 describe("release governance", () => {
   test("release supplies the compiled process supervisor to the Rust checks", () => {
     const verifier = job(releaseWorkflow, "verify").steps.find(step => step.run === releaseVerifier);
-    expect(verifier?.env?.SEMCTX_PROCESS_HELPER).toBe("${{ github.workspace }}/target.noindex/release/semctx-gates");
+    expect(verifier?.env?.SEMCTX_PROCESS_HELPER).toBe("${{ github.workspace }}/tools/gates/target/release/semctx-gates");
     const missing = structuredClone(releaseWorkflow);
     delete job(missing, "verify").steps.find(step => step.run === releaseVerifier)!.env!.SEMCTX_PROCESS_HELPER;
     expect(releaseVerificationProblems(missing)).toContain("missing process supervisor for Rust tests");
@@ -378,9 +378,9 @@ describe("release governance", () => {
     expect(steps[fixture]!["continue-on-error"]).toBeUndefined();
     expect(steps[fixture]!.shell).toBe("bash");
     expect(steps[fixture]!.run?.trim()).toBe(
-      'cargo build --manifest-path tools/gates/Cargo.toml --locked --release --bin semctx-gates-fixture\ntest -x "$GITHUB_WORKSPACE/target.noindex/release/semctx-gates-fixture"',
+      'cargo build --manifest-path tools/gates/Cargo.toml --locked --release --bin semctx-gates-fixture\ntest -x "$GITHUB_WORKSPACE/tools/gates/target/release/semctx-gates-fixture"',
     );
-    expect(steps[check]!.env?.SEMCTX_TRANSPORT_FIXTURE).toBe("${{ github.workspace }}/target.noindex/release/semctx-gates-fixture");
+    expect(steps[check]!.env?.SEMCTX_TRANSPORT_FIXTURE).toBe("${{ github.workspace }}/tools/gates/target/release/semctx-gates-fixture");
   });
 
   test("a release branch can run all checks but only a verified tag can start builds", () => {

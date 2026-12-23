@@ -1,7 +1,5 @@
 node_modules/
 target/
-target.noindex/
-target.noindex.seeding/
 dist/
 !plugins/claude-code/dist/
 !plugins/claude-code/dist/semctx-mcp.js
