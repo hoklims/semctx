@@ -8,6 +8,8 @@ export default tseslint.config(
       "**/dist/**",
       "**/node_modules/**",
       "**/target/**",
+      "**/target.noindex/**",
+      "**/target.noindex.seeding/**",
       "tools/rust-ts-r0/development-evidence/**",
       "tools/rust-ts-r0-ts7-experimental/development-evidence/**",
       "**/.venv/**",

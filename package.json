@@ -47,6 +47,9 @@
     "plugin:check": "bun scripts/build-plugin-runtime.ts --check",
     "cli:build": "bun scripts/build-cli-package.ts",
     "bench:index-workers": "bun scripts/benchmark-multicore-index.ts",
+    "rust:seed": "python3 scripts/seed-rust-target.py",
+    "rust:prune": "python3 scripts/prune-rust-target.py --keep-newest --cap-gb 4",
+    "worktree:setup": "bash scripts/worktree-setup.sh",
     "semctx": "node apps/cli/dist/index.js"
   },
   "devDependencies": {

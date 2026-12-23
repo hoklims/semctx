@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import re
 from pathlib import Path
 import shutil
@@ -88,7 +89,13 @@ def rehearse(target, output):
     if output.is_relative_to(ROOT):
         raise ValueError("use a new rehearsal directory outside the checkout")
     output.mkdir(parents=True)
-    release = ROOT / "rust/app/target/release"
+    target_dir = os.environ.get("CARGO_TARGET_DIR")
+    if target_dir:
+        release = (ROOT / target_dir) / "release"
+    elif (ROOT / "target.noindex/release").exists():
+        release = ROOT / "target.noindex/release"
+    else:
+        release = ROOT / "rust/app/target/release"
     directory = output / "bin"
     source = release / ("semctx" + SUFFIX)
     cli = stage(directory, source, source)

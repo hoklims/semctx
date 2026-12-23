@@ -113,7 +113,10 @@ describe("action.yml runs native semctx and never runs Bun inside the analysed c
       { cwd: REPO_ROOT, stdout: "pipe", stderr: "pipe" },
     );
     expect(build.exitCode, build.stderr.toString()).toBe(0);
-    const nativeCli = resolve(REPO_ROOT, "rust/app/target/debug", process.platform === "win32" ? "semctx.exe" : "semctx");
+    const targetRoot = process.env.CARGO_TARGET_DIR
+      ? resolve(REPO_ROOT, process.env.CARGO_TARGET_DIR)
+      : resolve(REPO_ROOT, "target.noindex");
+    const nativeCli = resolve(targetRoot, "debug", process.platform === "win32" ? "semctx.exe" : "semctx");
     const checkout = hostileCheckout();
     const result = Bun.spawnSync([nativeCli, "--version"], { cwd: checkout.root, stdout: "pipe", stderr: "pipe" });
     expect(result.exitCode).toBe(0);

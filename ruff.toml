@@ -7,6 +7,8 @@ include = ["**/*.py"]
 
 extend-exclude = [
   ".semctx-bench",
+  "target.noindex",
+  "target.noindex.seeding",
   "benchmarks/change-impact-eval/data",
   "benchmarks/change-impact-eval/output",
   "packages/python-analyzer/test/corpus",

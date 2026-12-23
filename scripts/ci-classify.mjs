@@ -22,10 +22,12 @@ const DOC_EXACT_PATHS = new Set([
 ]);
 
 const FULL_TRIGGER_EXACT = new Set([
+  ".cargo/config.toml",
   ".github/workflows/ci.yml",
   "scripts/ci-classify.mjs",
   "scripts/ci-rust-product-test.mjs",
   "scripts/ci-run-os-boundaries.mjs",
+  "scripts/rustc-wrapper",
   "rust-toolchain.toml",
   "clippy.toml",
   "package.json",
@@ -35,10 +37,12 @@ const FULL_TRIGGER_EXACT = new Set([
 ]);
 
 const WINDOWS_PR_TRIGGER_EXACT = new Set([
+  ".cargo/config.toml",
   ".github/workflows/ci.yml",
   "scripts/ci-classify.mjs",
   "scripts/ci-rust-product-test.mjs",
   "scripts/ci-run-os-boundaries.mjs",
+  "scripts/rustc-wrapper",
   "rust-toolchain.toml",
   "rust/app/src/anchored_local_read.rs",
   "rust/app/src/cli_control/input_file.rs",
@@ -103,6 +107,7 @@ const BUN_PREFIXES = [
   "examples/",
   "site/",
   ".claude-plugin/",
+  ".githooks/",
   ".omp-plugin/",
   ".devcontainer/",
   ".github/workflows/",

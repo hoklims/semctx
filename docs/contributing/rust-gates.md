@@ -60,7 +60,8 @@ receipts even when each one individually reports success.
 ## Plans and lane receipts
 
 Build the engine with `cargo build --manifest-path tools/gates/Cargo.toml --locked --release`.
-The executable is `tools/gates/target/release/semctx-gates`, with `.exe` on Windows. Use a clean
+The executable is `target.noindex/release/semctx-gates`, with `.exe` on Windows (or under
+`$CARGO_TARGET_DIR/release` when overridden). Use a clean
 candidate checkout and an output directory outside the repository, or an already ignored one:
 
 ```text
@@ -120,7 +121,7 @@ semctx-qualification --cli CLI_EXE --mcp MCP_EXE --runtime native --out REPORTS_
 ~~~
 
 Replace OS_CELL with `ubuntu-latest` on Linux or `windows-latest` on Windows.
-Use the freshly built harness from `tools/qualification/target/release`.
+Use the freshly built harness from `target.noindex/release` (or `$CARGO_TARGET_DIR/release`).
 CLI_EXE and MCP_EXE refer to `semctx` and `semctx-mcp` in that distribution's
 `bin` directory, with the `.exe` suffix on Windows. The harness runs the real
 executables in disposable repositories and retains raw observations.
@@ -210,3 +211,63 @@ Compare the actual obligations before interpreting runtime: compilation, fixture
 coverage and execution costs are distinct. A change to the gate itself selects full fallback;
 its CI latency does not measure the reduced product profile. No numerical speedup is claimed
 without an observed candidate execution.
+
+## Parallel worktree build optimizations
+
+`.cargo/config.toml` configures every Cargo manifest in a worktree to share
+`<worktree>/target.noindex` (`build.target-dir = "target.noindex"`, automatically excluded from
+macOS Spotlight indexing), `build.jobs = 6` (override with `CARGO_BUILD_JOBS`), and
+`build.rustc-wrapper = "scripts/rustc-wrapper"`.
+
+### Canonical local commands
+
+Scope checks to the affected manifest and package, and keep the Clippy flags identical across
+every invocation so Cargo does not invalidate shared dependency fingerprints:
+
+```sh
+cargo test --manifest-path rust/<crate>/Cargo.toml --package <package> --locked
+cargo clippy --manifest-path rust/<crate>/Cargo.toml --locked --all-targets -- -D warnings
+```
+
+The `dev` profile in `.cargo/config.toml` sets `debug = 0`, `[profile.dev.package."*"]`
+`opt-level = 1`, and `[profile.dev.package.sha2]` `opt-level = 3`, while keeping incremental
+compilation enabled and `strip` disabled.
+
+### `rustc-wrapper`, seeding, pruning, and Git hooks
+
+- **`scripts/rustc-wrapper`**: completely inactive when `CI` is set (CI workflows also set
+  `RUSTC_WRAPPER=""` for Linux and Windows parity). Locally on Unix:
+  - Uses `sccache` when found on `PATH` for non-incremental compilations only (skipped when any
+    argument matches `incremental=` or when `SEMCTX_SCCACHE=0`).
+  - Caps simultaneous `rustc` compilations machine-wide across worktrees via a FIFO `flock` queue
+    under `${SEMCTX_STATE_DIR:-~/.semctx/state}/rustc-slots` (`SEMCTX_RUSTC_SLOTS`, default `8`,
+    `0` disables; Cargo probes without `--crate-name` bypass the queue). The lock FD is inherited
+    across `exec` so the kernel releases it on exit or `SIGKILL`. Unwritable state directories fall
+    back to uncapped execution.
+  - On native Windows outside CI, set `RUSTC_WRAPPER=""` because the Unix wrapper relies on POSIX
+    `flock`.
+- **APFS Copy-on-Write worktree seeding** (`bun run worktree:setup` or `bun run rust:seed`):
+  runs `scripts/seed-rust-target.py`, which clones `target.noindex/debug` (plus `.rustc_info.json`
+  and `CACHEDIR.TAG`) with `cp -cpR` from the closest compatible sibling worktree that has a
+  completed `semctx` fingerprint (`dep-*`), holds a non-blocking shared lock on the source
+  `.cargo-lock`, aligns file/directory `mtime`s against Git state so only the diff recompiles, and
+  never fails setup (`SEMCTX_SEED_TARGET=0` disables; inactive in CI and outside macOS APFS).
+- **Artifact retention** (`bun run rust:prune` or `python3 scripts/prune-rust-target.py`):
+  supports `--keep-newest` (follows Cargo's fingerprint graph), `--cap-gb <N>` (LRU cap on
+  `incremental/`, default `4`), `--max-age-days <N>`, `--all-worktrees`, and `--dry-run`, skipping
+  profiles with an active `.cargo-lock`. `scripts/cargo-pruned.sh` optionally runs `--keep-newest`
+  after a successful build or `--max-age-days 7` after a failure.
+- **Git hooks** (`.githooks/pre-commit`, `.githooks/pre-push`): opt-in via
+  `bash scripts/worktree-setup.sh --install-hooks`. `pre-commit` runs whitespace/conflict checks
+  and `cargo fmt --check` only for manifests with staged `.rs` files; `pre-push` performs no
+  compilation.
+
+### Excluded mechanisms
+
+- **`.config/nextest.toml`**: omitted because `cargo-nextest` is not used; `tools/gates` and
+  `scripts/ci-rust-product-test.mjs` require standard `libtest` output.
+- **`cargo-hakari`**: omitted because the repository uses independent per-crate manifests and
+  lockfiles rather than a single root Cargo workspace, and `rust_workspace.rs` requires every
+  product crate to execute passing tests.
+- **Shared DB test-slot lock**: omitted because Rust tests use isolated temporary SQLite
+  directories with no shared local database or service.

@@ -81,7 +81,7 @@ export async function buildNativeProduct(
 
   const targetRoot = process.env.CARGO_TARGET_DIR
     ? resolve(root, process.env.CARGO_TARGET_DIR)
-    : resolve(root, "rust/app/target");
+    : resolve(root, "target.noindex");
   const cargoDir = resolve(targetRoot, "release");
   const compiledCli = resolve(cargoDir, `semctx${EXE}`);
   const cliPath = resolve(binDir, `semctx${EXE}`);

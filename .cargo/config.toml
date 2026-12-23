@@ -1,0 +1,13 @@
+[build]
+target-dir = "target.noindex"
+jobs = 6
+rustc-wrapper = "scripts/rustc-wrapper"
+
+[profile.dev]
+debug = 0
+
+[profile.dev.package."*"]
+opt-level = 1
+
+[profile.dev.package.sha2]
+opt-level = 3
