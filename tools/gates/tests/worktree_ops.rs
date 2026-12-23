@@ -1,10 +1,12 @@
 #![cfg(test)]
 
-use semctx_gates::worktree_ops::{
-    lstat_times_ns, parse_worktree_list, set_times_nofollow, try_flock,
-};
+#[cfg(target_os = "macos")]
+use semctx_gates::worktree_ops::{lstat_times_ns, try_flock};
+use semctx_gates::worktree_ops::{parse_worktree_list, set_times_nofollow};
+#[cfg(target_os = "macos")]
+use std::fs::OpenOptions;
 use std::{
-    fs::{self, OpenOptions},
+    fs,
     path::{Path, PathBuf},
     process::{Command, Output},
     sync::atomic::{AtomicUsize, Ordering},
