@@ -268,12 +268,16 @@ async function expectPackagedRustIndex(entrypoint: string, mcpBinary?: string): 
     expect(dirtyImpact).toMatchObject({
       kind: "change_impact",
       schemaVersion: 1,
-      freshness: { verdict: "DIRTY_KNOWN" },
+      directlyAffected: null,
+      transitivelyAffected: null,
+      possiblyAffected: null,
+      exposedClaims: null,
       explicitlyUnaffected: [],
       analysis: {
         binding: {
           status: "broken",
           breaks: expect.arrayContaining(["INDEX_COORDINATES_NOT_ON_DIFF_SIDE"]),
+          freshness: { verdict: "DIRTY_KNOWN" },
         },
       },
       changes: { units: null },
