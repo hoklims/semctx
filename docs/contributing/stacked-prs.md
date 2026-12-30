@@ -122,11 +122,11 @@ Run affected local checks on each branch. Inspect the CI plan with the immediate
 its base; for `feat/engine`:
 
 ```sh
-SEMCTX_VERIFY_BASE=feat/parser bun scripts/ci-plan.ts
+SEMCTX_VERIFY_BASE=feat/parser node scripts/ci-classify.mjs
 ```
 
 That environment assignment uses POSIX shell syntax. In PowerShell, set
-`$env:SEMCTX_VERIFY_BASE = 'feat/parser'`, run `bun scripts/ci-plan.ts`, then
+`$env:SEMCTX_VERIFY_BASE = 'feat/parser'`, run `node scripts/ci-classify.mjs`, then
 `Remove-Item Env:SEMCTX_VERIFY_BASE` (restore its previous value if one was already set).
 When the complete local gate is needed under [CONTRIBUTING](../../CONTRIBUTING.md), select
 the same base explicitly:

@@ -99,6 +99,26 @@ export function privateFeatureSuites(scope) {
   return suites;
 }
 
+export function distributionTestSuites(scope, platform = process.platform) {
+  if (scope !== "app" && scope !== "all") return [];
+  const feature = platform === "win32" ? "distribution-windows" : "distribution-unix";
+  return [
+    {
+      label: `rust/app/Cargo.toml (semctx --features ${feature} --test rust_parity)`,
+      args: [
+        "test",
+        "--locked",
+        "--manifest-path",
+        "rust/app/Cargo.toml",
+        "--features",
+        feature,
+        "--test",
+        "rust_parity",
+      ],
+    },
+  ];
+}
+
 function parseArgs(argv) {
   let scope = "all";
   let root = process.cwd();
@@ -221,7 +241,33 @@ if (process.argv[1]?.endsWith("ci-rust-product-test.mjs")) {
     process.stderr.write(`[rust-product] PASS (${elapsed}s) ${suite.label}\n`);
   }
 
+  let distributionExecuted = 0;
+  for (const suite of distributionTestSuites(scope)) {
+    const started = Date.now();
+    process.stderr.write(`[rust-product] START ${suite.label}\n`);
+    const res = spawnSync("cargo", suite.args, {
+      cwd: root,
+      encoding: "utf8",
+      maxBuffer: 32 * 1024 * 1024,
+    });
+    if (res.stdout) process.stdout.write(res.stdout);
+    if (res.stderr) process.stderr.write(res.stderr);
+    const elapsed = ((Date.now() - started) / 1000).toFixed(1);
+    if (res.status !== 0) {
+      process.stderr.write(`[rust-product] FAIL (${elapsed}s) ${suite.label}\n`);
+      process.exit(res.status ?? 1);
+    }
+    if (!hasPositiveLibtestSummary(res.stdout ?? "")) {
+      process.stderr.write(
+        `[rust-product] FAIL (${elapsed}s) ${suite.label}: no passing libtest cases observed\n`,
+      );
+      process.exit(1);
+    }
+    distributionExecuted += 1;
+    process.stderr.write(`[rust-product] PASS (${elapsed}s) ${suite.label}\n`);
+  }
+
   process.stderr.write(
-    `[rust-product] COMPLETE scope=${scope} members=${executed} featureSuites=${featureExecuted}\n`,
+    `[rust-product] COMPLETE scope=${scope} members=${executed} featureSuites=${featureExecuted} distributionSuites=${distributionExecuted}\n`,
   );
 }

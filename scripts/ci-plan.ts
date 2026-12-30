@@ -23,7 +23,7 @@ export interface CiPlan {
 const PACKAGE_NAMES = new Set([
   "app-services", "change-authorization-verifier", "cocoindex-adapter", "context-engine",
   "control-engine", "control-model", "core", "eval", "github-action", "mcp-server",
-  "plane-a-internal", "python-analyzer", "repository-store", "semantic-dsl",
+  "plane-a-internal", "python-analyzer", "repository-store", "rust-analyzer", "semantic-dsl",
   "semantic-engine", "semantic-model", "test-fixtures", "ts-analyzer",
   "workspace-analyzer-internal",
 ]);

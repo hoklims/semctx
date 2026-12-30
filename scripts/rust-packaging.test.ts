@@ -1,12 +1,14 @@
 import { expect, test } from "bun:test";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createGlobSelectionConfig } from "@semantic-context/core";
 import { initWorkspace } from "@semantic-context/repository-store";
 import { SAMPLE_RUST_REPO } from "@semantic-context/test-fixtures";
 
 const repository = resolve(import.meta.dir, "..");
+const RUST_ANCHOR = "sym:function:domain/src/reservation.rs:confirm";
+const MCP_EXE = process.platform === "win32" ? "semctx-mcp.exe" : "semctx-mcp";
 
 function run(root: string, args: string[], expectedExitCode = 0): string {
   const result = Bun.spawnSync(args, { cwd: root, stdout: "pipe", stderr: "pipe" });
@@ -18,43 +20,229 @@ function run(root: string, args: string[], expectedExitCode = 0): string {
   return new TextDecoder().decode(result.stdout);
 }
 
-function expectPackagedRustIndex(entrypoint: string): void {
+function callMcpTools(
+  mcpBinary: string,
+  root: string,
+  calls: readonly { name: string; arguments: Record<string, unknown> }[],
+): Record<string, unknown>[] {
+  const messages = [
+    {
+      jsonrpc: "2.0",
+      id: 0,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-11-25",
+        capabilities: {},
+        clientInfo: { name: "rust-packaging", version: "1" },
+      },
+    },
+    { jsonrpc: "2.0", method: "notifications/initialized" },
+    ...calls.map((call, index) => ({
+      jsonrpc: "2.0",
+      id: index + 1,
+      method: "tools/call",
+      params: {
+        name: call.name,
+        arguments: { repositoryRoot: root, ...call.arguments },
+      },
+    })),
+  ];
+  const stdin = new TextEncoder().encode(`${messages.map((m) => JSON.stringify(m)).join("\n")}\n`);
+  const result = Bun.spawnSync([mcpBinary], {
+    cwd: root,
+    stdin,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (result.exitCode !== 0) {
+    throw new Error(
+      `${mcpBinary} (${result.exitCode}): ${new TextDecoder().decode(result.stderr).slice(0, 500)}`,
+    );
+  }
+  const responses = new Map<number, Record<string, unknown>>();
+  for (const line of new TextDecoder().decode(result.stdout).split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const parsed = JSON.parse(line) as { id?: number; error?: unknown; result?: Record<string, unknown> };
+    if (parsed.error !== undefined) {
+      throw new Error(`MCP error for id=${String(parsed.id)}: ${JSON.stringify(parsed.error)}`);
+    }
+    if (typeof parsed.id === "number" && parsed.result !== undefined) {
+      responses.set(parsed.id, parsed.result);
+    }
+  }
+  return calls.map((_, index) => {
+    const response = responses.get(index + 1);
+    if (!response) throw new Error(`missing MCP response for call ${calls[index]!.name}`);
+    if (response["isError"] === true) {
+      throw new Error(`MCP tool ${calls[index]!.name} returned error: ${JSON.stringify(response)}`);
+    }
+    const structured = response["structuredContent"];
+    if (structured === null || typeof structured !== "object" || Array.isArray(structured)) {
+      throw new Error(`MCP tool ${calls[index]!.name} missing structuredContent: ${JSON.stringify(response)}`);
+    }
+    return structured as Record<string, unknown>;
+  });
+}
+
+function seedSemanticModel(root: string): void {
+  const semanticDir = join(root, ".semctx", "semantic");
+  mkdirSync(semanticDir, { recursive: true });
+  writeFileSync(
+    join(semanticDir, "model.sem"),
+    [
+      "invariant invariant.rust-capacity",
+      "  statement: Confirmed seats never exceed total capacity.",
+      "  status: declared",
+      `  link: ${RUST_ANCHOR}`,
+      "",
+      "unknown unknown.rust-runtime",
+      "  statement: Runtime confirmation path not observed.",
+      "  status: declared",
+      "",
+      "change change.rust-booking",
+      "  statement: Check Rust reservation confirmation.",
+      "  status: active",
+      `  link: ${RUST_ANCHOR}`,
+      "  unknown: unknown.rust-runtime",
+      "",
+    ].join("\n"),
+  );
+}
+
+function prepareFixture(): string {
   const root = mkdtempSync(join(tmpdir(), "semctx-rust-package-"));
+  cpSync(SAMPLE_RUST_REPO, root, { recursive: true });
+  writeFileSync(join(root, ".gitignore"), ".semctx/\ntarget/\n");
+  run(root, ["git", "init", "-q"]);
+  run(root, ["git", "add", "."]);
+  run(root, ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"]);
+  initWorkspace(root, {
+    ...createGlobSelectionConfig(root),
+    include: ["**/*.rs", "docs/**/*.md"],
+    languages: { rust: "on", markdown: "on" },
+  });
+  seedSemanticModel(root);
+  return root;
+}
+
+function expectPackagedRustIndex(entrypoint: string, mcpBinary?: string): void {
+  const root = prepareFixture();
   const node = Bun.which("node") ?? "node";
   try {
-    cpSync(SAMPLE_RUST_REPO, root, { recursive: true });
-    writeFileSync(join(root, ".gitignore"), ".semctx/\ntarget/\n");
-    run(root, ["git", "init", "-q"]);
-    run(root, ["git", "add", "."]);
-    run(root, ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"]);
-    initWorkspace(root, { ...createGlobSelectionConfig(root), include: ["**/*.rs"], languages: { rust: "on" } });
     const command = [node, entrypoint];
     const index = JSON.parse(run(root, [...command, "index", "--json"]));
     expect(index.indexed).toBe(true);
     expect(index.nodeKinds["function"] > 0).toBe(true);
+
     const health = JSON.parse(run(root, [...command, "index-health", "--json"], 2));
-    expect(health).toMatchObject({ binding: { status: "valid" }, freshness: { verdict: "FRESH" }, coverage: { status: "partial" } });
+    expect(health).toMatchObject({
+      binding: { status: "valid" },
+      freshness: { verdict: "FRESH" },
+      coverage: { status: "partial" },
+    });
     const rust = health.candidates.filter((candidate: { language: string }) => candidate.language === "rust");
     expect(rust.length).toBeGreaterThan(0);
     expect(rust.every((candidate: { analysisOutcome: string }) => candidate.analysisOutcome === "analyzed")).toBe(true);
+
     const inspection = JSON.parse(run(root, [...command, "inspect", "symbol", "confirm", "--json"]));
-    expect(inspection.matchedNodes).toContainEqual(expect.objectContaining({ name: "confirm", filePath: "domain/src/reservation.rs" }));
+    expect(inspection.matchedNodes).toContainEqual(
+      expect.objectContaining({ name: "confirm", filePath: "domain/src/reservation.rs" }),
+    );
+    expect(inspection.relations).toContainEqual(
+      expect.objectContaining({ kind: "constrained_by", to: "inv:confirmed-never-exceeds-capacity" }),
+    );
+    expect(inspection.evidence).toContainEqual(
+      expect.objectContaining({ filePath: "domain/src/reservation.rs" }),
+    );
+
+    const semanticInspect = JSON.parse(
+      run(root, [...command, "semantic", "inspect", "invariant.rust-capacity", "--json"]),
+    );
+    expect(semanticInspect.found).toBe(true);
+    expect(semanticInspect.node).toMatchObject({ id: "invariant.rust-capacity" });
+    expect(semanticInspect.linkResolutions).toContainEqual(
+      expect.objectContaining({
+        resolved: true,
+        link: { kind: "symbol", ref: RUST_ANCHOR },
+      }),
+    );
+
+    const semanticSlice = JSON.parse(
+      run(root, [...command, "semantic", "slice", "--symbol", RUST_ANCHOR, "--format", "json"]),
+    );
+    expect(semanticSlice.linkedRepository).toContainEqual({ kind: "symbol", ref: RUST_ANCHOR });
+    expect(semanticSlice.openUnknowns).toContainEqual(
+      expect.objectContaining({ id: "unknown.rust-runtime" }),
+    );
+    expect(semanticSlice.changes).toContainEqual(
+      expect.objectContaining({ id: "change.rust-booking" }),
+    );
+
+    const controlGraph = JSON.parse(run(root, [...command, "control", "graph", "--json"]));
+    expect(controlGraph.terminalStatus).toBe("success");
+    expect(controlGraph.payload?.structuralEdges).toContainEqual(
+      expect.objectContaining({
+        from: `repo:${RUST_ANCHOR}`,
+        to: "semantic:invariant.rust-capacity",
+        sourceRelation: "repository_link:symbol",
+      }),
+    );
+
+    if (mcpBinary !== undefined) {
+      const [mcpHealth, mcpInspect, mcpSemanticInspect, mcpSemanticSlice, mcpControlGraph] = callMcpTools(
+        mcpBinary,
+        root,
+        [
+          { name: "semctx_index_health", arguments: {} },
+          { name: "semctx_inspect", arguments: { query: "confirm", kind: "symbol" } },
+          { name: "semctx_semantic_inspect", arguments: { id: "invariant.rust-capacity" } },
+          { name: "semctx_semantic_slice", arguments: { symbolRef: RUST_ANCHOR } },
+          { name: "semctx_control_graph", arguments: {} },
+        ],
+      );
+      expect(mcpHealth).toMatchObject({
+        binding: { status: "valid" },
+        freshness: { verdict: "FRESH" },
+        coverage: { status: "partial" },
+      });
+      expect(mcpInspect).toEqual(inspection);
+      expect(mcpSemanticInspect).toEqual(semanticInspect);
+      expect(mcpSemanticSlice?.["slice"]).toEqual(semanticSlice);
+      expect(mcpControlGraph).toEqual(controlGraph);
+    }
+
     const sourcePath = join(root, "domain/src/reservation.rs");
     writeFileSync(sourcePath, readFileSync(sourcePath, "utf8").replace("> 0", ">= 0"));
     run(root, [...command, "index", "--json"]);
+
     const verification = JSON.parse(run(root, [...command, "verify", "diff", "--format", "json"], 3));
     expect(verification.verdict).toBe("BLOCK");
-    expect(verification.findings).toContainEqual(expect.objectContaining({ rule: "invariant_touched_without_test" }));
+    expect(verification.findings).toContainEqual(
+      expect.objectContaining({ rule: "invariant_touched_without_test" }),
+    );
+
+    const impact = JSON.parse(run(root, [...command, "impact", "diff", "--format", "json"]));
+    expect(impact).toMatchObject({
+      kind: "change_impact",
+      schemaVersion: 1,
+      explicitlyUnaffected: [],
+      analysis: { binding: { status: "bound" } },
+    });
+    expect("proofLevel" in impact).toBe(false);
+    expect("decision" in impact).toBe(false);
+    expect(impact.changes?.units).toContainEqual(
+      expect.objectContaining({ filePath: "domain/src/reservation.rs" }),
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 }
 
-test("packaged native CLI and plugin index Rust with colocated WASM", () => {
+test("packaged native CLI, MCP and plugin exercise Rust parity with colocated WASM", () => {
   run(repository, [process.execPath, "scripts/build-cli-package.ts"]);
-  for (const entrypoint of ["apps/cli/dist/index.js", "plugins/claude-code/dist/semctx.js"]) {
-    expectPackagedRustIndex(join(repository, entrypoint));
-  }
+  const cliEntrypoint = join(repository, "apps/cli/dist/index.js");
+  expectPackagedRustIndex(cliEntrypoint, join(dirname(cliEntrypoint), "bin", MCP_EXE));
+  expectPackagedRustIndex(join(repository, "plugins/claude-code/dist/semctx.js"));
 }, 240_000);
 
 test("the package smoke rejects a bundle whose Rust WASM parser is absent", () => {

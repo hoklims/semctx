@@ -63,11 +63,15 @@ const WINDOWS_PR_TRIGGER_EXACT = new Set([
 const WINDOWS_PR_TRIGGER_PREFIXES = [
   "rust/app/src/anchored_local_read/",
   "rust/app/src/cli_control/bind_scope",
+  "rust/app/src/index_rust_first",
   "rust/index-write/",
+  "rust/rust-extract/",
+  "rust/typescript-index/src/sidecar/rust",
   "rust/verification-state/",
   "rust/git-observation/",
   "rust/index-publication/",
   "rust/mcp-root/",
+  "examples/sample-rust-repo/",
   "packages/core/src/path",
 ];
 
@@ -238,7 +242,14 @@ export function classifyChanges({ event, paths }) {
       continue;
     }
 
-    if (path.startsWith("rust/") || path.startsWith("examples/sample-rust-repo/")) {
+    if (path.startsWith("examples/sample-rust-repo/")) {
+      runRustProduct = true;
+      runNativeQualify = true;
+      runBun = true;
+      continue;
+    }
+
+    if (path.startsWith("rust/")) {
       runRustProduct = true;
       runNativeQualify = true;
       continue;
