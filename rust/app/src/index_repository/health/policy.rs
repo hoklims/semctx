@@ -76,6 +76,128 @@ const MARKDOWN: &[&str] = &[
 ];
 const SQL: &[&str] = &["migration", "invariant", "belongs_to", "related_to"];
 
+struct AuthorityRegistration {
+    config_versions: &'static [u64],
+    language: &'static str,
+    dialect_versions: &'static [Option<&'static str>],
+    fact_kinds: &'static [&'static str],
+}
+
+#[cfg(not(feature = "native-analysis-preview"))]
+const AUTHORITY_REGISTRATIONS: &[AuthorityRegistration] = &[
+    AuthorityRegistration {
+        config_versions: &[2],
+        language: "rust",
+        dialect_versions: &[Some("2018"), Some("2021"), Some("2024")],
+        fact_kinds: RUST_STRUCTURAL,
+    },
+    AuthorityRegistration {
+        config_versions: &[2],
+        language: "rust",
+        dialect_versions: &[Some("2018"), Some("2021"), Some("2024")],
+        fact_kinds: RUST_NAVIGATION,
+    },
+    AuthorityRegistration {
+        config_versions: &[1, 2],
+        language: "typescript",
+        dialect_versions: &[Some("5.9.3")],
+        fact_kinds: TYPESCRIPT,
+    },
+    AuthorityRegistration {
+        config_versions: &[2],
+        language: "javascript",
+        dialect_versions: &[Some("5.9.3")],
+        fact_kinds: TYPESCRIPT,
+    },
+    AuthorityRegistration {
+        config_versions: &[2],
+        language: "python",
+        dialect_versions: &[Some("<=3.12")],
+        fact_kinds: PYTHON,
+    },
+    AuthorityRegistration {
+        config_versions: &[1, 2],
+        language: "markdown",
+        dialect_versions: &[None],
+        fact_kinds: MARKDOWN,
+    },
+    AuthorityRegistration {
+        config_versions: &[1, 2],
+        language: "sql",
+        dialect_versions: &[None],
+        fact_kinds: SQL,
+    },
+];
+
+#[cfg(feature = "native-analysis-preview")]
+const AUTHORITY_REGISTRATIONS: &[AuthorityRegistration] = &[
+    AuthorityRegistration {
+        config_versions: &[2],
+        language: "rust",
+        dialect_versions: &[Some("2018"), Some("2021"), Some("2024")],
+        fact_kinds: RUST_STRUCTURAL,
+    },
+    AuthorityRegistration {
+        config_versions: &[1, 2],
+        language: "typescript",
+        dialect_versions: &[Some("7.1.0-dev")],
+        fact_kinds: TYPESCRIPT,
+    },
+    AuthorityRegistration {
+        config_versions: &[2],
+        language: "javascript",
+        dialect_versions: &[Some("7.1.0-dev")],
+        fact_kinds: TYPESCRIPT,
+    },
+    AuthorityRegistration {
+        config_versions: &[2],
+        language: "python",
+        dialect_versions: &[Some("<=3.12")],
+        fact_kinds: PYTHON,
+    },
+    AuthorityRegistration {
+        config_versions: &[1, 2],
+        language: "markdown",
+        dialect_versions: &[None],
+        fact_kinds: MARKDOWN,
+    },
+    AuthorityRegistration {
+        config_versions: &[1, 2],
+        language: "sql",
+        dialect_versions: &[None],
+        fact_kinds: SQL,
+    },
+];
+
+pub(super) fn is_operation_admitted(
+    config_version: &Value,
+    task: &str,
+    operation: &str,
+    scope: &Value,
+    kind: &str,
+) -> bool {
+    if task != "verify" || operation != "change" {
+        return false;
+    }
+    let Some(version) = config_version.as_u64() else {
+        return false;
+    };
+    let Some(language) = scope["language"].as_str() else {
+        return false;
+    };
+    let dialect = match scope.get("dialectVersion") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) => Some(value.as_str()),
+        Some(_) => return false,
+    };
+    AUTHORITY_REGISTRATIONS.iter().any(|entry| {
+        entry.config_versions.contains(&version)
+            && entry.language == language
+            && entry.dialect_versions.contains(&dialect)
+            && entry.fact_kinds.contains(&kind)
+    })
+}
+
 pub(super) struct Evidence {
     pub(super) binding: bool,
     #[cfg(feature = "native-analysis-preview")]
@@ -549,6 +671,115 @@ mod tests {
                 .unwrap();
             assert_eq!(profile["resolutionSemantics"], "rust-navigation-test-v1");
         }
+    }
+
+    #[test]
+    fn authority_policy_table_is_independent_and_fails_closed() {
+        for edition in ["2018", "2021", "2024"] {
+            let rust = json!({"language":"rust","dialectVersion":edition});
+            assert!(is_operation_admitted(
+                &json!(2),
+                "verify",
+                "change",
+                &rust,
+                "function"
+            ));
+            assert_eq!(
+                is_operation_admitted(&json!(2), "verify", "change", &rust, "calls"),
+                !cfg!(feature = "native-analysis-preview")
+            );
+            assert!(!is_operation_admitted(
+                &json!(1),
+                "verify",
+                "change",
+                &rust,
+                "function"
+            ));
+            assert!(!is_operation_admitted(
+                &json!(2),
+                "deploy",
+                "change",
+                &rust,
+                "function"
+            ));
+            assert!(!is_operation_admitted(
+                &json!(2),
+                "verify",
+                "delete",
+                &rust,
+                "function"
+            ));
+            assert!(!is_operation_admitted(
+                &json!(2),
+                "verify",
+                "change",
+                &rust,
+                "runtime_execution"
+            ));
+        }
+        assert!(!is_operation_admitted(
+            &json!(2),
+            "verify",
+            "change",
+            &json!({"language":"rust","dialectVersion":"2099"}),
+            "function"
+        ));
+        assert!(!is_operation_admitted(
+            &json!(2),
+            "verify",
+            "change",
+            &json!({"language":"rust","dialectVersion":2021}),
+            "function"
+        ));
+        assert!(!is_operation_admitted(
+            &json!(2),
+            "verify",
+            "change",
+            &json!({"language":"unknown","dialectVersion":null}),
+            "function"
+        ));
+        let md = json!({"language":"markdown"});
+        assert!(is_operation_admitted(
+            &json!(1),
+            "verify",
+            "change",
+            &md,
+            "document"
+        ));
+        let sql = json!({"language":"sql","dialectVersion":null});
+        assert!(is_operation_admitted(
+            &json!(2),
+            "verify",
+            "change",
+            &sql,
+            "migration"
+        ));
+        assert!(!is_operation_admitted(
+            &json!(2),
+            "verify",
+            "change",
+            &json!({"language":"sql","dialectVersion":"16"}),
+            "migration"
+        ));
+        let js_dialect = if cfg!(feature = "native-analysis-preview") {
+            "7.1.0-dev"
+        } else {
+            "5.9.3"
+        };
+        assert!(is_operation_admitted(
+            &json!(2),
+            "verify",
+            "change",
+            &json!({"language":"javascript","dialectVersion":js_dialect}),
+            "function"
+        ));
+        assert!(!is_operation_admitted(
+            &json!(1),
+            "verify",
+            "change",
+            &json!({"language":"javascript","dialectVersion":js_dialect}),
+            "function"
+        ));
     }
 
     #[cfg(feature = "native-analysis-preview")]

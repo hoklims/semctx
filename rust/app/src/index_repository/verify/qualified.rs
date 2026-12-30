@@ -79,6 +79,7 @@ pub(super) fn apply_qualified_admission(
     reasons.extend(repo_blocking);
     let (change_coverage, analyzed_complete) =
         change_coverage(&expected, ctx.health_report, &mut reasons);
+    let negative_incomplete = collect_negative_incomplete_paths(&expected, ctx.health_report);
 
     let status_after = status::observe_with_stale_gate(ctx.root, ctx.ignore_stale_baseline)?;
     let check_changed = status_after["freshnessSeal"] != ctx.status_before["freshnessSeal"];
@@ -139,8 +140,85 @@ pub(super) fn apply_qualified_admission(
                 "locations": [],
             }),
         );
+    } else if !negative_incomplete.is_empty() && !has_negative_completeness_warning(report) {
+        let locations: Vec<Value> = negative_incomplete
+            .iter()
+            .map(|path| json!({"file": path}))
+            .collect();
+        super::append_finding(
+            report,
+            json!({
+                "rule": "analysis_scope_incomplete",
+                "tier": "advisory",
+                "severity": "warn",
+                "message": format!(
+                    "Negative completeness missing for changed path(s): {}",
+                    negative_incomplete.join(", ")
+                ),
+                "nodeIds": [],
+                "locations": locations,
+            }),
+        );
     }
     Ok(())
+}
+
+fn is_bounded_esm_typescript_path(path: &str) -> bool {
+    let Some((_, ext)) = path.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        ext,
+        "js" | "jsx"
+            | "ts"
+            | "tsx"
+            | "mjs"
+            | "mjsx"
+            | "cjs"
+            | "cjsx"
+            | "mts"
+            | "mtsx"
+            | "cts"
+            | "ctsx"
+    )
+}
+
+fn collect_negative_incomplete_paths(expected: &[String], health: &Value) -> Vec<String> {
+    let candidates = health["candidates"].as_array();
+    let decisions = health["evaluations"]["decisions"].as_array();
+    let mut incomplete = Vec::new();
+    for path in expected {
+        let Some(candidate) = candidates.and_then(|list| list.iter().find(|c| c["path"] == *path))
+        else {
+            continue;
+        };
+        if candidate["selectionDecision"] == "excluded" || candidate["analysisOutcome"] != "analyzed"
+        {
+            continue;
+        }
+        let identity = candidate["candidateIdentity"].as_str();
+        let gate_failed = decisions.is_some_and(|all| {
+            all.iter()
+                .filter(|d| identity.is_some_and(|id| d["candidateIdentity"] == id))
+                .any(|d| d["gates"]["negativeCompleteness"] == "failed")
+        });
+        if candidate["negativeEvidenceEligible"] != true || gate_failed {
+            incomplete.push(path.clone());
+        }
+    }
+    incomplete
+}
+
+fn has_negative_completeness_warning(report: &Value) -> bool {
+    report["findings"].as_array().is_some_and(|findings| {
+        findings.iter().any(|finding| {
+            finding["rule"] == "analysis_scope_incomplete"
+                && finding["severity"] == "warn"
+                && finding["message"]
+                    .as_str()
+                    .is_some_and(|msg| msg.starts_with("Negative completeness missing"))
+        })
+    })
 }
 
 fn qualified_build_complete(root: &Path) -> bool {
@@ -395,6 +473,10 @@ fn change_coverage(
         let candidate = candidates.and_then(|list| list.iter().find(|c| c["path"] == *path));
         let (status, file_reasons) = match candidate {
             Some(c) => classify_candidate(c, decisions),
+            None if !is_bounded_esm_typescript_path(path) => (
+                "unsupported",
+                vec!["OUTSIDE_BOUNDED_ESM_TYPESCRIPT_PROFILE".to_owned()],
+            ),
             None => ("missing", vec!["CANDIDATE_NOT_INDEXED".to_owned()]),
         };
         if status == "analyzed" && file_reasons.is_empty() {
@@ -425,6 +507,15 @@ fn classify_candidate(
 ) -> (&'static str, Vec<String>) {
     if candidate["selectionDecision"] == "excluded" {
         return ("excluded", Vec::new());
+    }
+    if !candidate["path"]
+        .as_str()
+        .is_some_and(is_bounded_esm_typescript_path)
+    {
+        return (
+            "unsupported",
+            vec!["OUTSIDE_BOUNDED_ESM_TYPESCRIPT_PROFILE".to_owned()],
+        );
     }
     let outcome = candidate["analysisOutcome"].as_str().unwrap_or("missing");
     let status = match outcome {
@@ -593,5 +684,226 @@ mod tests {
         );
         let err = parse_analyzer_identity_asset(&raw).unwrap_err();
         assert_eq!(error_code(&err), "INTERNAL_ERROR");
+    }
+
+    #[test]
+    fn bounded_esm_typescript_extension_gate_matches_contract() {
+        for allowed in [
+            "a.js",
+            "a.jsx",
+            "a.ts",
+            "a.tsx",
+            "a.mjs",
+            "a.mjsx",
+            "a.cjs",
+            "a.cjsx",
+            "a.mts",
+            "a.mtsx",
+            "a.cts",
+            "a.ctsx",
+            ".ts",
+            "packages/core/src/index.ts",
+        ] {
+            assert!(is_bounded_esm_typescript_path(allowed), "expected allowed: {allowed}");
+        }
+        for rejected in [
+            "src/lib.rs",
+            "src/lib.RS",
+            "src/app.py",
+            "migrations/001.sql",
+            "README.md",
+            "src/lib.ts.rs",
+            "dir.ts/file",
+            "src/file.ts\n",
+            "Makefile",
+            "",
+        ] {
+            assert!(!is_bounded_esm_typescript_path(rejected), "expected rejected: {rejected}");
+        }
+    }
+
+    #[test]
+    fn classify_candidate_refuses_selected_non_ts_js_paths_regardless_of_outcome() {
+        let passing_decision = json!({
+            "candidateIdentity": "rust:domain/src/reservation.rs",
+            "decisionKind": "exact_subject",
+            "gates": {
+                "discoveryAndScope": "passed",
+                "bindingAndIntegrity": "passed",
+                "currentFreshness": "passed",
+                "capabilityMatch": "passed",
+                "negativeCompleteness": "passed",
+                "taskRelativeAuthority": "passed"
+            }
+        });
+        for outcome in ["analyzed", "unsupported", "failed", "missing"] {
+            let candidate = json!({
+                "candidateIdentity": "rust:domain/src/reservation.rs",
+                "path": "domain/src/reservation.rs",
+                "selectionDecision": "selected",
+                "analysisOutcome": outcome,
+                "negativeEvidenceEligible": true
+            });
+            let (status, reasons) =
+                classify_candidate(&candidate, Some(&vec![passing_decision.clone()]));
+            assert_eq!(status, "unsupported", "outcome={outcome}");
+            assert_eq!(reasons, vec!["OUTSIDE_BOUNDED_ESM_TYPESCRIPT_PROFILE"]);
+        }
+
+        let excluded = json!({
+            "candidateIdentity": "rust:target/lib.rs",
+            "path": "target/lib.rs",
+            "selectionDecision": "excluded",
+            "analysisOutcome": "not_applicable"
+        });
+        assert_eq!(classify_candidate(&excluded, None), ("excluded", Vec::new()));
+
+        let ts_candidate = json!({
+            "candidateIdentity": "typescript:src/index.ts",
+            "path": "src/index.ts",
+            "selectionDecision": "selected",
+            "analysisOutcome": "analyzed",
+            "negativeEvidenceEligible": true
+        });
+        let ts_decision = json!({
+            "candidateIdentity": "typescript:src/index.ts",
+            "decisionKind": "exact_subject",
+            "gates": {
+                "discoveryAndScope": "passed",
+                "bindingAndIntegrity": "passed",
+                "currentFreshness": "passed",
+                "capabilityMatch": "passed",
+                "negativeCompleteness": "passed",
+                "taskRelativeAuthority": "passed"
+            }
+        });
+        assert_eq!(
+            classify_candidate(&ts_candidate, Some(&vec![ts_decision])),
+            ("analyzed", Vec::new())
+        );
+    }
+
+    #[test]
+    fn change_and_repository_coverage_reject_rust_even_when_missing_or_analyzed() {
+        let health = json!({
+            "candidates": [
+                {
+                    "candidateIdentity": "rust:src/lib.rs",
+                    "path": "src/lib.rs",
+                    "selectionDecision": "selected",
+                    "analysisOutcome": "analyzed",
+                    "negativeEvidenceEligible": true
+                },
+                {
+                    "candidateIdentity": "typescript:src/main.ts",
+                    "path": "src/main.ts",
+                    "selectionDecision": "selected",
+                    "analysisOutcome": "analyzed",
+                    "negativeEvidenceEligible": true
+                }
+            ],
+            "evaluations": {
+                "decisions": [
+                    {
+                        "candidateIdentity": "rust:src/lib.rs",
+                        "decisionKind": "exact_subject",
+                        "gates": {
+                            "discoveryAndScope": "passed",
+                            "bindingAndIntegrity": "passed",
+                            "currentFreshness": "passed",
+                            "capabilityMatch": "passed",
+                            "negativeCompleteness": "passed",
+                            "taskRelativeAuthority": "passed"
+                        }
+                    },
+                    {
+                        "candidateIdentity": "typescript:src/main.ts",
+                        "decisionKind": "exact_subject",
+                        "gates": {
+                            "discoveryAndScope": "passed",
+                            "bindingAndIntegrity": "passed",
+                            "currentFreshness": "passed",
+                            "capabilityMatch": "passed",
+                            "negativeCompleteness": "passed",
+                            "taskRelativeAuthority": "passed"
+                        }
+                    }
+                ]
+            }
+        });
+        let (repo, blocking) = repository_coverage(&health);
+        assert_eq!(repo["status"], "partial");
+        assert!(blocking.contains(&"COVERAGE_UNSUPPORTED".to_owned()));
+        assert_eq!(
+            repo["files"][0],
+            json!({
+                "path": "src/lib.rs",
+                "status": "unsupported",
+                "reasons": ["OUTSIDE_BOUNDED_ESM_TYPESCRIPT_PROFILE"]
+            })
+        );
+
+        let mut reasons = BTreeSet::new();
+        let (change, complete) = change_coverage(
+            &["src/lib.rs".to_owned(), "src/unindexed.rs".to_owned()],
+            &health,
+            &mut reasons,
+        );
+        assert!(!complete);
+        assert!(reasons.contains("CHANGE_PATH_UNSUPPORTED"));
+        assert_eq!(change["analyzed"], json!([]));
+        for file in change["files"].as_array().unwrap() {
+            assert_eq!(file["status"], "unsupported");
+            assert_eq!(
+                file["reasons"],
+                json!(["OUTSIDE_BOUNDED_ESM_TYPESCRIPT_PROFILE"])
+            );
+        }
+    }
+
+    #[test]
+    fn negative_completeness_gap_prevents_clean_pass() {
+        let health = json!({
+            "candidates": [
+                {
+                    "candidateIdentity": "typescript:src/service.ts",
+                    "path": "src/service.ts",
+                    "selectionDecision": "selected",
+                    "analysisOutcome": "analyzed",
+                    "negativeEvidenceEligible": false
+                }
+            ],
+            "evaluations": {
+                "decisions": [
+                    {
+                        "candidateIdentity": "typescript:src/service.ts",
+                        "decisionKind": "exact_subject",
+                        "gates": {
+                            "discoveryAndScope": "passed",
+                            "bindingAndIntegrity": "passed",
+                            "currentFreshness": "passed",
+                            "capabilityMatch": "passed",
+                            "negativeCompleteness": "failed",
+                            "taskRelativeAuthority": "passed"
+                        }
+                    }
+                ]
+            }
+        });
+        let expected = vec!["src/service.ts".to_owned()];
+        assert_eq!(
+            collect_negative_incomplete_paths(&expected, &health),
+            vec!["src/service.ts".to_owned()]
+        );
+        let mut report = json!({
+            "findings": [{
+                "rule": "analysis_scope_incomplete",
+                "severity": "warn",
+                "message": "Negative completeness missing for changed path(s): src/service.ts"
+            }]
+        });
+        assert!(has_negative_completeness_warning(&report));
+        report["findings"] = json!([]);
+        assert!(!has_negative_completeness_warning(&report));
     }
 }

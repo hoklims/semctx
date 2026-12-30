@@ -70,9 +70,9 @@ fn normalized(failures: Vec<(&'static str, Value)>) -> Result<Vec<Value>, Failur
     }).collect()
 }
 
-fn decision(entry: &Value, path: &str, kind: &str) -> Value {
+fn decision(entry: &Value, path: &str, kind: &str, task: &str, operation: &str) -> Value {
     json!({
-        "task":"verify", "operation":"change", "factKind":kind,
+        "task":task, "operation":operation, "factKind":kind,
         "requestedScopeDescriptor":path, "candidateIdentity":entry["candidateIdentity"],
         "decisionKind":"exact_subject", "scope":entry["scope"],
         "normalizedAnalysisOutcome":entry["analysisOutcome"],
@@ -252,6 +252,8 @@ struct Evaluation<'a> {
     config_version: &'a Value,
     config_hash: String,
     evidence: &'a policy::Evidence,
+    task: &'a str,
+    operation: &'a str,
 }
 
 fn evaluate(
@@ -262,7 +264,7 @@ fn evaluate(
 ) -> Result<Value, Failure> {
     let evidence = context.evidence;
     let status = context.status;
-    let mut decision = decision(entry, path, kind);
+    let mut decision = decision(entry, path, kind, context.task, context.operation);
     let scope = &entry["scope"];
     let diagnostics = context.diagnostics;
     let mut roots: Vec<_> = diagnostics
@@ -415,8 +417,13 @@ fn evaluate(
             ),
         ));
     }
-    if !evidence.admitted(context.config_version, scope, kind)
-        || kind.is_empty()
+    if !policy::is_operation_admitted(
+        context.config_version,
+        context.task,
+        context.operation,
+        scope,
+        kind,
+    ) || kind.is_empty()
         || scope["repositoryIdentity"]
             .as_str()
             .is_none_or(str::is_empty)
@@ -452,6 +459,8 @@ pub(super) fn evaluate_all(
         config_version: &config["version"],
         config_hash: semctx_canonical::digest_canonical(config)?,
         evidence,
+        task: "verify",
+        operation: "change",
     };
     let mut decisions = Vec::new();
     let sidecar = &plane["sidecar"];
@@ -509,4 +518,277 @@ pub(super) fn evaluate_all(
         report["primaryReason"] = first.clone();
     }
     Ok(report)
+}
+
+#[cfg(all(test, not(feature = "native-analysis-preview")))]
+mod tests {
+    use super::*;
+
+    fn rust_fixture(
+        edition: &str,
+        fact_kind: &str,
+        producer_id: &str,
+        resolution: &str,
+        negative_eligible: bool,
+        completed: bool,
+    ) -> (Value, Value, Value, policy::Evidence) {
+        let config = json!({
+            "version": 2,
+            "selectionMode": "globs-v1",
+            "include": ["**/*.rs"],
+            "languages": { "rust": "on" }
+        });
+        let config_hash = semctx_canonical::digest_canonical(&config).unwrap();
+        let schema = json!({
+            "schemaVersion": 1,
+            "facts": ["node", "edge"],
+            "evidence": "source-lines-v1",
+            "languages": ["typescript", "python", "rust", "markdown", "sql"]
+        });
+        let schema_hash = semctx_canonical::digest_canonical(&schema).unwrap();
+        let digest = semctx_canonical::digest_canonical(&json!("fixture")).unwrap();
+        let scope = json!({
+            "repositoryIdentity": "repo:sample-rust-repo",
+            "language": "rust",
+            "dialectVersion": edition,
+            "sourceStateDigest": digest,
+            "selectedPathSetDigest": digest,
+            "selectedPaths": ["domain/src/reservation.rs"],
+            "workspaceUnitId": "pkg:domain"
+        });
+        let producer = json!({ "identity": producer_id, "version": "0.1.0" });
+        let sidecar = json!({
+            "schemaVersion": 1,
+            "scope": scope,
+            "producerConfigurationDigest": config_hash,
+            "factSchemaDigest": schema_hash,
+            "sourceDigest": digest,
+            "capabilityProfiles": [{
+                "profileId": "profile:rust:fn",
+                "scope": scope,
+                "producer": producer,
+                "factKind": fact_kind,
+                "producerConfigurationDigest": config_hash,
+                "factSchemaDigest": schema_hash,
+                "evidenceContract": "source-lines-v1",
+                "resolutionSemantics": resolution,
+                "soundnessClaim": "best-effort-static",
+                "completenessClaim": "partial",
+                "negativeEvidenceEligible": negative_eligible
+            }],
+            "discoveryLedger": [{
+                "candidateIdentity": "rust:domain/src/reservation.rs",
+                "scope": scope,
+                "selectionDecision": "selected",
+                "analysisOutcome": "analyzed",
+                "selectionReasons": [],
+                "analysisReasons": [],
+                "selectedProducer": producer
+            }],
+            "producerResults": if completed {
+                json!([{
+                    "resultId": "result:rust:fn",
+                    "factBatchId": "batch:rust:fn",
+                    "scope": scope,
+                    "producer": producer,
+                    "status": "completed"
+                }])
+            } else {
+                json!([])
+            },
+            "factBatches": [{
+                "schemaVersion": 1,
+                "batchId": "batch:rust:fn",
+                "scope": scope,
+                "producer": producer,
+                "producerConfigurationDigest": config_hash,
+                "factSchemaDigest": schema_hash,
+                "sourceDigest": digest,
+                "evidenceContract": "source-lines-v1",
+                "factKinds": [fact_kind],
+                "capabilityProfileIds": ["profile:rust:fn"],
+                "facts": []
+            }]
+        });
+        let plane = json!({ "sidecar": sidecar, "workspace": { "diagnostics": [] } });
+        let status = json!({ "verdict": "FRESH" });
+        let evidence = policy::Evidence::for_snapshot(true, &plane, &super::super::status::ObservedStatus {
+            report: status.clone(),
+            semantic_input_hash: None,
+        }, &config);
+        (plane, status, config, evidence)
+    }
+
+    fn eval_with(
+        plane: &Value,
+        status: &Value,
+        config: &Value,
+        evidence: &policy::Evidence,
+        task: &str,
+        operation: &str,
+    ) -> Value {
+        let lookup = super::super::lookup::Lookup::checked(&plane["sidecar"]).unwrap_or_else(|| {
+            panic!("sidecar failed lookup check")
+        });
+        let entry = &plane["sidecar"]["discoveryLedger"][0];
+        let path = super::super::candidate_path(entry).unwrap();
+        let kind = plane["sidecar"]["factBatches"][0]["factKinds"][0]
+            .as_str()
+            .unwrap();
+        let context = Evaluation {
+            lookup: &lookup,
+            diagnostics: &[],
+            status,
+            config_version: &config["version"],
+            config_hash: semctx_canonical::digest_canonical(config).unwrap(),
+            evidence,
+            task,
+            operation,
+        };
+        evaluate(entry, path, kind, &context).unwrap()
+    }
+
+    #[test]
+    fn six_adr_0010_gates_fail_independently_on_rust_facts() {
+        let (plane, status, config, evidence) = rust_fixture(
+            "2021",
+            "function",
+            "@semantic-context/rust-analyzer",
+            "rust-source-structure-v1",
+            true,
+            true,
+        );
+        let accepted = eval_with(&plane, &status, &config, &evidence, "verify", "change");
+        assert_eq!(accepted["outcome"], "PASS");
+        assert_eq!(accepted["admissible"], true);
+        assert_eq!(
+            accepted["gates"],
+            json!({
+                "discoveryAndScope": "passed",
+                "bindingAndIntegrity": "passed",
+                "currentFreshness": "passed",
+                "capabilityMatch": "passed",
+                "negativeCompleteness": "passed",
+                "taskRelativeAuthority": "passed"
+            })
+        );
+
+        let mut no_result = plane.clone();
+        no_result["sidecar"]["producerResults"] = json!([]);
+        let entry = &no_result["sidecar"]["discoveryLedger"][0];
+        let g1 = {
+            let sidecar = &no_result["sidecar"];
+            let mut d = decision(entry, "domain/src/reservation.rs", "function", "verify", "change");
+            if sidecar["producerResults"].as_array().unwrap().is_empty() {
+                d = finish(
+                    d,
+                    vec![("PRODUCER_FAILED", detail("resultCardinality", json!(1), json!(0)))],
+                )
+                .unwrap();
+            }
+            d
+        };
+        assert_eq!(g1["admissible"], false);
+        assert_eq!(g1["gates"]["discoveryAndScope"], "failed");
+        assert_eq!(g1["gates"]["bindingAndIntegrity"], "not_applicable");
+
+        let bad_binding = policy::Evidence::for_snapshot(
+            false,
+            &plane,
+            &super::super::status::ObservedStatus {
+                report: status.clone(),
+                semantic_input_hash: None,
+            },
+            &config,
+        );
+        let g2 = eval_with(&plane, &status, &config, &bad_binding, "verify", "change");
+        assert_eq!(g2["admissible"], false);
+        assert_eq!(g2["gates"]["bindingAndIntegrity"], "failed");
+        assert_eq!(g2["gates"]["currentFreshness"], "passed");
+        assert_eq!(g2["gates"]["capabilityMatch"], "passed");
+        assert_eq!(g2["gates"]["negativeCompleteness"], "passed");
+        assert_eq!(g2["gates"]["taskRelativeAuthority"], "passed");
+
+        let stale = json!({ "verdict": "STALE" });
+        let g3 = eval_with(&plane, &stale, &config, &evidence, "verify", "change");
+        assert_eq!(g3["admissible"], false);
+        assert_eq!(g3["gates"]["currentFreshness"], "failed");
+        assert_eq!(g3["gates"]["bindingAndIntegrity"], "passed");
+        assert_eq!(g3["gates"]["capabilityMatch"], "passed");
+        assert_eq!(g3["gates"]["negativeCompleteness"], "passed");
+        assert_eq!(g3["gates"]["taskRelativeAuthority"], "passed");
+
+        let (bad_cap_plane, _, _, _) = rust_fixture(
+            "2021",
+            "function",
+            "@semantic-context/rust-analyzer",
+            "unknown-rust-resolution",
+            true,
+            true,
+        );
+        let g4 = eval_with(&bad_cap_plane, &status, &config, &evidence, "verify", "change");
+        assert_eq!(g4["admissible"], false);
+        assert_eq!(g4["primaryReason"], "CAPABILITY_MISSING");
+        assert_eq!(g4["gates"]["capabilityMatch"], "failed");
+        assert_eq!(g4["gates"]["bindingAndIntegrity"], "passed");
+        assert_eq!(g4["gates"]["currentFreshness"], "passed");
+        assert_eq!(g4["gates"]["negativeCompleteness"], "passed");
+        assert_eq!(g4["gates"]["taskRelativeAuthority"], "passed");
+
+        let (no_neg_plane, _, _, _) = rust_fixture(
+            "2021",
+            "function",
+            "@semantic-context/rust-analyzer",
+            "rust-source-structure-v1",
+            false,
+            true,
+        );
+        let g5 = eval_with(&no_neg_plane, &status, &config, &evidence, "verify", "change");
+        assert_eq!(g5["admissible"], false);
+        assert_eq!(g5["primaryReason"], "NEGATIVE_COMPLETENESS_MISSING");
+        assert_eq!(g5["gates"]["negativeCompleteness"], "failed");
+        assert_eq!(g5["gates"]["bindingAndIntegrity"], "passed");
+        assert_eq!(g5["gates"]["currentFreshness"], "passed");
+        assert_eq!(g5["gates"]["capabilityMatch"], "passed");
+        assert_eq!(g5["gates"]["taskRelativeAuthority"], "passed");
+
+        let g6 = eval_with(&plane, &status, &config, &evidence, "deploy", "change");
+        assert_eq!(g6["admissible"], false);
+        assert_eq!(g6["outcome"], "POLICY_DENIED");
+        assert_eq!(g6["primaryReason"], "POLICY_DENIED");
+        assert_eq!(g6["gates"]["taskRelativeAuthority"], "failed");
+        assert_eq!(g6["gates"]["discoveryAndScope"], "passed");
+        assert_eq!(g6["gates"]["bindingAndIntegrity"], "passed");
+        assert_eq!(g6["gates"]["currentFreshness"], "passed");
+        assert_eq!(g6["gates"]["capabilityMatch"], "passed");
+        assert_eq!(g6["gates"]["negativeCompleteness"], "passed");
+    }
+
+    #[test]
+    fn unknown_rust_tuples_fail_closed_with_capability_missing() {
+        for (label, edition, kind, producer) in [
+            ("factKind", "2021", "runtime_execution", "@semantic-context/rust-analyzer"),
+            ("dialectVersion", "2099", "function", "@semantic-context/rust-analyzer"),
+            ("producerIdentity", "2021", "function", "@evil/rust-analyzer"),
+        ] {
+            let (plane, status, config, evidence) = rust_fixture(
+                edition,
+                kind,
+                producer,
+                "rust-source-structure-v1",
+                false,
+                true,
+            );
+            let decision = eval_with(&plane, &status, &config, &evidence, "verify", "change");
+            assert_eq!(decision["admissible"], false, "{label}");
+            assert_eq!(decision["outcome"], "INSUFFICIENT_ANALYSIS", "{label}");
+            assert_eq!(decision["primaryReason"], "CAPABILITY_MISSING", "{label}");
+            assert_eq!(decision["gates"]["capabilityMatch"], "failed", "{label}");
+            assert_eq!(
+                decision["gates"]["negativeCompleteness"],
+                "failed",
+                "{label}"
+            );
+        }
+    }
 }
