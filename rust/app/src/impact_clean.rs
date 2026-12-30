@@ -19,6 +19,8 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 #[cfg(all(feature = "native-only", any(unix, windows)))]
+pub(crate) mod rust_v2;
+#[cfg(all(feature = "native-only", any(unix, windows)))]
 mod typescript;
 
 pub(crate) enum Outcome {
@@ -92,6 +94,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         .collect::<Option<Vec<_>>>()?;
     let args = parse_args(&utf8);
     let output = args.flag_string("output");
+    let surfaces = args.flag_string("surfaces");
     let has = |name| args.flags().iter().any(|(key, _)| *key == name);
     let base = args.flag_string("base");
     let head = args.flag_string("head");
@@ -101,11 +104,12 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         || args.flags().iter().any(|(name, _)| {
             !matches!(
                 *name,
-                "json" | "format" | "root" | "output" | "base" | "head" | "staged"
+                "json" | "format" | "root" | "output" | "base" | "head" | "staged" | "surfaces"
             )
         })
+        || has("surfaces") && surfaces.is_none()
         || output.is_some()
-            && (!cfg!(feature = "native-only") || has("base") || has("head") || has("staged"))
+            && !cfg!(feature = "native-only")
         || has("base") && base.is_none()
         || has("head") && head.is_none()
         || has("staged") && (!staged || base.is_some())
@@ -129,6 +133,44 @@ pub(crate) fn run(args: &[OsString]) -> Option<Outcome> {
         head: head.unwrap_or("HEAD"),
         staged,
     };
+    #[cfg(all(feature = "native-only", any(unix, windows)))]
+    if let Some(result) = rust_v2::observe(root, &source, surfaces.map(Path::new)) {
+        let report = match result {
+            Ok(report) => report,
+            Err(error) => {
+                let label = index_read::paint("ERROR", 31, index_read::color_enabled());
+                eprintln!("{label} [{}] {}", error.code, error.message);
+                return Some(Outcome::OutputFailed(io::Error::other(error.message)));
+            }
+        };
+        let json = serde_json::to_string_pretty(&report).ok()?;
+        let stdout = if as_json {
+            json.clone()
+        } else {
+            render_text(&report, index_read::color_enabled())?
+        };
+        if let Some(output) = output {
+            let destination = report_output::absolute(Path::new(output)).ok()?;
+            destination.to_str()?;
+            let contents = format!("{json}\n");
+            match report_output::replace(root, &destination, contents.as_bytes()) {
+                Ok(()) => (),
+                Err(report_output::OutputError::Linked(linked)) => {
+                    return Some(Outcome::LinkedOutput {
+                        destination,
+                        linked,
+                    });
+                }
+                Err(report_output::OutputError::Io(error)) => {
+                    return Some(Outcome::OutputFailed(error));
+                }
+            }
+        }
+        return Some(Outcome::Report(stdout));
+    }
+    if surfaces.is_some() || output.is_some() && (has("base") || has("head") || has("staged")) {
+        return None;
+    }
     let report = observe_empty_impact(root, &source, decode_sql_facts, index_read::mcp_status)
         .or_else(|| {
             observe_empty_impact(root, &source, decode_markdown_relation_facts, |root| {
@@ -223,7 +265,7 @@ fn render_text(report: &Value, color: bool) -> Option<String> {
         "\n{}\n  binding    : {} ({} side)\n  confidence : {} ({})\n  blast      : {}{}\n  semantic   : {}\n  coverage   : {}/{} files analyzed\n",
         heading(&title),
         binding["status"].as_str()?,
-        binding["rangeSide"].as_str()?,
+        binding["rangeSide"].as_str().unwrap_or("none"),
         confidence["level"].as_str()?,
         reasons,
         report["blastRadius"]["scope"].as_str()?,
@@ -249,27 +291,32 @@ fn render_text(report: &Value, color: bool) -> Option<String> {
         let path = file["path"].as_str()?;
         let status = file["status"].as_str()?;
         let language = file["coverage"]["language"].as_str()?;
+        let cov_status = file["coverage"]["status"].as_str().unwrap_or("analyzed");
         writeln!(
             output,
             "  {path} {}",
-            dim(&format!("[{status}, {language} analyzed]"))
+            dim(&format!("[{status}, {language} {cov_status}]"))
         )
         .ok()?;
     }
-    for unit in report["changes"]["units"].as_array()? {
-        let marker = index_read::paint("*", 33, color);
-        let names = unit["names"]
-            .as_array()?
-            .iter()
-            .map(Value::as_str)
-            .collect::<Option<Vec<_>>>()?
-            .join(", ");
-        let subject = if names.is_empty() {
-            unit["file"].as_str()?
-        } else {
-            &names
-        };
-        writeln!(output, "  {marker} {} {subject}", unit["kind"].as_str()?,).ok()?;
+    if let Some(units) = report["changes"]["units"].as_array() {
+        for unit in units {
+            let marker = index_read::paint("*", 33, color);
+            let names = unit["names"]
+                .as_array()?
+                .iter()
+                .map(Value::as_str)
+                .collect::<Option<Vec<_>>>()?
+                .join(", ");
+            let subject = if names.is_empty() {
+                unit["file"].as_str()?
+            } else {
+                &names
+            };
+            writeln!(output, "  {marker} {} {subject}", unit["kind"].as_str()?).ok()?;
+        }
+    } else {
+        writeln!(output, "{}", dim("  units not computed (binding broken)")).ok()?;
     }
     for (title, key) in [
         ("Directly affected", "directlyAffected"),
@@ -279,7 +326,11 @@ fn render_text(report: &Value, color: bool) -> Option<String> {
             "possiblyAffected",
         ),
     ] {
-        let targets = report[key].as_array()?;
+        let Some(targets) = report[key].as_array() else {
+            writeln!(output, "\n{}", heading(&format!("{title} (unavailable)"))).ok()?;
+            writeln!(output, "{}", dim("  not computed (binding broken)")).ok()?;
+            continue;
+        };
         writeln!(
             output,
             "\n{}",
@@ -310,7 +361,7 @@ fn render_text(report: &Value, color: bool) -> Option<String> {
             .ok()?;
         }
     }
-    let claims = report["exposedClaims"].as_array()?;
+    let claims = report["exposedClaims"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     if !claims.is_empty() {
         writeln!(output, "\n{}", heading("Exposed claims")).ok()?;
         for claim in claims {

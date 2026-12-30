@@ -154,7 +154,12 @@ pub fn build_targeted_context_pack(
         .iter()
         .filter(|e| e["kind"] == "declares" && e["to"] == id);
     let owner = owners.next().ok_or(PackError::MissingEvidence)?;
-    if owners.next().is_some() || owner["from"] != format!("mod:{path}") {
+    let expected_mod = format!("mod:{path}");
+    let expected_test = format!("test:{path}");
+    if owners.next().is_some()
+        || (owner["from"] != expected_mod
+            && !(path.ends_with(".rs") && owner["from"] == expected_test))
+    {
         return Err(PackError::MissingEvidence);
     }
     build(rows, frame, now, Some((id, analyzed)))
@@ -212,12 +217,19 @@ fn build<'a>(
         let (from, to) = (text(edge, "from")?, text(edge, "to")?);
         let source = nodes.get(from).ok_or(PackError::MissingEvidence)?;
         let target = nodes.get(to).ok_or(PackError::MissingEvidence)?;
-        if source["kind"] != "function" || !eligible(source) {
+        if !eligible(source) {
             continue;
         }
-        if edge["kind"] == "calls" && target["kind"] == "function" && eligible(target) {
+        if source["kind"] == "function"
+            && edge["kind"] == "calls"
+            && target["kind"] == "function"
+            && eligible(target)
+        {
             calls.entry(from).or_default().insert(to);
         } else if matches!(
+            source["kind"].as_str(),
+            Some("function" | "type" | "enum" | "symbol")
+        ) && matches!(
             edge["kind"].as_str(),
             Some("constrained_by" | "implements_capability" | "related_to" | "declares")
         ) && markers.contains(to)
@@ -395,6 +407,12 @@ fn build<'a>(
     if target.is_some() {
         warnings.push("Only observed declarations and relationships are shown. Missing links do not establish that no dependency or test exists.");
     }
+    if primary
+        .iter()
+        .any(|id| nodes[id.as_str()]["metadata"]["language"] == "rust")
+    {
+        warnings.push("ADR 0038 bounded Rust facts are partial (negativeEvidenceEligible: false); absence of a symbol or relation does not establish non-existence.");
+    }
     let generator = cli_generator()?;
     Ok(
         json!({"taskFrame":frame,"hardConstraints":[],"authoritativeClaims":[],
@@ -470,5 +488,149 @@ mod tests {
             build_targeted_context_pack(&facts, &message, "", &allowed, false),
             Err(PackError::UnsupportedTask)
         ));
+    }
+
+    #[test]
+    fn mixed_pack_selects_rust_marker_seeds_and_warns_partial_profile() {
+        let facts = json!({
+            "graph": {
+                "nodes": [
+                    {
+                        "id": "mod:domain/src/reservation.rs",
+                        "kind": "module",
+                        "name": "reservation",
+                        "filePath": "domain/src/reservation.rs",
+                        "evidence": [{"filePath": "domain/src/reservation.rs", "sourceKind": "code", "startLine": 1, "endLine": 1}],
+                        "tags": [],
+                        "metadata": {"language": "rust"}
+                    },
+                    {
+                        "id": "sym:function:domain/src/reservation.rs:confirm",
+                        "kind": "function",
+                        "name": "confirm",
+                        "filePath": "domain/src/reservation.rs",
+                        "evidence": [{"filePath": "domain/src/reservation.rs", "sourceKind": "code", "startLine": 4, "endLine": 12}],
+                        "tags": [],
+                        "metadata": {"language": "rust"}
+                    },
+                    {
+                        "id": "sym:type:domain/src/reservation.rs:Booking",
+                        "kind": "type",
+                        "name": "Booking",
+                        "filePath": "domain/src/reservation.rs",
+                        "evidence": [{"filePath": "domain/src/reservation.rs", "sourceKind": "code", "startLine": 2, "endLine": 3}],
+                        "tags": [],
+                        "metadata": {"language": "rust"}
+                    },
+                    {
+                        "id": "cap:reservation-confirmation",
+                        "kind": "capability",
+                        "name": "reservation-confirmation",
+                        "evidence": [],
+                        "tags": [],
+                        "metadata": {}
+                    }
+                ],
+                "edges": [
+                    {"from": "mod:domain/src/reservation.rs", "to": "sym:function:domain/src/reservation.rs:confirm", "kind": "declares"},
+                    {"from": "sym:function:domain/src/reservation.rs:confirm", "to": "cap:reservation-confirmation", "kind": "implements_capability"},
+                    {"from": "sym:type:domain/src/reservation.rs:Booking", "to": "cap:reservation-confirmation", "kind": "related_to"}
+                ]
+            },
+            "evidence": [
+                {"id": "ev:code:domain/src/reservation.rs:2:3", "filePath": "domain/src/reservation.rs", "sourceKind": "code", "startLine": 2, "endLine": 3},
+                {"id": "ev:code:domain/src/reservation.rs:4:12", "filePath": "domain/src/reservation.rs", "sourceKind": "code", "startLine": 4, "endLine": 12}
+            ],
+            "claims": []
+        });
+        let frame = json!({
+            "id": "task:01234567",
+            "rawTask": "Inspect reservation confirmation",
+            "mode": "bugfix",
+            "capabilities": ["reservation-confirmation"],
+            "hardInvariants": [],
+            "softConstraints": [],
+            "boundedContexts": [],
+            "observedBehavior": [],
+            "expectedBehavior": [],
+            "acceptanceEvidence": [],
+            "nonGoals": [],
+            "riskSurfaces": [],
+            "hypotheses": [],
+            "createdAt": "2026-10-17T10:00:00.000Z"
+        });
+        let pack = build_mixed_context_pack(&facts, &frame, "2026-10-17T10:00:00.000Z").unwrap();
+        let primary_ids: Vec<&str> = pack["primaryNodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|n| n["id"].as_str())
+            .collect();
+        assert!(primary_ids.contains(&"sym:function:domain/src/reservation.rs:confirm"));
+        assert!(primary_ids.contains(&"sym:type:domain/src/reservation.rs:Booking"));
+        assert_eq!(pack["authoritativeClaims"], json!([]));
+        assert!(
+            pack["meta"]["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w.as_str().is_some_and(|s| s.contains("negativeEvidenceEligible: false")))
+        );
+    }
+
+    #[test]
+    fn targeted_pack_accepts_rust_integration_test_owner() {
+        let facts = json!({
+            "graph": {
+                "nodes": [
+                    {
+                        "id": "test:tests/it.rs",
+                        "kind": "test",
+                        "name": "it",
+                        "filePath": "tests/it.rs",
+                        "evidence": [{"filePath": "tests/it.rs", "sourceKind": "test", "startLine": 1, "endLine": 1}],
+                        "tags": [],
+                        "metadata": {"language": "rust"}
+                    },
+                    {
+                        "id": "sym:function:tests/it.rs:helper",
+                        "kind": "function",
+                        "name": "helper",
+                        "filePath": "tests/it.rs",
+                        "evidence": [{"filePath": "tests/it.rs", "sourceKind": "code", "startLine": 2, "endLine": 4}],
+                        "tags": [],
+                        "metadata": {"language": "rust"}
+                    }
+                ],
+                "edges": [
+                    {"from": "test:tests/it.rs", "to": "sym:function:tests/it.rs:helper", "kind": "declares"}
+                ]
+            },
+            "evidence": [
+                {"id": "ev:code:tests/it.rs:2:4", "filePath": "tests/it.rs", "sourceKind": "code", "startLine": 2, "endLine": 4}
+            ],
+            "claims": []
+        });
+        let frame = json!({
+            "id": "task:89abcdef",
+            "rawTask": "Inspect helper in tests/it.rs",
+            "mode": "bugfix",
+            "capabilities": [],
+            "hardInvariants": [],
+            "softConstraints": [],
+            "boundedContexts": [],
+            "observedBehavior": [],
+            "expectedBehavior": [],
+            "acceptanceEvidence": [],
+            "nonGoals": [],
+            "riskSurfaces": [],
+            "hypotheses": [],
+            "createdAt": "2026-10-17T10:00:00.000Z"
+        });
+        let allowed = BTreeSet::from(["tests/it.rs".to_owned()]);
+        let pack =
+            build_targeted_context_pack(&facts, &frame, "2026-10-17T10:00:00.000Z", &allowed, false)
+                .unwrap();
+        assert_eq!(pack["recommendedReads"][0]["path"], "tests/it.rs");
     }
 }

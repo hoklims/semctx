@@ -145,8 +145,6 @@ fn run_semantic_check(args: &ParsedArgs<'_>) -> i32 {
     }
 }
 
-pub(super) fn run_impact(_args: &ParsedArgs<'_>) -> Option<i32> {
-    // Fail-closed: impact diff must emit a canonical ChangeImpactReportSchema,
-    // never a relabeled verify-diff report.
-    None
+pub(super) fn run_impact(args: &ParsedArgs<'_>) -> Option<i32> {
+    crate::impact_clean::rust_v2::run_cli(args)
 }

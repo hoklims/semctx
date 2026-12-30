@@ -477,6 +477,36 @@ pub(crate) struct TaskGraph {
 /// Positive navigation can use a reproduced declaration even if unrelated
 /// files are unsupported. Never grant a task from a prior or partial index.
 #[cfg(feature = "native-analysis-preview")]
+fn is_admissible_partial_rust_sidecar(plane: &Value) -> bool {
+    if plane["sidecar"]["partial"] != true {
+        return false;
+    }
+    let Some(entries) = plane["sidecar"]["discoveryLedger"].as_array() else {
+        return false;
+    };
+    let has_analyzed_rust = entries.iter().any(|entry| {
+        entry["selectionDecision"] == "selected"
+            && entry["analysisOutcome"] == "analyzed"
+            && entry["scope"]["language"] == "rust"
+    });
+    if !has_analyzed_rust {
+        return false;
+    }
+    let Some(profiles) = plane["sidecar"]["capabilityProfiles"].as_array() else {
+        return false;
+    };
+    let rust_profiles: Vec<_> = profiles
+        .iter()
+        .filter(|profile| profile["scope"]["language"] == "rust")
+        .collect();
+    !rust_profiles.is_empty()
+        && rust_profiles.iter().all(|profile| {
+            profile["completenessClaim"] == "partial"
+                && profile["negativeEvidenceEligible"] == false
+        })
+}
+
+#[cfg(feature = "native-analysis-preview")]
 pub(crate) fn task_graph(
     root: &Path,
     generation: &semctx_index_write::IndexGeneration,
@@ -488,9 +518,10 @@ pub(crate) fn task_graph(
     let seal = &status["freshnessSeal"];
     let meta = generation.metadata();
     let plane: Value = serde_json::from_str(meta.get("plane_a_index_snapshot_v1")?).ok()?;
+    let partial_rust = is_admissible_partial_rust_sidecar(&plane);
     if status["verdict"] != "FRESH"
         || status["canRunHighRiskControl"] != true
-        || plane["sidecar"]["partial"] == true
+        || (plane["sidecar"]["partial"] == true && !partial_rust)
         || seal["repositoryGraphHash"] != meta.get("indexed_repository_graph_hash")?.as_str()
         || seal["planeAIndexSnapshotHash"] != digest_canonical(&plane).ok()?
     {
@@ -499,6 +530,16 @@ pub(crate) fn task_graph(
     observed.semantic_input_hash.as_deref()?;
     let health = observe_with_status_mode(root, false, Some(&observed), false).ok()?;
     if !health.reproduced || health.report["binding"]["status"] != "valid" {
+        return None;
+    }
+    if partial_rust
+        && health
+            .report
+            .get("candidates")
+            .and_then(Value::as_array)?
+            .iter()
+            .any(|row| row["language"] == "rust" && row["negativeEvidenceEligible"] == true)
+    {
         return None;
     }
     let mut analyzed = std::collections::BTreeSet::new();
@@ -730,6 +771,40 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
 #[cfg(all(test, feature = "native-analysis-preview"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_rust_sidecar_is_admissible_only_with_non_negative_profiles() {
+        let valid = json!({
+            "sidecar": {
+                "partial": true,
+                "discoveryLedger": [{
+                    "selectionDecision": "selected",
+                    "analysisOutcome": "analyzed",
+                    "scope": {"language": "rust"}
+                }],
+                "capabilityProfiles": [{
+                    "scope": {"language": "rust"},
+                    "completenessClaim": "partial",
+                    "negativeEvidenceEligible": false
+                }]
+            }
+        });
+        assert!(is_admissible_partial_rust_sidecar(&valid));
+
+        let mut negative_eligible = valid.clone();
+        negative_eligible["sidecar"]["capabilityProfiles"][0]["negativeEvidenceEligible"] =
+            json!(true);
+        assert!(!is_admissible_partial_rust_sidecar(&negative_eligible));
+
+        let mut complete_claim = valid.clone();
+        complete_claim["sidecar"]["capabilityProfiles"][0]["completenessClaim"] =
+            json!("complete");
+        assert!(!is_admissible_partial_rust_sidecar(&complete_claim));
+
+        let mut non_rust = valid;
+        non_rust["sidecar"]["discoveryLedger"][0]["scope"]["language"] = json!("typescript");
+        assert!(!is_admissible_partial_rust_sidecar(&non_rust));
+    }
 
     #[test]
     fn navigation_requires_the_published_reference_index_before_projection() {
