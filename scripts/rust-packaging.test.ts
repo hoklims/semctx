@@ -20,11 +20,12 @@ function run(root: string, args: string[], expectedExitCode = 0): string {
   return new TextDecoder().decode(result.stdout);
 }
 
-function callMcpTools(
+async function callMcpTools(
   mcpBinary: string,
   root: string,
   calls: readonly { name: string; arguments: Record<string, unknown> }[],
-): Record<string, unknown>[] {
+  timeoutMs = 30_000,
+): Promise<Record<string, unknown>[]> {
   const messages = [
     {
       jsonrpc: "2.0",
@@ -47,27 +48,69 @@ function callMcpTools(
       },
     })),
   ];
-  const stdin = new TextEncoder().encode(`${messages.map((m) => JSON.stringify(m)).join("\n")}\n`);
-  const result = Bun.spawnSync([mcpBinary], {
+  const proc = Bun.spawn([mcpBinary], {
     cwd: root,
-    stdin,
+    stdin: "pipe",
     stdout: "pipe",
     stderr: "pipe",
   });
-  if (result.exitCode !== 0) {
-    throw new Error(
-      `${mcpBinary} (${result.exitCode}): ${new TextDecoder().decode(result.stderr).slice(0, 500)}`,
-    );
-  }
+  const stderrPromise = new Response(proc.stderr).text();
+  const expectedIds = new Set(calls.map((_, index) => index + 1));
   const responses = new Map<number, Record<string, unknown>>();
-  for (const line of new TextDecoder().decode(result.stdout).split(/\r?\n/)) {
-    if (!line.trim()) continue;
+  const reader = proc.stdout.getReader();
+  const decoder = new TextDecoder();
+  let timedOut = false;
+  let stdinClosed = false;
+  const closeStdin = (): void => {
+    if (stdinClosed) return;
+    stdinClosed = true;
+    proc.stdin.end();
+  };
+  const recordLine = (line: string): void => {
+    if (!line.trim()) return;
     const parsed = JSON.parse(line) as { id?: number; error?: unknown; result?: Record<string, unknown> };
     if (parsed.error !== undefined) {
       throw new Error(`MCP error for id=${String(parsed.id)}: ${JSON.stringify(parsed.error)}`);
     }
-    if (typeof parsed.id === "number" && parsed.result !== undefined) {
+    if (typeof parsed.id === "number" && expectedIds.has(parsed.id) && parsed.result !== undefined) {
       responses.set(parsed.id, parsed.result);
+    }
+  };
+  const timer = setTimeout(() => {
+    timedOut = true;
+    proc.kill();
+    void reader.cancel();
+  }, timeoutMs);
+  let buffer = "";
+  try {
+    proc.stdin.write(`${messages.map((m) => JSON.stringify(m)).join("\n")}\n`);
+    await proc.stdin.flush();
+    while (responses.size < expectedIds.size) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      buffer += decoder.decode(chunk.value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+      for (const line of lines) recordLine(line);
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) recordLine(buffer);
+    closeStdin();
+    const exitCode = await proc.exited;
+    const stderr = await stderrPromise;
+    if (timedOut) {
+      throw new Error(`${mcpBinary} timed out after ${timeoutMs}ms waiting for responses: ${stderr.slice(0, 500)}`);
+    }
+    if (exitCode !== 0) {
+      throw new Error(`${mcpBinary} (${exitCode}): ${stderr.slice(0, 500)}`);
+    }
+  } finally {
+    clearTimeout(timer);
+    reader.releaseLock();
+    closeStdin();
+    if (proc.exitCode === null) {
+      proc.kill();
+      await proc.exited;
     }
   }
   return calls.map((_, index) => {
@@ -125,7 +168,7 @@ function prepareFixture(): string {
   return root;
 }
 
-function expectPackagedRustIndex(entrypoint: string, mcpBinary?: string): void {
+async function expectPackagedRustIndex(entrypoint: string, mcpBinary?: string): Promise<void> {
   const root = prepareFixture();
   const node = Bun.which("node") ?? "node";
   try {
@@ -189,7 +232,7 @@ function expectPackagedRustIndex(entrypoint: string, mcpBinary?: string): void {
     );
 
     if (mcpBinary !== undefined) {
-      const [mcpHealth, mcpInspect, mcpSemanticInspect, mcpSemanticSlice, mcpControlGraph] = callMcpTools(
+      const [mcpHealth, mcpInspect, mcpSemanticInspect, mcpSemanticSlice, mcpControlGraph] = await callMcpTools(
         mcpBinary,
         root,
         [
@@ -231,26 +274,26 @@ function expectPackagedRustIndex(entrypoint: string, mcpBinary?: string): void {
     expect("proofLevel" in impact).toBe(false);
     expect("decision" in impact).toBe(false);
     expect(impact.changes?.units).toContainEqual(
-      expect.objectContaining({ filePath: "domain/src/reservation.rs" }),
+      expect.objectContaining({ file: "domain/src/reservation.rs" }),
     );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 }
 
-test("packaged native CLI, MCP and plugin exercise Rust parity with colocated WASM", () => {
+test("packaged native CLI, MCP and plugin exercise Rust parity with colocated WASM", async () => {
   run(repository, [process.execPath, "scripts/build-cli-package.ts"]);
   const cliEntrypoint = join(repository, "apps/cli/dist/index.js");
-  expectPackagedRustIndex(cliEntrypoint, join(dirname(cliEntrypoint), "bin", MCP_EXE));
-  expectPackagedRustIndex(join(repository, "plugins/claude-code/dist/semctx.js"));
+  await expectPackagedRustIndex(cliEntrypoint, join(dirname(cliEntrypoint), "bin", MCP_EXE));
+  await expectPackagedRustIndex(join(repository, "plugins/claude-code/dist/semctx.js"));
 }, 240_000);
 
-test("the package smoke rejects a bundle whose Rust WASM parser is absent", () => {
+test("the package smoke rejects a bundle whose Rust WASM parser is absent", async () => {
   const copy = mkdtempSync(join(tmpdir(), "semctx-rust-package-artifacts-"));
   try {
     cpSync(join(repository, "apps/cli/dist"), join(copy, "dist"), { recursive: true });
     rmSync(join(copy, "dist", "bin", "rust-parser"), { recursive: true, force: true });
-    expect(() => expectPackagedRustIndex(join(copy, "dist", "index.js"))).toThrow();
+    await expect(expectPackagedRustIndex(join(copy, "dist", "index.js"))).rejects.toThrow();
   } finally {
     rmSync(copy, { recursive: true, force: true });
   }

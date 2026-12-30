@@ -8,7 +8,7 @@ import {
   isValidPath,
   isWindowsTriggerPath,
 } from "../ci-classify.mjs";
-import { hasPositiveLibtestSummary, privateFeatureSuites } from "../ci-rust-product-test.mjs";
+import { distributionTestSuites, hasPositiveLibtestSummary, privateFeatureSuites } from "../ci-rust-product-test.mjs";
 import { readOsBoundaryTests } from "../ci-run-os-boundaries.mjs";
 
 const repoRoot = resolve(import.meta.dir, "../..");
@@ -295,6 +295,68 @@ describe("ci-classify", () => {
     expect(rustPs1Plan.bun_matrix.include.filter((l: { os: string }) => l.os === "windows-latest")).toHaveLength(3);
     expect(isWindowsTriggerPath("scripts/install.ps1")).toBe(true);
     expect(isWindowsTriggerPath("tools/custom-check.PS1")).toBe(true);
+  });
+
+  test("triggers Windows pre-merge and Bun shards for Rust parity and sample fixture paths", () => {
+    for (const path of [
+      "rust/rust-extract/src/lib.rs",
+      "rust/typescript-index/src/sidecar/rust.rs",
+      "rust/typescript-index/src/sidecar/rust/mod.rs",
+      "rust/app/src/index_rust_first.rs",
+      "rust/app/src/index_rust_first/windows.rs",
+    ]) {
+      const plan = classifyChanges({ event: "pull_request", paths: [path] });
+      expect(plan.mode, path).toBe("scoped");
+      expect(plan.run_rust_product, path).toBe(true);
+      expect(plan.run_native_qualify, path).toBe(true);
+      expect(plan.run_bun, path).toBe(false);
+      expect(plan.os_matrix, path).toEqual(["ubuntu-latest", "windows-latest"]);
+    }
+
+    const fixturePlan = classifyChanges({
+      event: "pull_request",
+      paths: ["examples/sample-rust-repo/domain/src/lib.rs"],
+    });
+    expect(fixturePlan.mode).toBe("scoped");
+    expect(fixturePlan.run_rust_product).toBe(true);
+    expect(fixturePlan.run_native_qualify).toBe(true);
+    expect(fixturePlan.run_bun).toBe(true);
+    expect(fixturePlan.os_matrix).toEqual(["ubuntu-latest", "windows-latest"]);
+    expect(fixturePlan.bun_matrix.include.filter((l: { os: string }) => l.os === "windows-latest")).toHaveLength(3);
+  });
+
+  test("selects distribution rust_parity suites per scope and platform", () => {
+    expect(distributionTestSuites("crates", "linux")).toEqual([]);
+    expect(distributionTestSuites("app", "darwin")).toEqual([
+      {
+        label: "rust/app/Cargo.toml (semctx --features distribution-unix --test rust_parity)",
+        args: [
+          "test",
+          "--locked",
+          "--manifest-path",
+          "rust/app/Cargo.toml",
+          "--features",
+          "distribution-unix",
+          "--test",
+          "rust_parity",
+        ],
+      },
+    ]);
+    expect(distributionTestSuites("all", "win32")).toEqual([
+      {
+        label: "rust/app/Cargo.toml (semctx --features distribution-windows --test rust_parity)",
+        args: [
+          "test",
+          "--locked",
+          "--manifest-path",
+          "rust/app/Cargo.toml",
+          "--features",
+          "distribution-windows",
+          "--test",
+          "rust_parity",
+        ],
+      },
+    ]);
   });
 
   test("verifies positive libtest summaries and OS boundary test discovery", () => {
