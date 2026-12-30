@@ -111,6 +111,14 @@ fn inputs_still_match(root: &Path, observed: &ObservedModel) -> bool {
 }
 
 fn rebuild_active_capsule(root: &Path, observed: &ObservedModel) -> Option<Value> {
+    let capsule = build_active_capsule(observed, "")?;
+    if !inputs_still_match(root, observed) {
+        return None;
+    }
+    Some(capsule)
+}
+
+pub(crate) fn build_active_capsule(observed: &ObservedModel, note: &str) -> Option<Value> {
     let change = observed.active_change()?;
     let nodes = &observed.model.nodes;
     let (obtained, pending): (Vec<_>, Vec<_>) =
@@ -147,13 +155,10 @@ fn rebuild_active_capsule(root: &Path, observed: &ObservedModel) -> Option<Value
         .filter(|node| node["kind"] == "assumption")
         .map(|node| string(node, "id"))
         .collect();
-    if !inputs_still_match(root, observed) {
-        return None;
-    }
     let now = time::OffsetDateTime::now_utc()
         .format(ISO_MILLISECONDS)
         .ok()?;
-    Some(json!({
+    let mut capsule = json!({
         "version": 1,
         "createdAt": now,
         "touchedInvariants": invariants,
@@ -166,7 +171,39 @@ fn rebuild_active_capsule(root: &Path, observed: &ObservedModel) -> Option<Value
         "activeChangeId": string(change, "id"),
         "changeLifecycle": string(change, "lifecycle"),
         "statement": string(change, "statement"),
-    }))
+    });
+    if !note.is_empty() {
+        capsule["note"] = json!(note);
+    }
+    Some(capsule)
+}
+
+pub(crate) fn build_assumptions_capsule(observed: &ObservedModel, note: &str) -> Option<Value> {
+    let assumptions = observed
+        .model
+        .nodes
+        .values()
+        .filter(|node| node["kind"] == "assumption")
+        .map(|node| string(node, "id"))
+        .collect();
+    let now = time::OffsetDateTime::now_utc()
+        .format(ISO_MILLISECONDS)
+        .ok()?;
+    let mut capsule = json!({
+        "version": 1,
+        "createdAt": now,
+        "touchedInvariants": [],
+        "proofsObtained": [],
+        "pendingProofs": [],
+        "activeAssumptions": sorted(assumptions),
+        "exploredLinks": [],
+        "openUnknowns": [],
+        "nextValidations": [],
+    });
+    if !note.is_empty() {
+        capsule["note"] = json!(note);
+    }
+    Some(capsule)
 }
 
 fn sorted<T: AsRef<str>>(mut values: Vec<T>) -> Vec<T> {
@@ -270,4 +307,74 @@ pub(crate) fn render(capsule: &Value) -> Option<String> {
         writeln!(output, "\n## Note\n- {note}").ok()?;
     }
     Some(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn active_capsule_preserves_rust_anchors_unknowns_and_proof_split() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let semantic = root.join(".semctx/semantic");
+        let working = root.join(".semctx/working");
+        fs::create_dir_all(semantic.join("changes")).unwrap();
+        fs::create_dir_all(&working).unwrap();
+        fs::write(
+            semantic.join("invariants.sem"),
+            "invariant inv.rust-capacity\n  statement: Confirmed count never exceeds capacity\n  status: declared\n  provenance: author\n  link: sym:function:domain/src/reservation.rs:confirm\n",
+        )
+        .unwrap();
+        fs::write(
+            semantic.join("unknowns.sem"),
+            "unknown unknown.rust-outcome\n  statement: Runtime outcome not observed\n  status: declared\n  provenance: author\n",
+        )
+        .unwrap();
+        fs::write(
+            semantic.join("assumptions.sem"),
+            "assumption assumption.rust-single\n  statement: Single writer\n  status: assumed\n  provenance: author\n",
+        )
+        .unwrap();
+        fs::write(
+            semantic.join("evidence.sem"),
+            "evidence ev.rust-tested\n  statement: Unit test passed\n  status: tested\n  provenance: author\nevidence ev.rust-pending\n  statement: Integration test pending\n  status: declared\n  provenance: author\n",
+        )
+        .unwrap();
+        let change = "change change.rust-impact\n  statement: Check Rust impact\n  status: active\n  provenance: author\n  preserves: inv.rust-capacity\n  requires: ev.rust-tested\n  requires: ev.rust-pending\n  unknown: unknown.rust-outcome\n  link: sym:function:domain/src/reservation.rs:confirm\n  file: domain/src/reservation.rs\n";
+        fs::write(semantic.join("changes/change.rust-impact.sem"), change).unwrap();
+        fs::write(working.join("active-change.sem"), change).unwrap();
+
+        let observed = ObservedModel::read(&root).unwrap();
+        let capsule = build_active_capsule(&observed, "rust handoff").unwrap();
+        assert!(validate(&capsule).is_some());
+        assert_eq!(capsule["activeChangeId"], "change.rust-impact");
+        assert_eq!(capsule["touchedInvariants"], json!(["inv.rust-capacity"]));
+        assert_eq!(capsule["proofsObtained"], json!(["ev.rust-tested"]));
+        assert_eq!(capsule["pendingProofs"], json!(["ev.rust-pending"]));
+        assert_eq!(
+            capsule["activeAssumptions"],
+            json!(["assumption.rust-single"])
+        );
+        assert_eq!(
+            capsule["exploredLinks"],
+            json!([
+                "file:domain/src/reservation.rs",
+                "sym:function:domain/src/reservation.rs:confirm"
+            ])
+        );
+        assert_eq!(capsule["openUnknowns"], json!(["unknown.rust-outcome"]));
+        assert_eq!(
+            capsule["nextValidations"],
+            json!([
+                "obtain proof: ev.rust-pending",
+                "re-verify invariant holds: inv.rust-capacity"
+            ])
+        );
+        assert_eq!(capsule["note"], "rust handoff");
+        let md = render(&capsule).unwrap();
+        assert!(md.contains("sym:function:domain/src/reservation.rs:confirm"));
+        assert!(md.contains("unknown.rust-outcome"));
+    }
 }

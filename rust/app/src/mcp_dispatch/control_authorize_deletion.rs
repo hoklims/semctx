@@ -51,7 +51,13 @@ pub(crate) fn report(root: &Path, arguments: &Value) -> Option<Value> {
     ) {
         return None;
     }
-    let assessment = control_attestation_sql::assess(root, arguments, KIND, PROVED_PROFILE)?;
+    let assessment = if super::control_authorize_transition::is_rust_v2_repo(root) {
+        control_attestation_sql::assess_observed(arguments, KIND, PROVED_PROFILE, || {
+            super::control_authorize_transition::observe_rust_attestation(root)
+        })?
+    } else {
+        control_attestation_sql::assess(root, arguments, KIND, PROVED_PROFILE)?
+    };
     let (freshness, reasons, ids, accepted, rejected) = match assessment {
         Assessment::Refused(report) => return Some(report),
         Assessment::Admitted {

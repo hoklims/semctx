@@ -106,8 +106,15 @@ fn bound_dirty_hunk(bundle: &Value, observed: &Value) -> Option<Value> {
     {
         return None;
     }
-    let composed = semctx_sql_index::sql_composition_fragment(initial).ok()?;
-    let post_image = crate::mcp_dispatch::control_graph::project(&composed["rows"], None)?;
+    let post_image = if path.ends_with(".sql") {
+        let composed = semctx_sql_index::sql_composition_fragment(initial).ok()?;
+        crate::mcp_dispatch::control_graph::project(&composed["rows"], None)?
+    } else if path.ends_with(".rs") {
+        let post_rows = observed.get("postImageRows").filter(|value| !value.is_null())?;
+        crate::mcp_dispatch::control_graph::project(post_rows, None)?
+    } else {
+        return None;
+    };
     let mut candidate = baseline.clone();
     let nodes = candidate["nodes"].as_array_mut()?;
     nodes.retain(|node| node["plane"] != "repo");
@@ -315,7 +322,255 @@ fn state_token(capture: &Value) -> Option<String> {
     digest_canonical(&json!({"domain":"SEMCTX_RECONCILIATION_STATE_V1","capture":capture})).ok()
 }
 
+fn rust_change_paths(change: &Value) -> Vec<String> {
+    let mut paths = Vec::new();
+    for key in ["path", "oldPath", "newPath"] {
+        if let Some(path) = change[key].as_str() {
+            paths.push(path.to_owned());
+        }
+    }
+    paths.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+    paths.dedup();
+    paths
+}
+
+fn rust_edit_matches_change(edit: &Value, change: &Value) -> bool {
+    let Some(kind) = edit["kind"].as_str() else {
+        return false;
+    };
+    if change["kind"] != kind {
+        return false;
+    }
+    match kind {
+        "modify" => edit["path"] == change["path"],
+        "add" => edit["newPath"] == change["newPath"],
+        "delete" => edit["oldPath"] == change["oldPath"],
+        "rename" => edit["oldPath"] == change["oldPath"] && edit["newPath"] == change["newPath"],
+        _ => false,
+    }
+}
+
+fn rust_coordinate_signature(rows: &Value, coordinate_id: &str) -> Option<String> {
+    let nodes = rows["graph"]["nodes"].as_array()?;
+    let node = nodes.iter().find(|node| node["id"] == coordinate_id)?;
+    digest_canonical(node).ok()
+}
+
+pub(crate) fn rust_reconciliation_report(bundle: &Value, observed: &Value) -> Option<Value> {
+    let change_set = &bundle["semanticChangeSet"];
+    let envelope = &bundle["taskEnvelope"];
+    let scope = &change_set["declaredReconciliationScope"];
+    let edits = change_set["repositoryEditExpectations"].as_array()?;
+    let changes = observed["changes"].as_array()?;
+    let hunks = observed["hunks"].as_array()?;
+    let unavailable = observed["observationUnavailable"] == true
+        || observed["postImageRows"].is_null();
+
+    let scope_path = scope["path"].as_str();
+    let mut scope_escapes = Vec::new();
+    for change in changes {
+        for path in rust_change_paths(change) {
+            let in_scope = match scope["kind"].as_str() {
+                Some("file") => scope_path == Some(path.as_str()),
+                Some("directory" | "prefix") => scope_path
+                    .is_some_and(|prefix| path == prefix || path.starts_with(&format!("{prefix}/"))),
+                _ => false,
+            };
+            if !in_scope {
+                scope_escapes.push(path);
+            }
+        }
+    }
+    scope_escapes.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+    scope_escapes.dedup();
+
+    let mut required_edit_ids = Vec::new();
+    let mut matched_planned_edits = Vec::new();
+    let mut missing_planned_edit_ids = Vec::new();
+    for edit in edits {
+        let edit_id = edit["editId"].as_str()?;
+        let required = edit["required"] == true;
+        if required {
+            required_edit_ids.push(edit_id.to_owned());
+        }
+        let matched_hunk_ids: Vec<String> = changes
+            .iter()
+            .filter(|change| rust_edit_matches_change(edit, change))
+            .flat_map(|change| {
+                let paths = rust_change_paths(change);
+                hunks
+                    .iter()
+                    .filter(move |hunk| {
+                        hunk["normalizedPath"]
+                            .as_str()
+                            .is_some_and(|p| paths.iter().any(|cp| cp == p))
+                    })
+                    .filter_map(|hunk| hunk["identity"].as_str().map(str::to_owned))
+            })
+            .collect();
+        let edit_matched = changes
+            .iter()
+            .any(|change| rust_edit_matches_change(edit, change));
+        if edit_matched {
+            let mut ids = matched_hunk_ids;
+            ids.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+            ids.dedup();
+            matched_planned_edits.push(json!({
+                "editId": edit_id,
+                "observedHunkIds": ids,
+            }));
+        } else if required {
+            missing_planned_edit_ids.push(edit_id.to_owned());
+        }
+    }
+    required_edit_ids.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+    missing_planned_edit_ids.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+
+    let mut invariant_drift_ids = Vec::new();
+    if !unavailable {
+        let baseline_rows = &observed["baselineRows"];
+        let post_rows = &observed["postImageRows"];
+        if let Some(invariants) = observed["authoredInvariants"].as_array() {
+            for inv in invariants {
+                let Some(inv_id) = inv["id"].as_str() else {
+                    continue;
+                };
+                let Some(links) = inv["repositoryLinks"].as_array() else {
+                    continue;
+                };
+                let drifted = links.iter().any(|link| {
+                    let Some(target) = link["ref"].as_str() else {
+                        return false;
+                    };
+                    let before = rust_coordinate_signature(baseline_rows, target);
+                    let after = rust_coordinate_signature(post_rows, target);
+                    before.is_some() && before != after
+                });
+                if drifted {
+                    invariant_drift_ids.push(inv_id.to_owned());
+                }
+            }
+        }
+    }
+    invariant_drift_ids.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+    invariant_drift_ids.dedup();
+
+    let mut observed_hunk_ids: Vec<String> = hunks
+        .iter()
+        .filter_map(|hunk| hunk["identity"].as_str().map(str::to_owned))
+        .collect();
+    observed_hunk_ids.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+    observed_hunk_ids.dedup();
+
+    let has_open_unknowns = observed["authoredUnknowns"]
+        .as_array()
+        .is_some_and(|items| !items.is_empty());
+    let mut incomplete_reasons = Vec::new();
+    let mut reason_codes = Vec::new();
+    let mut secondary_insufficiencies = Vec::new();
+    if unavailable {
+        incomplete_reasons.push("OBSERVATION_ANALYSIS_UNAVAILABLE");
+        reason_codes.push("OBSERVATION_ANALYSIS_UNAVAILABLE");
+    }
+    if !scope_escapes.is_empty() {
+        reason_codes.push("SCOPE_ESCAPE");
+    }
+    if !invariant_drift_ids.is_empty() {
+        reason_codes.push("INVARIANT_DRIFT");
+    }
+    if !missing_planned_edit_ids.is_empty() {
+        reason_codes.push("MISSING_PLANNED_EDIT");
+    }
+    if has_open_unknowns {
+        secondary_insufficiencies.push("OPEN_UNKNOWNS_PRESENT");
+    }
+    let has_unsatisfied_expectations = change_set["semanticExpectations"]
+        .as_array()
+        .is_some_and(|items| !items.is_empty())
+        || change_set["proofObligationIds"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty());
+    if has_unsatisfied_expectations {
+        secondary_insufficiencies.push("REQUIRED_EVIDENCE_UNSATISFIED");
+    }
+    let terminal_status = if unavailable {
+        "INSUFFICIENT_EVIDENCE"
+    } else if !scope_escapes.is_empty()
+        || !invariant_drift_ids.is_empty()
+        || !missing_planned_edit_ids.is_empty()
+    {
+        "VIOLATED"
+    } else if has_unsatisfied_expectations {
+        reason_codes.push("REQUIRED_EVIDENCE_UNSATISFIED");
+        "INSUFFICIENT_EVIDENCE"
+    } else {
+        "REALIZED"
+    };
+    reason_codes.sort_unstable();
+    reason_codes.dedup();
+    let primary_reason = reason_codes.first().copied();
+    let completeness = if unavailable { "incomplete" } else { "complete" };
+    let analysis_hash = domain_hash(
+        "SEMCTX_OBSERVATION_ANALYSIS_V1\0",
+        &json!({
+            "baselineSealHash": bundle["baseline"]["freshnessSealHash"],
+            "candidateDiffHash": observed["current"]["workingDiffHash"],
+            "completeness": completeness,
+            "incompleteReasons": incomplete_reasons,
+            "executionAuthority": "none",
+        }),
+    )?;
+    let mut report = json!({
+        "schemaVersion": 1,
+        "kind": "reconcile_diff",
+        "executionAuthority": "none",
+        "changeSetId": change_set["changeSetId"],
+        "changeSetHash": change_set["changeSetHash"],
+        "envelopeId": envelope["envelopeId"],
+        "envelopeHash": envelope["envelopeHash"],
+        "planningCommit": bundle["planningCommit"],
+        "observedCommit": observed["current"]["headCommit"],
+        "baselineSealHash": bundle["baseline"]["freshnessSealHash"],
+        "observedWorkingDiffHash": observed["current"]["workingDiffHash"],
+        "terminalStatus": terminal_status,
+        "primaryReason": primary_reason,
+        "reasonCodes": reason_codes,
+        "requiredPlannedEditIds": required_edit_ids,
+        "matchedPlannedEdits": matched_planned_edits,
+        "missingPlannedEditIds": missing_planned_edit_ids,
+        "observedHunkIds": observed_hunk_ids,
+        "unplannedCoordinateIds": [],
+        "scopeEscapes": scope_escapes,
+        "invariantDriftIds": invariant_drift_ids,
+        "undeclaredLiftedExpectationIds": [],
+        "requiredTargetElementIds": [],
+        "targetRealizationFindings": [],
+        "requiredEvidenceRequirementIds": [],
+        "evidenceEvaluations": [],
+        "certifiedRoundTrips": [],
+        "requiredRoundTripExpectationIds": [],
+        "observationAnalysis": {
+            "analysisHash": analysis_hash,
+            "completeness": completeness,
+        },
+        "advisoryDiagnostics": [],
+        "secondaryInsufficiencies": secondary_insufficiencies,
+    });
+    report["reportHash"] = json!(domain_hash("SEMCTX_RECONCILE_DIFF_REPORT_V1\0", &report)?);
+    Some(report)
+}
+
+pub(crate) fn capture_rust_dirty_diff(root: &Path, head: &str) -> Option<Value> {
+    super::reconcile_dirty_inputs::capture_rust_dirty_diff(root, head)
+}
+
 pub(crate) fn report(root: &Path, bundle: &Value) -> Option<Value> {
+    if super::reconcile_clean::is_rust_bundle(bundle)
+        || super::reconcile_dirty_inputs::is_rust_v2_repo(root)
+    {
+        let facts = super::reconcile_dirty_inputs::reconstruct_rust_facts(root, None)?;
+        return rust_reconciliation_report(bundle, &facts);
+    }
     let command = super::reconcile_clean::planning_command(bundle)?;
     let task_id = command["taskFrameId"].as_str()?;
     let facts = reconstruct_cli_facts(root, task_id)?;
@@ -345,4 +600,70 @@ pub(crate) fn report(root: &Path, bundle: &Value) -> Option<Value> {
     }
     let snapshot = sealed_observation(bundle, &facts)?;
     report_for_single_bound_edit(bundle, &snapshot)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_rust_bundle(scope_path: &str, edit: Value) -> Value {
+        json!({
+            "baseline": {"freshnessSealHash": "sha256:base"},
+            "planningCommit": "abc123",
+            "taskEnvelope": {
+                "envelopeId": "env:1",
+                "envelopeHash": "sha256:env",
+                "declaredReconciliationScope": {"kind": "file", "path": scope_path},
+            },
+            "semanticChangeSet": {
+                "changeSetId": "cs:1",
+                "changeSetHash": "sha256:cs",
+                "declaredReconciliationScope": {"kind": "file", "path": scope_path},
+                "repositoryEditExpectations": [edit],
+                "semanticExpectations": [],
+                "proofObligationIds": [],
+            },
+        })
+    }
+
+    #[test]
+    fn rust_reconciliation_reports_escape_drift_unknowns_and_unavailable() {
+        let bundle = sample_rust_bundle(
+            "domain/src/reservation.rs",
+            json!({"editId": "e1", "kind": "modify", "path": "domain/src/reservation.rs", "required": true}),
+        );
+        let base_node = json!({"id": "sym:function:domain/src/reservation.rs:confirm", "name": "confirm"});
+        let drifted_node = json!({"id": "sym:function:domain/src/reservation.rs:confirm", "name": "confirm_changed"});
+        let observed = json!({
+            "current": {"headCommit": "abc123", "workingDiffHash": "sha256:diff"},
+            "baselineRows": {"graph": {"nodes": [base_node], "edges": []}},
+            "postImageRows": {"graph": {"nodes": [drifted_node], "edges": []}},
+            "observationUnavailable": false,
+            "authoredInvariants": [{
+                "id": "inv.cap",
+                "repositoryLinks": [{"kind": "symbol", "ref": "sym:function:domain/src/reservation.rs:confirm"}],
+            }],
+            "authoredUnknowns": [{"id": "unknown.rust"}],
+            "changes": [
+                {"kind": "modify", "path": "domain/src/reservation.rs"},
+                {"kind": "add", "newPath": "domain/src/other.rs"},
+            ],
+            "hunks": [{"identity": "hunk:1", "normalizedPath": "domain/src/reservation.rs"}],
+        });
+        let report = rust_reconciliation_report(&bundle, &observed).unwrap();
+        assert_eq!(report["executionAuthority"], "none");
+        assert_eq!(report["terminalStatus"], "VIOLATED");
+        assert_eq!(report["scopeEscapes"], json!(["domain/src/other.rs"]));
+        assert_eq!(report["invariantDriftIds"], json!(["inv.cap"]));
+        assert_eq!(report["secondaryInsufficiencies"], json!(["OPEN_UNKNOWNS_PRESENT"]));
+
+        let mut unavailable = observed.clone();
+        unavailable["observationUnavailable"] = json!(true);
+        unavailable["postImageRows"] = Value::Null;
+        let report_unavail = rust_reconciliation_report(&bundle, &unavailable).unwrap();
+        assert_eq!(report_unavail["executionAuthority"], "none");
+        assert_eq!(report_unavail["terminalStatus"], "INSUFFICIENT_EVIDENCE");
+        assert_eq!(report_unavail["primaryReason"], "OBSERVATION_ANALYSIS_UNAVAILABLE");
+        assert_eq!(report_unavail["observationAnalysis"]["completeness"], "incomplete");
+    }
 }

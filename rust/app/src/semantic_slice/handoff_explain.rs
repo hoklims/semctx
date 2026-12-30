@@ -667,4 +667,82 @@ mod tests {
         assert_eq!(second.repository_state_hash, first.repository_state_hash);
         assert_eq!(second.index_state_hash, first.index_state_hash);
     }
+
+    #[test]
+    fn rust_dirty_diff_reconstructs_stale_without_sql_fallback() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        git(root, &["init", "-q", "-b", "main"]);
+        for (key, value) in [
+            ("user.name", "Semctx Test"),
+            ("user.email", "semctx-test@example.invalid"),
+            ("commit.gpgsign", "false"),
+        ] {
+            git(root, &["config", key, value]);
+        }
+        fs::create_dir_all(root.join(".semctx")).unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(
+            root.join(".semctx/config.json"),
+            r#"{"version":2,"selectionMode":"globs-v1","include":["**/*.rs"],"exclude":["**/target/**"],"languages":{"rust":"on"}}"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        fs::write(root.join("src/lib.rs"), "pub fn confirm() -> bool { true }\n").unwrap();
+        git(root, &["add", "."]);
+        git(root, &["commit", "-qm", "base"]);
+        fs::write(root.join("src/lib.rs"), "pub fn confirm() -> bool { false }\n").unwrap();
+        let identity = super::capture_current_git_identity(root, "repo:demo").unwrap();
+        assert!(identity.working_diff_hash.starts_with("sha256:"));
+        let report = super::project::explain_record(
+            &serde_json::json!({
+                "request": {
+                    "planningBundle": {
+                        "taskEnvelope": {
+                            "compatibilityNotes": [],
+                            "nonGoals": [],
+                            "expectedBehaviorDelta": [],
+                            "taskFrameSnapshot": {"descriptiveNonGoals": []},
+                        },
+                        "semanticChangeSet": {
+                            "semanticExpectations": [],
+                            "repositoryEditExpectations": [
+                                {"editId": "e1", "kind": "modify", "path": "src/lib.rs"}
+                            ],
+                        },
+                    }
+                },
+                "capsule": {
+                    "repositoryIdentity": "repo:demo",
+                    "observedCommit": identity.head_commit,
+                    "observedWorkingDiffHash": identity.working_diff_hash,
+                    "planningCommit": identity.head_commit,
+                    "planningBundleHash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                    "envelopeHash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                    "changeSetHash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                    "seals": {"baselineFreshnessSeal": "sha256:0000000000000000000000000000000000000000000000000000000000000000"},
+                    "reconciliationReasonCodes": [],
+                    "touchedCoordinateIds": ["sym:function:src/lib.rs:confirm"],
+                    "nextValidTransition": {"kind": "verify_change"},
+                }
+            }),
+            "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            &serde_json::json!({
+                "repositoryIdentity": "repo:demo",
+                "headCommit": identity.head_commit,
+                "workingDiffHash": identity.working_diff_hash,
+                "indexFreshnessVerdict": "STALE",
+                "currentFreshnessSealHash": null,
+            }),
+            "2026-10-17T10:00:00.000Z",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(report["report"]["executionAuthority"], "none");
+        assert_eq!(report["status"], "EXPLAINED");
+    }
 }

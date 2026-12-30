@@ -44,6 +44,7 @@ fn report_with_general(root: &Path, allow_general_refinements: bool) -> Option<V
                         }
                     }
                     "DIRTY_KNOWN" => dirty_sql_graph(root, &status)
+                        .or_else(|| dirty_rust_graph(root, &status))
                         .or_else(|| project_specialized_repository(root, &status))?,
                     _ => return None,
                 };
@@ -151,6 +152,64 @@ fn dirty_sql_graph(root: &Path, status: &Value) -> Option<Value> {
     }));
     graph["coverage"][0]["categories"] = json!(["syntax"]);
     graph["coverage"][0]["coordinateIds"] = json!([identity]);
+    Some(graph)
+}
+
+fn dirty_rust_graph(root: &Path, status: &Value) -> Option<Value> {
+    let config = crate::index_repository::load_config_json(root)?;
+    if config["version"] != 2 || config["languages"]["rust"] != "on" {
+        return None;
+    }
+    let snapshot = semctx_index_snapshot::read_checkpointed_index_health_snapshot(root).ok()?;
+    let rows = semctx_index_snapshot::decode_repository_facts(snapshot).ok()?;
+    let seal = &status["freshnessSeal"];
+    if semctx_index_publication::repository_facts_hash(&rows).ok()? != seal["repositoryGraphHash"] {
+        return None;
+    }
+    let head = seal["indexedHeadCommit"]
+        .as_str()
+        .or_else(|| seal["headAtCapture"].as_str())?;
+    let diff = crate::semantic_slice::verify::reconciliation::reconcile_dirty::capture_rust_dirty_diff(root, head)?;
+    let hunks = diff["hunks"].as_array()?;
+    let mut graph = project(&rows, None)?;
+    let mut hunk_ids = Vec::new();
+    for hunk in hunks {
+        let path = hunk["normalizedPath"].as_str()?;
+        if !path.ends_with(".rs") {
+            continue;
+        }
+        let identity = hunk["identity"].as_str()?;
+        let line = hunk["newRange"]["start"].as_u64()?;
+        graph["nodes"].as_array_mut()?.push(json!({
+            "id": identity,
+            "plane": "observed",
+            "sourceId": identity,
+            "sourceKind": "observed_diff_hunk",
+            "appliesAtLevel": 0,
+            "category": "syntax",
+            "label": format!("{path}:{line}"),
+            "epistemicStatus": "statically_observed",
+            "references": [identity],
+            "metadata": {
+                "normalizedPath": path,
+                "repositoryIdentity": hunk["repositoryIdentity"],
+            },
+        }));
+        hunk_ids.push(identity.to_owned());
+    }
+    if hunk_ids.is_empty() {
+        return None;
+    }
+    graph["nodes"].as_array_mut()?.sort_by(|left, right| {
+        utf16(
+            left["id"].as_str().unwrap_or_default(),
+            right["id"].as_str().unwrap_or_default(),
+        )
+    });
+    hunk_ids.sort_by(|left, right| utf16(left, right));
+    hunk_ids.dedup();
+    graph["coverage"][0]["categories"] = json!(["syntax"]);
+    graph["coverage"][0]["coordinateIds"] = json!(hunk_ids);
     Some(graph)
 }
 
@@ -343,7 +402,7 @@ fn metadata_string(value: &Value) -> Option<String> {
                 .collect::<Option<Vec<_>>>()?
                 .join(","),
         ),
-        Value::Object(_) => None,
+        Value::Object(_) => canonical_json(value).ok(),
     }
 }
 
@@ -367,4 +426,50 @@ fn evidence_refs(item: &Value) -> Option<Vec<String>> {
 
 fn utf16(left: &str, right: &str) -> std::cmp::Ordering {
     left.encode_utf16().cmp(right.encode_utf16())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_handles_rust_nodes_with_object_metadata_deterministically() {
+        let rows = json!({
+            "graph": {
+                "nodes": [
+                    {
+                        "id": "sym:function:domain/src/reservation.rs:confirm",
+                        "kind": "function",
+                        "name": "confirm",
+                        "evidence": [{"filePath": "domain/src/reservation.rs", "startLine": 12}],
+                        "metadata": {"language": "rust", "span": {"start": 10, "end": 20}},
+                    },
+                    {
+                        "id": "sym:type:domain/src/reservation.rs:Booking",
+                        "kind": "type",
+                        "name": "Booking",
+                        "evidence": [{"filePath": "domain/src/reservation.rs", "startLine": 3}],
+                        "metadata": {"language": "rust", "exported": true},
+                    }
+                ],
+                "edges": []
+            },
+            "evidence": [],
+            "claims": []
+        });
+        let graph = project(&rows, None).expect("Rust object metadata must project cleanly");
+        let ids: Vec<_> = graph["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                "repo:sym:function:domain/src/reservation.rs:confirm",
+                "repo:sym:type:domain/src/reservation.rs:Booking",
+            ]
+        );
+    }
 }

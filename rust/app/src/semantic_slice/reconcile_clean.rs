@@ -3,7 +3,36 @@ use std::path::Path;
 use semctx_canonical::digest_canonical;
 use serde_json::{Value, json};
 
+pub(in crate::semantic_slice) fn is_rust_bundle(bundle: &Value) -> bool {
+    let scope_is_rust = bundle["taskEnvelope"]["declaredReconciliationScope"]["path"]
+        .as_str()
+        .is_some_and(|path| path.ends_with(".rs"));
+    let edit_is_rust = bundle["semanticChangeSet"]["repositoryEditExpectations"]
+        .as_array()
+        .is_some_and(|edits| {
+            edits.iter().any(|edit| {
+                ["path", "oldPath", "newPath"].iter().any(|key| {
+                    edit[*key]
+                        .as_str()
+                        .is_some_and(|path| path.ends_with(".rs"))
+                })
+            })
+        });
+    scope_is_rust || edit_is_rust
+}
+
 pub(crate) fn clean_report(root: &Path, bundle: &Value) -> Option<Value> {
+    #[cfg(all(
+        feature = "native-only",
+        any(unix, all(windows, target_arch = "x86_64"))
+    ))]
+    if is_rust_bundle(bundle)
+        && let Some(head) = bundle["planningCommit"].as_str()
+        && let Some(diff) = super::reconcile_dirty_inputs::capture_rust_dirty_diff(root, head)
+        && !diff["changes"].as_array().is_some_and(Vec::is_empty)
+    {
+        return None;
+    }
     #[cfg(all(windows, target_arch = "x86_64", feature = "native-only"))]
     if let Some(path) = planned_sql_path(bundle) {
         return clean_sql_report(root, bundle, path);

@@ -80,7 +80,11 @@ pub(crate) fn report(root: &Path, arguments: &Value) -> Option<Value> {
     if &same_except_title != first {
         return None;
     }
-    let observed = super::control_plan::observe_attested_plan(root, plan)?;
+    let observed = if super::control_authorize_transition::is_rust_v2_repo(root) {
+        super::control_authorize_transition::observe_rust_attestation(root)?
+    } else {
+        super::control_plan::observe_attested_plan(root, plan)?
+    };
     let evaluated = timestamp(arguments["evaluatedAt"].as_str()?)?;
     let recorded = timestamp(execution["recordedAt"].as_str()?)?;
     let query = json!({

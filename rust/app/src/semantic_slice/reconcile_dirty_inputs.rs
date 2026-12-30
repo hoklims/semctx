@@ -11,6 +11,556 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 const LIMIT: usize = 1024 * 1024;
+const COMPANION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+pub(super) fn is_reconcilable_path(path: &str) -> bool {
+    path.ends_with(".sql") || path.ends_with(".rs")
+}
+
+fn is_safe_rel_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !path.contains('\\')
+        && path.split('/').all(|segment| {
+            !matches!(segment, "" | "." | "..")
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        })
+}
+
+pub(super) fn is_rust_v2_repo(root: &Path) -> bool {
+    crate::index_repository::load_config_json(root)
+        .is_some_and(|config| config["version"] == 2 && config["languages"]["rust"] == "on")
+}
+
+fn rust_companion_command() -> Option<std::process::Command> {
+    let executable = std::env::current_exe().ok()?;
+    let executable = std::fs::canonicalize(&executable).unwrap_or(executable);
+    let directory = executable.parent()?;
+    let path = directory.join(format!(
+        "semctx-typescript-indexer{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    if !path.is_file() {
+        return None;
+    }
+    let mut command = std::process::Command::new(path);
+    command.current_dir(directory);
+    for (name, _) in std::env::vars_os() {
+        let upper = name.to_string_lossy().to_ascii_uppercase();
+        if upper == "NODE_OPTIONS" || upper == "BUN_CONFIG_FILE" || upper.starts_with("BUN_") {
+            command.env_remove(name);
+        }
+    }
+    Some(command)
+}
+
+fn valid_git_dir(root: &Path) -> bool {
+    let git = root.join(".git");
+    let Ok(metadata) = git.symlink_metadata() else {
+        return false;
+    };
+    metadata.is_dir()
+        && !metadata.file_type().is_symlink()
+        && git.join("commondir").symlink_metadata().is_err()
+}
+
+fn synthetic_add_patch(path: &str, bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let had_final_newline = text.ends_with('\n');
+    let lines: Vec<&str> = if text.is_empty() {
+        Vec::new()
+    } else {
+        text.strip_suffix('\n')
+            .unwrap_or(text)
+            .split('\n')
+            .collect()
+    };
+    let mut body = String::new();
+    for line in &lines {
+        body.push('+');
+        body.push_str(line);
+        body.push('\n');
+    }
+    if !had_final_newline && !lines.is_empty() {
+        body.push_str("\\ No newline at end of file\n");
+    }
+    let digest = format!("{:x}", Sha256::digest(bytes));
+    Some(format!(
+        "diff --git a/{path} b/{path}\nnew file mode 100644\nindex {}..{digest}\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{} @@\n{body}",
+        "0".repeat(40),
+        lines.len(),
+    ))
+}
+
+fn read_regular_file_bounded(root: &Path, rel_path: &str) -> Option<Vec<u8>> {
+    if !is_safe_rel_path(rel_path) {
+        return None;
+    }
+    let full = root.join(rel_path);
+    let meta = full.symlink_metadata().ok()?;
+    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() >= LIMIT as u64 {
+        return None;
+    }
+    let bytes = std::fs::read(&full).ok()?;
+    if bytes.contains(&0) || bytes.len() >= LIMIT {
+        return None;
+    }
+    Some(bytes)
+}
+
+fn capture_rust_dirty_diff_once(root: &Path, head: &str) -> Option<Value> {
+    if !valid_git_dir(root) {
+        return None;
+    }
+    let identity = format!("repo:{}", root.file_name()?.to_str()?);
+    let name_status = git_bytes(
+        root,
+        &[
+            "diff",
+            "--name-status",
+            "-z",
+            "--find-renames",
+            head,
+            "--",
+            ".",
+        ],
+    )?;
+    let untracked_raw = git_bytes(
+        root,
+        &[
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+            ".",
+        ],
+    )?;
+    if name_status.is_empty() && untracked_raw.is_empty() {
+        return Some(json!({
+            "repositoryIdentity": identity,
+            "headCommit": head,
+            "changes": [],
+            "hunks": [],
+            "workingDiffHash": digest_canonical(&json!({
+                "domain": "SEMCTX_CANDIDATE_DIFF_V1",
+                "changes": [],
+                "observedHunkIds": [],
+            })).ok()?,
+        }));
+    }
+
+    let mut raw_changes: Vec<(String, Option<String>, String, Option<String>)> = Vec::new();
+    let mut untracked_files: Vec<(String, Vec<u8>)> = Vec::new();
+    if !name_status.is_empty() {
+        let parts = std::str::from_utf8(&name_status)
+            .ok()?
+            .strip_suffix('\0')?
+            .split('\0')
+            .collect::<Vec<_>>();
+        let mut idx = 0usize;
+        while idx < parts.len() {
+            let status = parts[idx];
+            idx += 1;
+            if status.starts_with('R') {
+                let old_path = *parts.get(idx)?;
+                let new_path = *parts.get(idx + 1)?;
+                idx += 2;
+                if !is_safe_rel_path(old_path) || !is_safe_rel_path(new_path) {
+                    return None;
+                }
+                let old_bytes = git_bytes(root, &["show", &format!("{head}:{old_path}")])?;
+                let new_bytes = read_regular_file_bounded(root, new_path)?;
+                raw_changes.push((
+                    "rename".to_owned(),
+                    Some(old_path.to_owned()),
+                    new_path.to_owned(),
+                    Some(sha256(&old_bytes)),
+                ));
+                let _ = new_bytes;
+                continue;
+            }
+            let path = *parts.get(idx)?;
+            idx += 1;
+            if !is_safe_rel_path(path) {
+                return None;
+            }
+            match status {
+                "A" => {
+                    let new_bytes = read_regular_file_bounded(root, path)?;
+                    raw_changes.push((
+                        "add".to_owned(),
+                        None,
+                        path.to_owned(),
+                        Some(sha256(&new_bytes)),
+                    ));
+                }
+                "D" => {
+                    let old_bytes = git_bytes(root, &["show", &format!("{head}:{path}")])?;
+                    raw_changes.push((
+                        "delete".to_owned(),
+                        Some(path.to_owned()),
+                        path.to_owned(),
+                        Some(sha256(&old_bytes)),
+                    ));
+                }
+                _ => {
+                    let old_bytes = git_bytes(root, &["show", &format!("{head}:{path}")])?;
+                    let new_bytes = read_regular_file_bounded(root, path)?;
+                    let pair = format!("{}:{}", sha256(&old_bytes), sha256(&new_bytes));
+                    raw_changes.push(("modify".to_owned(), Some(path.to_owned()), path.to_owned(), Some(pair)));
+                }
+            }
+        }
+    }
+    if !untracked_raw.is_empty() {
+        for path in std::str::from_utf8(&untracked_raw)
+            .ok()?
+            .split('\0')
+            .filter(|entry| !entry.is_empty())
+        {
+            if !is_safe_rel_path(path) {
+                return None;
+            }
+            let bytes = read_regular_file_bounded(root, path)?;
+            raw_changes.push((
+                "add".to_owned(),
+                None,
+                path.to_owned(),
+                Some(sha256(&bytes)),
+            ));
+            untracked_files.push((path.to_owned(), bytes));
+        }
+    }
+
+    let mut delete_indices: std::collections::BTreeMap<String, Vec<usize>> =
+        std::collections::BTreeMap::new();
+    let mut add_indices: std::collections::BTreeMap<String, Vec<usize>> =
+        std::collections::BTreeMap::new();
+    for (idx, (kind, _, _, digest)) in raw_changes.iter().enumerate() {
+        let Some(digest) = digest.as_deref() else {
+            continue;
+        };
+        if kind == "delete" {
+            delete_indices.entry(digest.to_owned()).or_default().push(idx);
+        } else if kind == "add" {
+            add_indices.entry(digest.to_owned()).or_default().push(idx);
+        }
+    }
+    let mut consumed = vec![false; raw_changes.len()];
+    let mut changes: Vec<Value> = Vec::new();
+    for (digest, deletes) in delete_indices {
+        let Some(adds) = add_indices.get(&digest) else {
+            continue;
+        };
+        if deletes.len() == 1 && adds.len() == 1 {
+            let d = deletes[0];
+            let a = adds[0];
+            consumed[d] = true;
+            consumed[a] = true;
+            let old_path = raw_changes[d].1.as_deref()?;
+            let new_path = raw_changes[a].2.as_str();
+            changes.push(json!({
+                "kind": "rename",
+                "oldPath": old_path,
+                "newPath": new_path,
+                "oldSourceDigest": digest,
+                "newSourceDigest": digest,
+            }));
+        }
+    }
+    for (idx, (kind, old_path, new_path, digest)) in raw_changes.into_iter().enumerate() {
+        if consumed[idx] {
+            continue;
+        }
+        let digest = digest?;
+        match kind.as_str() {
+            "add" => changes.push(json!({
+                "kind": "add",
+                "newPath": new_path,
+                "newSourceDigest": digest,
+            })),
+            "delete" => changes.push(json!({
+                "kind": "delete",
+                "oldPath": old_path?,
+                "oldSourceDigest": digest,
+            })),
+            "rename" => {
+                let new_bytes = read_regular_file_bounded(root, &new_path)?;
+                changes.push(json!({
+                    "kind": "rename",
+                    "oldPath": old_path?,
+                    "newPath": new_path,
+                    "oldSourceDigest": digest,
+                    "newSourceDigest": sha256(&new_bytes),
+                }));
+            }
+            _ => {
+                let (old_digest, new_digest) = digest.split_once(':')?;
+                changes.push(json!({
+                    "kind": "modify",
+                    "path": new_path,
+                    "oldSourceDigest": old_digest,
+                    "newSourceDigest": new_digest,
+                }));
+            }
+        }
+    }
+    changes.sort_by(|left, right| {
+        let key = |change: &Value| {
+            let path = change["path"]
+                .as_str()
+                .or_else(|| change["oldPath"].as_str())
+                .or_else(|| change["newPath"].as_str())
+                .unwrap_or_default();
+            let kind = change["kind"].as_str().unwrap_or_default();
+            (path.to_owned(), kind.to_owned())
+        };
+        let (lp, lk) = key(left);
+        let (rp, rk) = key(right);
+        lp.encode_utf16()
+            .cmp(rp.encode_utf16())
+            .then_with(|| lk.encode_utf16().cmp(rk.encode_utf16()))
+    });
+
+    let patch = git_bytes(
+        root,
+        &[
+            "diff",
+            "--binary",
+            "--full-index",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            head,
+            "--",
+            ".",
+        ],
+    )?;
+    let mut hunk_values: Vec<Value> = semctx_observed_diff::observe_diff(&identity, &patch)
+        .ok()?
+        .into_iter()
+        .map(|hunk| {
+            json!({
+                "schemaVersion": 1,
+                "repositoryIdentity": identity,
+                "normalizedPath": hunk.path,
+                "oldRange": {"start": hunk.range.old.start, "lines": hunk.range.old.lines},
+                "newRange": {"start": hunk.range.new.start, "lines": hunk.range.new.lines},
+                "oldBlobId": hunk.old_blob,
+                "newBlobId": hunk.new_blob,
+                "identity": hunk.identity,
+            })
+        })
+        .collect();
+    for (path, bytes) in untracked_files {
+        let synth = synthetic_add_patch(&path, &bytes)?;
+        for hunk in semctx_observed_diff::observe_diff(&identity, synth.as_bytes()).ok()? {
+            hunk_values.push(json!({
+                "schemaVersion": 1,
+                "repositoryIdentity": identity,
+                "normalizedPath": hunk.path,
+                "oldRange": {"start": hunk.range.old.start, "lines": hunk.range.old.lines},
+                "newRange": {"start": hunk.range.new.start, "lines": hunk.range.new.lines},
+                "oldBlobId": hunk.old_blob,
+                "newBlobId": hunk.new_blob,
+                "identity": hunk.identity,
+            }));
+        }
+    }
+    hunk_values.sort_by(|left, right| {
+        left["identity"]
+            .as_str()
+            .unwrap_or_default()
+            .encode_utf16()
+            .cmp(right["identity"].as_str().unwrap_or_default().encode_utf16())
+    });
+    let mut hunk_ids: Vec<&str> = hunk_values
+        .iter()
+        .filter_map(|hunk| hunk["identity"].as_str())
+        .collect();
+    hunk_ids.dedup();
+    let working_diff_hash = digest_canonical(&json!({
+        "domain": "SEMCTX_CANDIDATE_DIFF_V1",
+        "changes": changes,
+        "observedHunkIds": hunk_ids,
+    }))
+    .ok()?;
+    Some(json!({
+        "repositoryIdentity": identity,
+        "headCommit": head,
+        "changes": changes,
+        "hunks": hunk_values,
+        "workingDiffHash": working_diff_hash,
+    }))
+}
+
+pub(super) fn capture_rust_dirty_diff(root: &Path, head: &str) -> Option<Value> {
+    let first = capture_rust_dirty_diff_once(root, head)?;
+    let second = capture_rust_dirty_diff_once(root, head)?;
+    (first == second).then_some(first)
+}
+
+fn read_rust_head(root: &Path) -> Option<String> {
+    let bytes = git_bytes(root, &["rev-parse", "--verify", "HEAD"])?;
+    let head = std::str::from_utf8(&bytes).ok()?.trim();
+    (!head.is_empty() && head.bytes().all(|b| b.is_ascii_hexdigit())).then(|| head.to_owned())
+}
+
+pub(super) fn reconstruct_rust_facts(root: &Path, task_id: Option<&str>) -> Option<Value> {
+    let config = crate::index_repository::load_config_json(root)?;
+    if config["version"] != 2 || config["languages"]["rust"] != "on" {
+        return None;
+    }
+    let head = read_rust_head(root)?;
+    let diff = capture_rust_dirty_diff(root, &head)?;
+    if diff["changes"].as_array().is_none_or(Vec::is_empty) {
+        return None;
+    }
+    let snapshot = semctx_index_snapshot::read_checkpointed_index_health_snapshot(root).ok()?;
+    let indexed_raw = snapshot.control_index_snapshot.as_deref()?;
+    let indexed: Value = serde_json::from_str(indexed_raw).ok()?;
+    let rows = semctx_index_snapshot::decode_repository_facts(snapshot).ok()?;
+    let repo_graph_hash = semctx_index_publication::repository_facts_hash(&rows).ok()?;
+    if indexed["repositoryGraphHash"].is_string()
+        && indexed["repositoryGraphHash"] != repo_graph_hash
+    {
+        return None;
+    }
+    let index_seal = digest_canonical(&json!({
+        "domain": "SEMCTX_RECONCILIATION_INDEX_V1",
+        "indexedSnapshot": indexed,
+    }))
+    .ok()?;
+    let analyzer_config_hash = digest_canonical(&json!({
+        "domain": "SEMCTX_ANALYZER_CONFIG_V1",
+        "config": config,
+    }))
+    .ok()?;
+    let (analysis_input_hash, post_image_rows, observation_unavailable) =
+        match rust_companion_command() {
+            Some(mut command) => {
+                let request = json!({
+                    "schemaVersion": 1,
+                    "operation": "capture",
+                    "config": config,
+                    "workers": "auto",
+                });
+                match semctx_typescript_index::capture_native_analysis_inputs(
+                    &mut command,
+                    &request,
+                    COMPANION_TIMEOUT,
+                ) {
+                    Ok(captured) => {
+                        let extracted = rust_companion_command().and_then(|mut cmd| {
+                            semctx_typescript_index::extract_native_analysis(
+                                &mut cmd,
+                                &captured.request,
+                                COMPANION_TIMEOUT,
+                            )
+                            .ok()
+                        });
+                        match extracted {
+                            Some(extracted) => (
+                                Some(captured.input_hash),
+                                extracted.rows,
+                                false,
+                            ),
+                            None => (Some(captured.input_hash), Value::Null, true),
+                        }
+                    }
+                    Err(_) => (None, Value::Null, true),
+                }
+            }
+            None => (None, Value::Null, true),
+        };
+    let observed_model = crate::semantic_slice::ObservedModel::read(root).ok();
+    let task_frame = task_id.and_then(|id| {
+        read_reconciliation_index(root, |db| {
+            semctx_index_write::read_checkpointed_task_frame(db, id)
+        })
+        .ok()
+        .flatten()
+    });
+    let mut graph = crate::mcp_dispatch::control_graph::project(&rows, None)?;
+    let graph_seal = digest_canonical(&graph).ok()?;
+    let authored_unknowns: Vec<Value> = observed_model
+        .as_ref()
+        .map(|model| {
+            model
+                .model
+                .nodes
+                .values()
+                .filter(|node| node["kind"] == "unknown")
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let authored_invariants: Vec<Value> = observed_model
+        .as_ref()
+        .map(|model| {
+            model
+                .model
+                .nodes
+                .values()
+                .filter(|node| node["kind"] == "invariant")
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    if !authored_unknowns.is_empty() {
+        let _ = graph.as_object_mut();
+    }
+    let current_seal_hash = Value::Null;
+    let verdict = "STALE";
+    let identity = diff["repositoryIdentity"].clone();
+    let working_diff_hash = diff["workingDiffHash"].clone();
+    Some(json!({
+        "language": "rust",
+        "taskFrame": task_frame,
+        "baselineRows": rows,
+        "postImageRows": post_image_rows,
+        "observationUnavailable": observation_unavailable,
+        "authoredInvariants": authored_invariants,
+        "authoredUnknowns": authored_unknowns,
+        "current": {
+            "repositoryIdentity": identity,
+            "headCommit": head,
+            "workingDiffHash": working_diff_hash,
+            "indexFreshnessVerdict": verdict,
+            "currentFreshnessSealHash": current_seal_hash,
+        },
+        "planningBaseline": {
+            "schemaVersion": 1,
+            "kind": "workspace_baseline",
+            "planningCommit": indexed["headCommit"],
+            "cleanliness": "FRESH",
+            "freshnessSealHash": indexed["freshnessSealHash"],
+            "workingDiffHash": indexed["workingDiffHash"],
+            "semanticModelHash": indexed["semanticModelHash"],
+            "analyzerConfigHash": analyzer_config_hash,
+            "toolVersion": indexed["toolVersion"],
+            "storeSchemaVersion": indexed["storeSchemaVersion"],
+            "attestationSetHash": indexed["attestationSetHash"],
+        },
+        "indexSeal": index_seal,
+        "graphSeal": graph_seal,
+        "graph": graph,
+        "changes": diff["changes"],
+        "hunks": diff["hunks"],
+        "stateCapture": {
+            "git": {"headCommit": head, "workingDiffHash": working_diff_hash},
+            "graphSeal": graph_seal,
+            "indexSeal": index_seal,
+            "semanticModelHash": indexed["semanticModelHash"],
+            "analysisInputHash": analysis_input_hash,
+            "analyzerConfigHash": analyzer_config_hash,
+            "indexedSnapshot": indexed,
+        },
+    }))
+}
 
 #[derive(Clone, Copy)]
 enum ReconciliationSource {
@@ -97,14 +647,7 @@ fn dirty_current_diff(root: &Path, source: ReconciliationSource) -> Option<Value
     let ["M", path] = files.as_slice() else {
         return None;
     };
-    if !path.ends_with(".sql")
-        || !path.split('/').all(|segment| {
-            !matches!(segment, "" | "." | "..")
-                && segment
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-        })
-    {
+    if !is_reconcilable_path(path) || !path.ends_with(".sql") || !is_safe_rel_path(path) {
         return None;
     }
     #[cfg(all(windows, target_arch = "x86_64"))]
@@ -575,6 +1118,9 @@ fn reconstruct_facts(
     task_id: Option<&str>,
     source: ReconciliationSource,
 ) -> Option<Value> {
+    if is_rust_v2_repo(root) {
+        return reconstruct_rust_facts(root, task_id);
+    }
     if !no_verification_state(root) {
         return None;
     }
@@ -715,4 +1261,70 @@ fn reconstruct_facts(
         },
         "changeId":model["changes"][0]["id"],"changedPath":patch["changedPath"],
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::process::Command;
+
+    fn git(root: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .current_dir(root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", root.join("no-global"))
+            .env("LC_ALL", "C")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn rust_dirty_diff_tracks_modify_add_delete_rename_and_rejects_escapes() {
+        assert!(is_reconcilable_path("src/lib.rs"));
+        assert!(is_reconcilable_path("schema.sql"));
+        assert!(!is_reconcilable_path("README.md"));
+        assert!(!is_safe_rel_path("../escape.rs"));
+        assert!(!is_safe_rel_path("/abs/lib.rs"));
+        assert!(is_safe_rel_path("domain/src/reservation.rs"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-q", "-b", "main"]);
+        for (k, v) in [
+            ("user.name", "Test"),
+            ("user.email", "test@example.invalid"),
+            ("commit.gpgsign", "false"),
+        ] {
+            git(root, &["config", k, v]);
+        }
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("src/a.rs"), "pub fn a() {}\n").unwrap();
+        fs::write(root.join("src/b.rs"), "pub fn b() {}\n").unwrap();
+        fs::write(root.join("src/old.rs"), "pub fn moved() {}\n").unwrap();
+        git(root, &["add", "."]);
+        git(root, &["commit", "-qm", "base"]);
+        let head = read_rust_head(root).unwrap();
+
+        fs::write(root.join("src/a.rs"), "pub fn a() { let _ = 1; }\n").unwrap();
+        fs::remove_file(root.join("src/b.rs")).unwrap();
+        fs::rename(root.join("src/old.rs"), root.join("src/new.rs")).unwrap();
+        fs::write(root.join("src/added.rs"), "pub fn added() {}\n").unwrap();
+
+        let diff = capture_rust_dirty_diff(root, &head).unwrap();
+        let kinds: Vec<_> = diff["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, vec!["modify", "add", "delete", "rename"]);
+        assert!(diff["workingDiffHash"].as_str().unwrap().starts_with("sha256:"));
+    }
 }
