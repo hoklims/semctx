@@ -8,6 +8,7 @@ use super::{
 use semctx_rust_extract::{RustSource, extract_rust, extract_rust_for_index};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 const MAX_RUST_MARKER_EXCERPT_BYTES: usize = 8 * 1024 * 1024;
 
@@ -93,6 +94,20 @@ fn facts<'a>(
     }
     let mut conditions = Vec::new();
     let mut tests = Vec::new();
+    let mut private_mods = Vec::new();
+    for symbol in symbols {
+        if symbol["rustKind"] == "mod_item" && symbol["visibility"] != "pub" {
+            let start = symbol["range"]["startOffset"]
+                .as_u64()
+                .ok_or("missing Rust start")?;
+            let end = symbol["range"]["endOffset"]
+                .as_u64()
+                .ok_or("missing Rust end")?;
+            if start < end {
+                private_mods.push((start, end));
+            }
+        }
+    }
     // The historical navigation extractor only records outer attributes.
     // An ordinary index has the parsed context for every symbol, including
     // guards inherited through blocks that have no declaration of their own.
@@ -180,6 +195,7 @@ fn facts<'a>(
                     "endLine":span["endLine"],"sourceKind":source_kind})
             };
             let members = members.iter().map(|(item, _)| *item);
+            let in_private_mod = members.clone().any(|item| in_context(item, &private_mods));
             let evidence = members.clone().map(&mut evidence_for).collect::<Vec<_>>();
             // Navigation can retain otherwise unproven declarations. Never
             // promote their documentation to facts about the repository.
@@ -190,6 +206,7 @@ fn facts<'a>(
             };
             let exported = verified
                 && member.is_some_and(|entry| !entry.hidden)
+                && !in_private_mod
                 && !conditional
                 && !test_context
                 && symbol["visibility"] == "pub";
@@ -356,7 +373,11 @@ pub(super) fn append(
         } else if capture.mixed() && member.is_some_and(|m| m.ambiguous) {
             reasons.push("RUST_TARGET_WORLD_AMBIGUOUS".into());
         } else if member.is_none_or(|m| m.ambiguous) {
-            reasons.push("RUST_CRATE_MEMBERSHIP_UNPROVEN".into());
+            if capture.mixed() && member.is_none() && has_unsupported_edition(capture, path) {
+                reasons.push("RUST_EDITION_UNSUPPORTED".into());
+            } else {
+                reasons.push("RUST_CRATE_MEMBERSHIP_UNPROVEN".into());
+            }
         }
         reasons.extend(
             item.limits
@@ -395,4 +416,402 @@ pub(super) fn append(
         }
     }
     Ok(())
+}
+
+fn valid_package_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
+
+fn valid_package_version(value: &str) -> bool {
+    let suffix = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
+    };
+    let (version, build) = value
+        .split_once('+')
+        .map_or((value, None), |(v, b)| (v, Some(b)));
+    let (core, pre) = version
+        .split_once('-')
+        .map_or((version, None), |(v, p)| (v, Some(p)));
+    let mut parts = core.split('.');
+    (0..3).all(|_| {
+        parts
+            .next()
+            .is_some_and(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
+    }) && parts.next().is_none()
+        && pre.is_none_or(suffix)
+        && build.is_none_or(suffix)
+}
+
+fn manifest_table(
+    all: &BTreeMap<String, toml::Table>,
+    root: &str,
+    package: &toml::Table,
+    field: &str,
+) -> Option<Option<String>> {
+    let Some(value) = package.get(field) else {
+        return Some(None);
+    };
+    if let Some(s) = value.as_str() {
+        return Some(Some(s.to_owned()));
+    }
+    let inherited = value.as_table()?;
+    if inherited.len() != 1 || inherited.get("workspace")?.as_bool() != Some(true) {
+        return None;
+    }
+    let mut owner = None;
+    let mut ancestor = root;
+    loop {
+        if let Some(ws) = all.get(ancestor).and_then(|m| m.get("workspace"))
+            && let Some(fields) = ws.get("package").and_then(toml::Value::as_table)
+        {
+            let member = root[ancestor.len()..].trim_start_matches('/');
+            let declared = member.is_empty()
+                || ws
+                    .get("members")
+                    .and_then(toml::Value::as_array)
+                    .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(member)));
+            if declared && owner.replace(fields).is_some() {
+                return None;
+            }
+        }
+        if ancestor.is_empty() {
+            break;
+        }
+        ancestor = ancestor.rsplit_once('/').map_or("", |(parent, _)| parent);
+    }
+    match owner?.get(field) {
+        None => Some(None),
+        Some(v) => v.as_str().map(|s| Some(s.to_owned())),
+    }
+}
+
+fn confined_target_rel(raw: &str) -> Option<String> {
+    if raw.starts_with('/')
+        || raw.contains(['\\', ':', '\0', '\r', '\n'])
+        || matches!(raw.rsplit('/').next()?, "" | "." | "..")
+    {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for component in raw.split('/') {
+        match component {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            name => parts.push(name),
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+fn is_package_target(manifest: &toml::Table, pkg: &toml::Table, rel: &str) -> bool {
+    let enabled = |key: &str| pkg.get(key).is_none_or(|v| v.as_bool() == Some(true));
+    if let Some(lib) = manifest.get("lib").and_then(|t| t.get("path")) {
+        if lib.as_str().and_then(confined_target_rel).as_deref() == Some(rel) {
+            return true;
+        }
+    } else if enabled("autolib") && rel == "src/lib.rs" {
+        return true;
+    }
+    for (kind, dir, flag) in [
+        ("bin", "src/bin/", "autobins"),
+        ("test", "tests/", "autotests"),
+        ("example", "examples/", "autoexamples"),
+        ("bench", "benches/", "autobenches"),
+    ] {
+        let mut explicit = false;
+        for item in manifest
+            .get(kind)
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if item
+                .get("path")
+                .and_then(toml::Value::as_str)
+                .and_then(confined_target_rel)
+                .as_deref()
+                == Some(rel)
+            {
+                return true;
+            }
+            if kind == "bin"
+                && item
+                    .get("path")
+                    .and_then(toml::Value::as_str)
+                    .and_then(confined_target_rel)
+                    .as_deref()
+                    == Some("src/main.rs")
+            {
+                explicit = true;
+            }
+        }
+        if !enabled(flag) {
+            continue;
+        }
+        if kind == "bin" && !explicit && rel == "src/main.rs" {
+            return true;
+        }
+        if rel
+            .strip_prefix(dir)
+            .is_some_and(|tail| !tail.strip_suffix("/main.rs").unwrap_or(tail).contains('/'))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_unsupported_edition(capture: &crate::CapturedSources, path: &str) -> bool {
+    let mut manifests = BTreeMap::new();
+    for (name, content) in &capture.files {
+        let candidate = Path::new(name);
+        if candidate.file_name().and_then(|s| s.to_str()) != Some("Cargo.toml") {
+            continue;
+        }
+        let Some(root) = candidate
+            .parent()
+            .and_then(|p| p.strip_prefix(capture.root()).ok())
+            .and_then(Path::to_str)
+        else {
+            continue;
+        };
+        if let Ok(table) = content.parse::<toml::Table>() {
+            manifests.insert(root.replace('\\', "/"), table);
+        }
+    }
+    let mut dir = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+    loop {
+        if let Some(manifest) = manifests.get(dir)
+            && let Some(pkg) = manifest.get("package").and_then(toml::Value::as_table)
+        {
+            let rel = if dir.is_empty() {
+                path
+            } else {
+                path.strip_prefix(dir)
+                    .and_then(|tail| tail.strip_prefix('/'))
+                    .unwrap_or(path)
+            };
+            let valid_identity = pkg
+                .get("name")
+                .and_then(toml::Value::as_str)
+                .is_some_and(valid_package_name)
+                && manifest_table(&manifests, dir, pkg, "version")
+                    .flatten()
+                    .as_deref()
+                    .is_some_and(valid_package_version);
+            if !valid_identity || !is_package_target(manifest, pkg, rel) {
+                return false;
+            }
+            return match manifest_table(&manifests, dir, pkg, "edition")
+                .as_ref()
+                .map(|inner| inner.as_deref())
+            {
+                Some(Some("2018" | "2021" | "2024")) => false,
+                Some(Some(_)) | Some(None) => true,
+                None => false,
+            };
+        }
+        if dir.is_empty() {
+            break;
+        }
+        dir = dir.rsplit_once('/').map_or("", |(parent, _)| parent);
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_inline_mod_suppresses_exported_on_nested_pub_symbols() -> Result<()> {
+        let source = r#"
+pub fn top_level() {}
+mod hidden {
+    pub fn leaked() {}
+    pub mod nested {
+        pub struct HiddenType;
+        impl HiddenType {
+            pub fn method() {}
+        }
+    }
+}
+pub(crate) mod crate_only {
+    pub fn internal() {}
+}
+pub mod public {
+    pub fn exposed() {}
+}
+"#;
+        let file = RustSource {
+            rel_path: "src/lib.rs".into(),
+            source: source.into(),
+        };
+        let observed = extract(std::slice::from_ref(&file), true)?;
+        let member = layout::Membership {
+            edition: "2021".into(),
+            ..Default::default()
+        };
+        let mut repeated = MAX_RUST_MARKER_EXCERPT_BYTES;
+        let emitted = facts(
+            "src/lib.rs",
+            "repo:test",
+            Some(&member),
+            &observed["src/lib.rs"].symbols,
+            Some(source),
+            &mut repeated,
+        )?;
+        let exported = |id: &str| {
+            emitted
+                .iter()
+                .find(|fact| fact["factType"] == "node" && fact["id"] == id)
+                .and_then(|fact| fact["exported"].as_bool())
+                .unwrap_or_else(|| panic!("missing node {id}"))
+        };
+        assert!(exported("sym:function:src/lib.rs:top_level"));
+        assert!(exported("sym:function:src/lib.rs:public.exposed"));
+        assert!(!exported("sym:function:src/lib.rs:hidden.leaked"));
+        assert!(!exported("sym:type:src/lib.rs:hidden.nested.HiddenType"));
+        assert!(!exported(
+            "sym:function:src/lib.rs:hidden.nested.impl HiddenType.method"
+        ));
+        assert!(!exported("sym:function:src/lib.rs:crate_only.internal"));
+        Ok(())
+    }
+
+    #[test]
+    fn emits_distinct_unsupported_edition_and_unproven_membership_reasons() -> Result<()> {
+        let temp = tempfile::tempdir().unwrap();
+        let root = crate::acquire::normal_root(temp.path().canonicalize().unwrap())?;
+        let entries = [
+            (
+                "crates/old/Cargo.toml",
+                "[package]\nname = \"old\"\nversion = \"0.1.0\"\nedition = \"2015\"\n",
+            ),
+            ("crates/old/src/lib.rs", "pub fn old_api() {}\n"),
+            ("crates/old/src/orphan.rs", "pub fn orphan_old() {}\n"),
+            (
+                "crates/no_edition/Cargo.toml",
+                "[package]\nname = \"no_edition\"\nversion = \"0.1.0\"\n",
+            ),
+            ("crates/no_edition/src/lib.rs", "pub fn implicit_2015() {}\n"),
+            (
+                "crates/modern/Cargo.toml",
+                "[package]\nname = \"modern\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            ("crates/modern/src/lib.rs", "pub fn modern_api() {}\n"),
+            ("crates/modern/src/orphan.rs", "pub fn orphan_modern() {}\n"),
+        ];
+        let mut candidates = Vec::new();
+        let mut files = Vec::new();
+        for (path, content) in entries {
+            let full = root.join(path);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(&full, content).unwrap();
+            if path.ends_with(".rs") {
+                candidates.push(json!({
+                    "relPath": path,
+                    "language": "rust",
+                    "selectionDecision": "selected",
+                    "reason": "SELECTED"
+                }));
+                files.push(json!({
+                    "relPath": path,
+                    "language": "rust",
+                    "role": "source",
+                    "content": content
+                }));
+            } else {
+                candidates.push(json!({
+                    "relPath": path,
+                    "language": "unknown",
+                    "selectionDecision": "excluded",
+                    "analysisOutcome": "not_applicable",
+                    "reason": "INCLUDE_MISS"
+                }));
+            }
+        }
+        let config = json!({
+            "repositoryRoot": root,
+            "version": 2,
+            "selectionMode": "globs-v1",
+            "languages": {"rust": "on"}
+        });
+        let discovery = json!({"candidates": candidates, "files": files, "dependencies": []});
+        let capture = crate::acquire::retain_mixed(&root, &config, &discovery, true, false)?;
+        let mut parts = SidecarParts::default();
+        let mut inputs = BTreeMap::new();
+        append(
+            &mut parts,
+            &mut inputs,
+            &ArtifactScopes {
+                repository: "repo:test",
+                units: None,
+                root_package: false,
+            },
+            &Coordinates {
+                config: "cfg".into(),
+                schema: "schema".into(),
+                producer: json!({}),
+            },
+            &discovery,
+            &capture,
+        )?;
+        let entry = |path: &str| {
+            parts
+                .ledger
+                .iter()
+                .find(|row| row["candidateIdentity"] == format!("rust:{path}"))
+                .unwrap_or_else(|| panic!("missing ledger row {path}"))
+        };
+        assert_eq!(entry("crates/old/src/lib.rs")["analysisOutcome"], "unsupported");
+        assert!(
+            entry("crates/old/src/lib.rs")["analysisReasons"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("RUST_EDITION_UNSUPPORTED"))
+        );
+        assert!(
+            !entry("crates/old/src/lib.rs")["analysisReasons"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("RUST_CRATE_MEMBERSHIP_UNPROVEN"))
+        );
+        assert_eq!(
+            entry("crates/no_edition/src/lib.rs")["analysisOutcome"],
+            "unsupported"
+        );
+        assert!(
+            entry("crates/no_edition/src/lib.rs")["analysisReasons"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("RUST_EDITION_UNSUPPORTED"))
+        );
+        assert_eq!(entry("crates/old/src/orphan.rs")["analysisOutcome"], "unsupported");
+        assert!(
+            entry("crates/old/src/orphan.rs")["analysisReasons"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("RUST_CRATE_MEMBERSHIP_UNPROVEN"))
+        );
+        assert_eq!(
+            entry("crates/modern/src/orphan.rs")["analysisOutcome"],
+            "unsupported"
+        );
+        assert!(
+            entry("crates/modern/src/orphan.rs")["analysisReasons"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("RUST_CRATE_MEMBERSHIP_UNPROVEN"))
+        );
+        assert_eq!(entry("crates/modern/src/lib.rs")["analysisOutcome"], "analyzed");
+        Ok(())
+    }
 }

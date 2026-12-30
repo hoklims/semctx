@@ -52,7 +52,7 @@ pub(crate) fn retain_mixed(
         let configuration = (compiler_configuration(name) && name != "node_modules")
             || name == "pnpm-workspace.yaml"
             || name == "pyproject.toml" && config["languages"]["python"] == "on"
-            || name == "Cargo.toml" && config["languages"]["rust"] == "on";
+            || retained::is_rust_metadata_path(path) && config["languages"]["rust"] == "on";
         if row["selectionDecision"] == "selected" {
             if row["reason"] != "SELECTED" || row.get("analysisOutcome").is_some() {
                 return Err(format!("unsupported mixed selection: {path}"));
@@ -421,6 +421,62 @@ mod tests {
                 .files
                 .keys()
                 .any(|name| name.ends_with("/pnpm-workspace.yaml"))
+        );
+    }
+
+    #[test]
+    fn captures_rust_metadata_files_when_rust_is_enabled() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = normal_root(temp.path().canonicalize().unwrap()).unwrap();
+        fs::create_dir_all(root.join(".cargo")).unwrap();
+        fs::write(root.join("main.ts"), "export const x = 1;").unwrap();
+        let metadata = [
+            ("Cargo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+            ("Cargo.lock", "version = 3\n"),
+            ("rust-toolchain", "1.95.0\n"),
+            ("rust-toolchain.toml", "[toolchain]\nchannel = \"1.95.0\"\n"),
+            (".cargo/config", "[net]\noffline = true\n"),
+            (".cargo/config.toml", "[build]\njobs = 1\n"),
+        ];
+        let mut candidates = vec![
+            json!({"relPath":"main.ts","language":"typescript","selectionDecision":"selected","reason":"SELECTED"}),
+        ];
+        for (path, content) in metadata {
+            fs::write(root.join(path), content).unwrap();
+            candidates.push(json!({"relPath":path,"language":"unknown","selectionDecision":"excluded","analysisOutcome":"not_applicable","reason":"INCLUDE_MISS"}));
+        }
+        let discovery = json!({
+            "candidates": candidates,
+            "files": [{"relPath":"main.ts","language":"typescript","role":"source","content":"export const x = 1;"}],
+            "dependencies": []
+        });
+        let enabled = json!({"repositoryRoot":root,"version":2,"selectionMode":"globs-v1",
+            "languages":{"typescript":"on","rust":"on"}});
+        for partial in [false, true] {
+            let captured = retain_mixed(&root, &enabled, &discovery, true, partial).unwrap();
+            for (path, _) in metadata {
+                assert!(
+                    captured.files.keys().any(|name| name.ends_with(&format!("/{path}"))),
+                    "missing {path} (partial={partial})"
+                );
+            }
+        }
+        let disabled = json!({"repositoryRoot":root,"version":2,"selectionMode":"globs-v1",
+            "languages":{"typescript":"on","rust":"off"}});
+        for partial in [false, true] {
+            let captured = retain_mixed(&root, &disabled, &discovery, true, partial).unwrap();
+            for (path, _) in metadata {
+                assert!(
+                    !captured.files.keys().any(|name| name.ends_with(&format!("/{path}"))),
+                    "unexpectedly captured {path} (partial={partial})"
+                );
+            }
+        }
+        let mut excluded = discovery;
+        excluded["candidates"][2]["reason"] = json!("EXCLUDE_MATCH");
+        assert!(
+            retain_mixed(&root, &enabled, &excluded, true, false)
+                .is_err_and(|e| e.starts_with("outside captured compiler scope:"))
         );
     }
 }

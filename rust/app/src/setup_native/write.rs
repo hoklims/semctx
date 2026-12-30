@@ -609,17 +609,29 @@ fn run_fresh_setup(
     })
 }
 
-fn smart_config_policy(canonical_root: &Path, polyglot: bool) -> Option<String> {
-    let mut policy: Value = serde_json::from_str(&crate::init::setup_policy()?).ok()?;
-    policy["repositoryRoot"] = json!(canonical_root.to_str()?);
+fn smart_config_policy(canonical_root: &Path, polyglot: bool) -> Result<String, String> {
+    let mut policy: Value = crate::init::setup_policy()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .ok_or_else(|| "unable to load setup config policy".to_owned())?;
+    let root_text = canonical_root
+        .to_str()
+        .ok_or_else(|| "repository root is not valid UTF-8".to_owned())?;
+    policy["repositoryRoot"] = json!(root_text);
     let selection = crate::init::workspaces::setup_workspace_selection(canonical_root, polyglot);
-    if !selection.exclude.is_empty()
-        && let Some(excludes) = policy["exclude"].as_array_mut()
-    {
+    if !selection.cargo_diagnostics.is_empty() {
+        return Err(selection.cargo_diagnostics.join("; "));
+    }
+    if let Some(excludes) = policy["exclude"].as_array_mut() {
         for pattern in &selection.exclude {
             let value = json!(pattern);
             if !excludes.contains(&value) {
                 excludes.push(value);
+            }
+        }
+        if polyglot && selection.has_cargo {
+            let target = json!("**/target/**");
+            if !excludes.contains(&target) {
+                excludes.push(target);
             }
         }
     }
@@ -647,7 +659,7 @@ fn smart_config_policy(canonical_root: &Path, polyglot: bool) -> Option<String> 
         }
         policy["languages"] = languages;
     }
-    Some(format!("{policy:#}\n"))
+    Ok(format!("{policy:#}\n"))
 }
 
 fn open_create_new_nofollow(path: &Path) -> io::Result<fs::File> {
@@ -872,7 +884,10 @@ fn run_general_setup(
                         "unable to start TypeScript extractor: semctx-typescript-indexer not found",
                     ));
                 }
-                let policy = smart_config_policy(&canon, polyglot)?;
+                let policy = match smart_config_policy(&canon, polyglot) {
+                    Ok(policy) => policy,
+                    Err(message) => return Some(setup_error("CONFIG_INVALID", &message)),
+                };
                 let (next_ignore, changed) = if polyglot {
                     gitignore::compute_gitignore_preserving_ignore_all(
                         gitignore_before.as_deref().unwrap_or_default(),
@@ -1459,6 +1474,7 @@ mod tests {
         let excludes = policy["exclude"].as_array().unwrap();
         assert!(excludes.contains(&json!("apps/legacy/**")));
         assert!(excludes.contains(&json!("crates/experimental/**")));
+        assert!(excludes.contains(&json!("**/target/**")));
 
         let js_only = tempfile::tempdir()?;
         fs::write(
@@ -1468,6 +1484,45 @@ mod tests {
         let js_policy: Value =
             serde_json::from_str(&smart_config_policy(js_only.path(), true).unwrap()).unwrap();
         assert!(js_policy["languages"].get("rust").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn smart_config_policy_refuses_invalid_cargo_and_detects_single_crate() -> io::Result<()> {
+        let malformed = tempfile::tempdir()?;
+        fs::write(malformed.path().join("Cargo.toml"), "[package\nname =")?;
+        let err = smart_config_policy(malformed.path(), true).unwrap_err();
+        assert!(err.contains("malformed Cargo.toml"), "{err}");
+
+        let escaping = tempfile::tempdir()?;
+        fs::write(
+            escaping.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"../outside\"]\n",
+        )?;
+        let err = smart_config_policy(escaping.path(), true).unwrap_err();
+        assert!(err.contains("../outside"), "{err}");
+
+        let single = tempfile::tempdir()?;
+        fs::create_dir_all(single.path().join("src"))?;
+        fs::write(
+            single.path().join("Cargo.toml"),
+            "[package]\nname = \"solo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )?;
+        let policy: Value =
+            serde_json::from_str(&smart_config_policy(single.path(), true).unwrap()).unwrap();
+        assert_eq!(policy["languages"]["rust"], json!("on"));
+        assert!(
+            policy["include"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("src/**/*.rs"))
+        );
+        assert!(
+            policy["exclude"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("**/target/**"))
+        );
         Ok(())
     }
 

@@ -11,6 +11,8 @@ pub(crate) struct DetectedWorkspaces {
     pub(crate) js_ts: Vec<String>,
     pub(crate) cargo: Vec<String>,
     pub(crate) excludes: Vec<String>,
+    pub(crate) has_cargo_package: bool,
+    pub(crate) cargo_diagnostics: Vec<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -18,11 +20,19 @@ pub(crate) struct WorkspaceSelection {
     pub(crate) include: Vec<String>,
     pub(crate) exclude: Vec<String>,
     pub(crate) has_cargo: bool,
+    pub(crate) cargo_diagnostics: Vec<String>,
 }
 
 enum WorkspaceEntry {
     Include(String),
     Exclude(String),
+}
+
+#[derive(Default)]
+struct CargoManifestSummary {
+    entries: Vec<WorkspaceEntry>,
+    has_package: bool,
+    diagnostics: Vec<String>,
 }
 
 pub(crate) fn detect(root: &Path) -> DetectedWorkspaces {
@@ -41,8 +51,9 @@ pub(crate) fn detect(root: &Path) -> DetectedWorkspaces {
             }
         }
     }
+    let cargo_summary = parse_cargo_workspace_members(root);
     let mut cargo = BTreeSet::new();
-    for entry in parse_cargo_workspace_members(root) {
+    for entry in cargo_summary.entries {
         match entry {
             WorkspaceEntry::Include(pattern) => {
                 cargo.insert(pattern);
@@ -56,6 +67,8 @@ pub(crate) fn detect(root: &Path) -> DetectedWorkspaces {
         js_ts: js_ts.into_iter().collect(),
         cargo: cargo.into_iter().collect(),
         excludes: excludes.into_iter().collect(),
+        has_cargo_package: cargo_summary.has_package,
+        cargo_diagnostics: cargo_summary.diagnostics,
     }
 }
 
@@ -77,7 +90,7 @@ pub(crate) fn init_workspace_selection(root: &Path, polyglot: bool) -> Workspace
     let workspaces = detect(root);
     let has_root_src = root.join("src").is_dir();
     let exclude = workspace_exclude_globs(&workspaces.excludes);
-    let has_cargo = !workspaces.cargo.is_empty();
+    let has_cargo = !workspaces.cargo.is_empty() || workspaces.has_cargo_package;
     let mut globs = Vec::new();
 
     if workspaces.js_ts.is_empty() {
@@ -92,7 +105,11 @@ pub(crate) fn init_workspace_selection(root: &Path, polyglot: bool) -> Workspace
                 let base = strip_recursive_suffix(member);
                 push_unique(&mut globs, format!("{base}/**/*.rs"));
             }
-        } else if workspaces.js_ts.is_empty() || root.join("crates").is_dir() {
+        } else if !workspaces.has_cargo_package
+            && (workspaces.js_ts.is_empty() || root.join("crates").is_dir())
+        {
+            push_unique(&mut globs, "crates/**/*.rs".to_owned());
+        } else if root.join("crates").is_dir() {
             push_unique(&mut globs, "crates/**/*.rs".to_owned());
         }
     }
@@ -101,6 +118,7 @@ pub(crate) fn init_workspace_selection(root: &Path, polyglot: bool) -> Workspace
         include: globs,
         exclude,
         has_cargo,
+        cargo_diagnostics: workspaces.cargo_diagnostics,
     }
 }
 
@@ -165,7 +183,7 @@ pub(crate) fn setup_workspace_selection(root: &Path, polyglot: bool) -> Workspac
     let workspaces = detect(root);
     let has_root_src = root.join("src").is_dir();
     let exclude = workspace_exclude_globs(&workspaces.excludes);
-    let has_cargo = !workspaces.cargo.is_empty();
+    let has_cargo = !workspaces.cargo.is_empty() || workspaces.has_cargo_package;
     let mut globs = Vec::new();
 
     if workspaces.js_ts.is_empty() {
@@ -195,6 +213,7 @@ pub(crate) fn setup_workspace_selection(root: &Path, polyglot: bool) -> Workspac
         include: globs,
         exclude,
         has_cargo,
+        cargo_diagnostics: workspaces.cargo_diagnostics,
     }
 }
 
@@ -590,39 +609,112 @@ fn unquote_yaml_scalar(input: &str) -> &str {
         .unwrap_or(input)
 }
 
-fn parse_cargo_workspace_members(root: &Path) -> Vec<WorkspaceEntry> {
-    let Some(raw) = read_regular_manifest(&root.join("Cargo.toml")) else {
-        return Vec::new();
+fn read_manifest_checked(path: &Path) -> Result<Option<String>, String> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("unable to inspect manifest: {error}")),
+    };
+    if meta.is_symlink() || !meta.is_file() {
+        return Err("manifest must be a regular file".to_owned());
+    }
+    if meta.len() > MAX_MANIFEST_BYTES {
+        return Err("manifest exceeds size limit".to_owned());
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .map_err(|error| format!("unable to read manifest: {error}"))?
+        .take(MAX_MANIFEST_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("unable to read manifest: {error}"))?;
+    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err("manifest exceeds size limit".to_owned());
+    }
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| "manifest is not valid UTF-8".to_owned())
+}
+
+fn parse_cargo_workspace_members(root: &Path) -> CargoManifestSummary {
+    let mut summary = CargoManifestSummary::default();
+    let raw = match read_manifest_checked(&root.join("Cargo.toml")) {
+        Ok(Some(raw)) => raw,
+        Ok(None) => return summary,
+        Err(error) => {
+            summary.diagnostics.push(format!("Cargo.toml: {error}"));
+            return summary;
+        }
     };
     #[cfg(feature = "native-only")]
     {
-        let Ok(parsed) = toml::from_str::<toml::Value>(&raw) else {
-            return Vec::new();
+        let parsed = match toml::from_str::<toml::Value>(&raw) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                summary
+                    .diagnostics
+                    .push(format!("malformed Cargo.toml: {error}"));
+                return summary;
+            }
         };
+        summary.has_package = parsed
+            .get("package")
+            .and_then(toml::Value::as_table)
+            .is_some();
         let Some(workspace) = parsed.get("workspace") else {
-            return Vec::new();
+            return summary;
         };
-        let members = workspace
-            .get("members")
-            .and_then(toml::Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(toml::Value::as_str)
-            .filter_map(parse_workspace_entry);
-        let excluded = workspace
-            .get("exclude")
-            .and_then(toml::Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(toml::Value::as_str)
-            .filter_map(normalize_workspace_pattern)
-            .map(WorkspaceEntry::Exclude);
-        members.chain(excluded).collect()
+        if let Some(members) = workspace.get("members") {
+            match members.as_array() {
+                Some(items) => {
+                    for item in items {
+                        let Some(raw_member) = item.as_str() else {
+                            summary
+                                .diagnostics
+                                .push("Cargo.toml workspace.members entry must be a string".to_owned());
+                            continue;
+                        };
+                        match parse_workspace_entry(raw_member) {
+                            Some(entry) => summary.entries.push(entry),
+                            None => summary.diagnostics.push(format!(
+                                "invalid or escaping Cargo.toml workspace member: {raw_member}"
+                            )),
+                        }
+                    }
+                }
+                None => summary
+                    .diagnostics
+                    .push("Cargo.toml workspace.members must be an array".to_owned()),
+            }
+        }
+        if let Some(excluded) = workspace.get("exclude") {
+            match excluded.as_array() {
+                Some(items) => {
+                    for item in items {
+                        let Some(raw_exclude) = item.as_str() else {
+                            summary
+                                .diagnostics
+                                .push("Cargo.toml workspace.exclude entry must be a string".to_owned());
+                            continue;
+                        };
+                        match normalize_workspace_pattern(raw_exclude) {
+                            Some(pattern) => summary.entries.push(WorkspaceEntry::Exclude(pattern)),
+                            None => summary.diagnostics.push(format!(
+                                "invalid or escaping Cargo.toml workspace exclude: {raw_exclude}"
+                            )),
+                        }
+                    }
+                }
+                None => summary
+                    .diagnostics
+                    .push("Cargo.toml workspace.exclude must be an array".to_owned()),
+            }
+        }
+        summary
     }
     #[cfg(not(feature = "native-only"))]
     {
         let _ = raw;
-        Vec::new()
+        summary
     }
 }
 
@@ -922,5 +1014,61 @@ mod tests {
                 "expected fail-closed None for unsupported glob {declined:?}"
             );
         }
+    }
+
+    #[cfg(feature = "native-only")]
+    #[test]
+    fn reports_malformed_and_escaping_cargo_manifests_and_detects_single_crate_package() {
+        let malformed = tempfile::tempdir().unwrap();
+        fs::write(malformed.path().join("Cargo.toml"), "[package\nname =").unwrap();
+        let detected = detect(malformed.path());
+        assert!(!detected.has_cargo_package);
+        assert!(
+            detected
+                .cargo_diagnostics
+                .iter()
+                .any(|diag| diag.contains("malformed Cargo.toml")),
+            "{:?}",
+            detected.cargo_diagnostics
+        );
+
+        let escaping = tempfile::tempdir().unwrap();
+        fs::write(
+            escaping.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/*\", \"../outside\"]\nexclude = [\"/abs\"]\n",
+        )
+        .unwrap();
+        let esc = init_workspace_selection(escaping.path(), true);
+        assert!(
+            esc.cargo_diagnostics
+                .iter()
+                .any(|diag| diag.contains("../outside")),
+            "{:?}",
+            esc.cargo_diagnostics
+        );
+        assert!(
+            esc.cargo_diagnostics
+                .iter()
+                .any(|diag| diag.contains("/abs")),
+            "{:?}",
+            esc.cargo_diagnostics
+        );
+
+        let single = tempfile::tempdir().unwrap();
+        fs::create_dir_all(single.path().join("src")).unwrap();
+        fs::write(
+            single.path().join("Cargo.toml"),
+            "[package]\nname = \"solo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        let solo_init = init_workspace_selection(single.path(), true);
+        assert!(solo_init.has_cargo);
+        assert!(solo_init.cargo_diagnostics.is_empty());
+        assert!(solo_init.include.contains(&"src/**/*.rs".to_owned()));
+        assert!(!solo_init.include.contains(&"crates/**/*.rs".to_owned()));
+        let solo_setup = setup_workspace_selection(single.path(), true);
+        assert!(solo_setup.has_cargo);
+        assert!(solo_setup.cargo_diagnostics.is_empty());
+        assert!(solo_setup.include.contains(&"src/**/*.rs".to_owned()));
     }
 }

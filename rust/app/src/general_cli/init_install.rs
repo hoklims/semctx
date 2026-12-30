@@ -117,11 +117,17 @@ fn run_init_inner(args: &ParsedArgs<'_>, allow_plain: bool, silent: bool) -> Opt
 
     let is_polyglot = polyglot || preset == Some("polyglot");
     let selection = crate::init::workspaces::init_workspace_selection(&root, is_polyglot);
+    if !selection.cargo_diagnostics.is_empty() {
+        return Some(emit_error(
+            "CONFIG_INVALID",
+            selection.cargo_diagnostics.join("; "),
+        ));
+    }
     let mut exclude_globs: Vec<String> = if is_polyglot {
         vec![
             "node_modules".to_owned(),
             "dist".to_owned(),
-            "target".to_owned(),
+            "**/target/**".to_owned(),
             ".git".to_owned(),
             ".semctx".to_owned(),
             "coverage".to_owned(),

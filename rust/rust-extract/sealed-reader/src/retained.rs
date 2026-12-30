@@ -7,7 +7,6 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use unicode_normalization::UnicodeNormalization;
 
 fn array<'a>(value: &'a Value, key: &str) -> Result<&'a [Value], Failure> {
     value[key]
@@ -288,33 +287,6 @@ fn evidence_id(evidence: &Value) -> Result<String, Failure> {
     ))
 }
 
-fn type_claim(node: &Value) -> Result<Value, Failure> {
-    let name = frame(node, "name")?;
-    let statement = format!("Exported type \"{name}\" is a public, compiler-enforced contract.");
-    let fold: String = statement
-        .to_lowercase()
-        .nfkd()
-        .filter(char::is_ascii)
-        .collect();
-    let slug = fold
-        .split(|character: char| !character.is_ascii_alphanumeric())
-        .filter(|value| !value.is_empty())
-        .collect::<Vec<_>>()
-        .join("-");
-    let id = frame(node, "id")?;
-    let key = fnv1a(&format!("{id}::{statement}"));
-    let ids = array(node, "evidence")?
-        .iter()
-        .map(evidence_id)
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(
-        json!({"id":format!("claim:contract:{}-{key:08x}",&slug[..slug.len().min(40)]),
-        "kind":"contract","statement":statement,"subjectNodeIds":[id],"evidenceIds":ids,"authority":0.95,
-        "freshness":0.9,"confidence":context_scoring::compute_confidence(0.95,0.9,1.0)?,
-        "verificationStatus":"statically_verified","tags":["contract","exported"]}),
-    )
-}
-
 fn rows(root: &str, files: &BTreeMap<String, String>, subset: &Value) -> Result<Value, Failure> {
     let docs: Vec<_> = files
         .iter()
@@ -342,9 +314,6 @@ fn rows(root: &str, files: &BTreeMap<String, String>, subset: &Value) -> Result<
                 let object = node.as_object_mut().ok_or("invalid node")?;
                 object.shift_remove("factType");
                 object.shift_remove("ordinal");
-                if node["kind"] == "type" && node["exported"] == true {
-                    claims.push(type_claim(&node)?);
-                }
                 nodes.push(node);
             } else {
                 let kind = frame(fact, "kind")?;
@@ -628,4 +597,34 @@ pub(crate) fn prepare(
     metadata.extend(publication.metadata);
     metadata.insert("schema_version".to_owned(), "1".to_owned());
     Ok(json!({"metadata":metadata,"seal":publication.seal,"rows":rows}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exported_rust_type_does_not_synthesize_contract_claim() -> Result<(), Failure> {
+        let files = BTreeMap::from([("src/lib.rs".to_owned(), "pub struct Account;\n".to_owned())]);
+        let subset = json!({
+            "batches": [{
+                "path": "src/lib.rs",
+                "facts": [{
+                    "factType": "node",
+                    "ordinal": 0,
+                    "id": "sym:type:src/lib.rs:Account",
+                    "kind": "type",
+                    "name": "Account",
+                    "filePath": "src/lib.rs",
+                    "exported": true,
+                    "evidence": [{"filePath": "src/lib.rs", "startLine": 1, "endLine": 1, "sourceKind": "code"}],
+                    "tags": [],
+                    "metadata": {"language": "rust", "rustKind": "struct_item", "visibility": "pub"}
+                }]
+            }]
+        });
+        let projected = rows("/repo", &files, &subset)?;
+        assert_eq!(projected["claims"], json!([]));
+        Ok(())
+    }
 }

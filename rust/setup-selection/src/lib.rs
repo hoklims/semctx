@@ -132,10 +132,14 @@ struct Root<'a> {
 }
 
 fn project_setup_scope(config: &SetupSelectionConfig, discovery: &DiscoveryObservation) -> Value {
+    let include_rust = config.version == 2 && config.languages.contains_key("rust");
     let mut candidates: Vec<_> = discovery
         .candidates
         .iter()
-        .filter(|candidate| matches!(candidate.language.as_str(), "typescript" | "python"))
+        .filter(|candidate| {
+            matches!(candidate.language.as_str(), "typescript" | "python")
+                || (include_rust && candidate.language == "rust")
+        })
         .collect();
     candidates.sort_by(|left, right| js_order(&left.rel_path, &right.rel_path));
     let selected: HashSet<_> = discovery
@@ -196,8 +200,13 @@ fn project_setup_scope(config: &SetupSelectionConfig, discovery: &DiscoveryObser
     let mut includes: Vec<_> = includes.into_iter().collect();
     includes.sort_by(|left, right| js_order(left, right));
     includes.truncate(INCLUDE_LIMIT);
+    let source_families = if include_rust {
+        json!(["typescript", "python", "rust"])
+    } else {
+        json!(["typescript", "python"])
+    };
     json!({
-        "schemaVersion": 1, "basis": "observed-discovery", "sourceFamilies": ["typescript", "python"],
+        "schemaVersion": 1, "basis": "observed-discovery", "sourceFamilies": source_families,
         "counts": totals.counts(), "reasonCounts": totals.reason_counts(), "roots": roots,
         "rootsTotal": roots_total, "rootsOmitted": roots_total - roots.len(), "proposedIncludes": includes,
         "proposedIncludesTotal": includes_total, "proposedIncludesOmitted": includes_total - includes.len(),
@@ -362,5 +371,128 @@ mod tests {
         };
         let summary = summarize_setup_selection(&config, &discovery);
         assert!(summary["selectedByLanguage"].get("rust").is_none());
+    }
+
+    #[test]
+    fn includes_rust_in_scope_when_v2_config_enables_or_declares_rust() {
+        let on_config = SetupSelectionConfig {
+            version: 2,
+            languages: [("typescript", "on"), ("python", "on"), ("rust", "on")]
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect(),
+        };
+        let discovery = DiscoveryObservation {
+            files: vec![SelectedFile {
+                rel_path: "crates/core/src/lib.rs".to_owned(),
+                language: "rust".to_owned(),
+            }],
+            candidates: vec![
+                DiscoveryCandidate {
+                    rel_path: "crates/core/src/lib.rs".to_owned(),
+                    language: "rust".to_owned(),
+                    selection_decision: SelectionDecision::Selected,
+                    analysis_outcome: None,
+                    reason: "SELECTED".to_owned(),
+                },
+                DiscoveryCandidate {
+                    rel_path: "crates/core/src/missed.rs".to_owned(),
+                    language: "rust".to_owned(),
+                    selection_decision: SelectionDecision::Excluded,
+                    analysis_outcome: Some(AnalysisOutcome::NotApplicable),
+                    reason: "INCLUDE_MISS".to_owned(),
+                },
+                DiscoveryCandidate {
+                    rel_path: "crates/core/src/excluded.rs".to_owned(),
+                    language: "rust".to_owned(),
+                    selection_decision: SelectionDecision::Excluded,
+                    analysis_outcome: Some(AnalysisOutcome::NotApplicable),
+                    reason: "EXCLUDE_MATCH".to_owned(),
+                },
+                DiscoveryCandidate {
+                    rel_path: "crates/core/src/broken.rs".to_owned(),
+                    language: "rust".to_owned(),
+                    selection_decision: SelectionDecision::Selected,
+                    analysis_outcome: Some(AnalysisOutcome::Failed),
+                    reason: "READ_FAILED".to_owned(),
+                },
+            ],
+        };
+        let summary = summarize_setup_selection(&on_config, &discovery);
+        let scope = &summary["scope"];
+        assert_eq!(scope["sourceFamilies"], json!(["typescript", "python", "rust"]));
+        assert_eq!(
+            scope["counts"],
+            json!({"observed": 4, "selected": 1, "excluded": 2, "unavailable": 1})
+        );
+        assert_eq!(
+            scope["reasonCounts"],
+            json!([
+                {"reason": "EXCLUDE_MATCH", "count": 1},
+                {"reason": "INCLUDE_MISS", "count": 1},
+                {"reason": "READ_FAILED", "count": 1},
+                {"reason": "SELECTED", "count": 1}
+            ])
+        );
+        assert_eq!(scope["roots"][0]["root"], "crates/core");
+        assert_eq!(
+            scope["proposedIncludes"],
+            json!(["crates/core/src/missed.rs"])
+        );
+
+        let off_config = SetupSelectionConfig {
+            version: 2,
+            languages: [("typescript", "on"), ("rust", "off")]
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect(),
+        };
+        let off_discovery = DiscoveryObservation {
+            files: vec![],
+            candidates: vec![
+                DiscoveryCandidate {
+                    rel_path: "crates/core/src/lib.rs".to_owned(),
+                    language: "rust".to_owned(),
+                    selection_decision: SelectionDecision::Selected,
+                    analysis_outcome: Some(AnalysisOutcome::Disabled),
+                    reason: "LANGUAGE_DISABLED".to_owned(),
+                },
+                DiscoveryCandidate {
+                    rel_path: "crates/core/src/missed.rs".to_owned(),
+                    language: "rust".to_owned(),
+                    selection_decision: SelectionDecision::Excluded,
+                    analysis_outcome: Some(AnalysisOutcome::NotApplicable),
+                    reason: "INCLUDE_MISS".to_owned(),
+                },
+            ],
+        };
+        let off_summary = summarize_setup_selection(&off_config, &off_discovery);
+        assert_eq!(
+            off_summary["scope"]["sourceFamilies"],
+            json!(["typescript", "python", "rust"])
+        );
+        assert_eq!(
+            off_summary["scope"]["counts"],
+            json!({"observed": 2, "selected": 0, "excluded": 1, "unavailable": 1})
+        );
+        assert_eq!(off_summary["scope"]["proposedIncludes"], json!([]));
+        assert!(off_summary["selectedByLanguage"].get("rust").is_none());
+
+        let v1_config = SetupSelectionConfig {
+            version: 1,
+            languages: [("rust", "on")]
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect(),
+        };
+        let v1_summary = summarize_setup_selection(&v1_config, &discovery);
+        assert_eq!(
+            v1_summary["scope"]["sourceFamilies"],
+            json!(["typescript", "python"])
+        );
+        assert_eq!(
+            v1_summary["scope"]["counts"],
+            json!({"observed": 0, "selected": 0, "excluded": 0, "unavailable": 0})
+        );
     }
 }

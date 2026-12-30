@@ -121,6 +121,16 @@ pub(super) fn check_relative(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn is_rust_metadata_path(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    matches!(
+        name,
+        "Cargo.toml" | "Cargo.lock" | "rust-toolchain" | "rust-toolchain.toml"
+    ) || matches!(path, ".cargo/config" | ".cargo/config.toml")
+        || path.ends_with("/.cargo/config")
+        || path.ends_with("/.cargo/config.toml")
+}
+
 // Legacy exclusions can remove entire paths from the producer's ledger. Check
 // the physical layout independently so an excluded resolver input is never
 // mistaken for an absent file, including for temporary merge-base directories.
@@ -154,10 +164,8 @@ pub(super) fn check_layout(root: &Path, candidates: &[Value], mixed: bool) -> Re
             let rel_text = path_text(rel)?.replace('\\', "/");
             if (compiler_configuration(&name)
                 || mixed
-                    && matches!(
-                        name.as_str(),
-                        "Cargo.toml" | "pyproject.toml" | "pnpm-workspace.yaml"
-                    ))
+                    && (matches!(name.as_str(), "pyproject.toml" | "pnpm-workspace.yaml")
+                        || is_rust_metadata_path(&rel_text)))
                 && ((!mixed && dir != root) || !paths.contains(rel_text.as_str()))
             {
                 let detail = if !mixed && dir != root {
@@ -522,5 +530,37 @@ mod protocol_tests {
             flat.contains("pnpm-workspace.yaml") && flat.contains("globs-v1"),
             "{flat}"
         );
+    }
+
+    #[test]
+    fn check_layout_requires_rust_metadata_files_in_mixed_mode() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = normal_root(temp.path().canonicalize().unwrap()).unwrap();
+        fs::create_dir_all(root.join(".cargo")).unwrap();
+        let metadata = [
+            "Cargo.lock",
+            "rust-toolchain",
+            "rust-toolchain.toml",
+            ".cargo/config",
+            ".cargo/config.toml",
+        ];
+        for path in metadata {
+            fs::write(root.join(path), "x\n").unwrap();
+        }
+        let all: Vec<Value> = metadata
+            .iter()
+            .map(|path| excluded(path, "INCLUDE_MISS"))
+            .collect();
+        assert!(check_layout(&root, &all, true).is_ok());
+        assert!(check_layout(&root, &[], false).is_ok());
+        for omitted in metadata {
+            let partial: Vec<Value> = metadata
+                .iter()
+                .filter(|path| **path != omitted)
+                .map(|path| excluded(path, "INCLUDE_MISS"))
+                .collect();
+            let err = check_layout(&root, &partial, true).err().unwrap();
+            assert!(err.contains(omitted), "{omitted}: {err}");
+        }
     }
 }

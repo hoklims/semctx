@@ -162,6 +162,66 @@ fn init_polyglot_supports_object_workspaces_unindented_pnpm_yaml_and_exclusions(
     assert!(excludes.contains(&json!("services/archived/**")));
     assert!(excludes.contains(&json!("libs/deprecated/**")));
     assert!(excludes.contains(&json!("crates/sandbox/**")));
+    assert!(excludes.contains(&json!("**/target/**")));
+    assert!(!excludes.contains(&json!("target")));
+}
+
+#[test]
+fn init_polyglot_refuses_malformed_and_escaping_cargo_manifests_and_detects_single_crate() {
+    let malformed = tempfile::tempdir().unwrap();
+    fs::write(malformed.path().join("Cargo.toml"), "[package\nname =").unwrap();
+    let bad = Command::new(env!("CARGO_BIN_EXE_semctx"))
+        .args(["init", "--polyglot", "--dry-run", "--json", "--root"])
+        .arg(malformed.path())
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(1), "{bad:?}");
+    assert!(
+        String::from_utf8_lossy(&bad.stderr).contains("CONFIG_INVALID")
+            && String::from_utf8_lossy(&bad.stderr).contains("malformed Cargo.toml"),
+        "{bad:?}"
+    );
+    assert!(!malformed.path().join(".semctx").exists());
+
+    let escaping = tempfile::tempdir().unwrap();
+    fs::write(
+        escaping.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"../outside\"]\n",
+    )
+    .unwrap();
+    let esc = Command::new(env!("CARGO_BIN_EXE_semctx"))
+        .args(["init", "--polyglot", "--json", "--root"])
+        .arg(escaping.path())
+        .output()
+        .unwrap();
+    assert_eq!(esc.status.code(), Some(1), "{esc:?}");
+    assert!(
+        String::from_utf8_lossy(&esc.stderr).contains("CONFIG_INVALID")
+            && String::from_utf8_lossy(&esc.stderr).contains("../outside"),
+        "{esc:?}"
+    );
+    assert!(!escaping.path().join(".semctx").exists());
+
+    let single = tempfile::tempdir().unwrap();
+    fs::create_dir_all(single.path().join("src")).unwrap();
+    fs::write(
+        single.path().join("Cargo.toml"),
+        "[package]\nname = \"solo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    let solo = Command::new(env!("CARGO_BIN_EXE_semctx"))
+        .args(["init", "--polyglot", "--dry-run", "--json", "--root"])
+        .arg(single.path())
+        .output()
+        .unwrap();
+    assert_eq!(solo.status.code(), Some(0), "{solo:?}");
+    let payload: Value = serde_json::from_slice(&solo.stdout).unwrap();
+    let includes = payload["config"]["include"].as_array().unwrap();
+    let excludes = payload["config"]["exclude"].as_array().unwrap();
+    assert!(includes.contains(&json!("src/**/*.rs")));
+    assert!(!includes.contains(&json!("crates/**/*.rs")));
+    assert!(excludes.contains(&json!("**/target/**")));
+    assert!(!excludes.contains(&json!("target")));
 }
 
 #[test]
@@ -407,8 +467,12 @@ fn setup_polyglot_dry_run_and_apply_agree_on_mixed_cargo_only_ts_python_monorepo
         })
     );
     assert_eq!(
+        dry_report["scope"]["sourceFamilies"],
+        json!(["typescript", "python", "rust"])
+    );
+    assert_eq!(
         dry_report["scope"]["counts"],
-        json!({"observed": 3, "selected": 3, "excluded": 0, "unavailable": 0})
+        json!({"observed": 4, "selected": 4, "excluded": 0, "unavailable": 0})
     );
     assert!(!root.join(".semctx").exists());
 

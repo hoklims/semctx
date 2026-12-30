@@ -297,8 +297,13 @@ fn relation_claim(index: &Index<'_>, node: &Node) -> Result<Option<Value>, Strin
 }
 
 fn direct_claim(index: &Index<'_>, node: &Node) -> Result<Option<Value>, String> {
+    let is_rust = node
+        .metadata
+        .get("language")
+        .and_then(Value::as_str)
+        == Some("rust");
     match node.kind.as_str() {
-        "interface" | "type" if node.exported == Some(true) => make_claim(
+        "interface" | "type" if node.exported == Some(true) && !is_rust => make_claim(
             "contract",
             format!(
                 "Exported {} \"{}\" is a public, compiler-enforced contract.",
@@ -414,6 +419,82 @@ fn colliding_contracts_preserve_distinct_subjects_and_reject_duplicate_claims() 
     assert_eq!(ids.len(), 3);
     assert!(!ids.contains(legacy));
     assert!(claims(&[&a, &a, &b]).is_err());
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn rust_exported_types_do_not_synthesize_contract_claims() -> Result<(), String> {
+    let graph = json!({
+        "nodes": [
+            {
+                "id": "sym:type:src/lib.rs:Account",
+                "kind": "type",
+                "name": "Account",
+                "exported": true,
+                "evidence": [{"filePath": "src/lib.rs", "sourceKind": "code", "startLine": 1, "endLine": 3}],
+                "tags": [],
+                "metadata": {"language": "rust", "rustKind": "struct_item", "visibility": "pub"}
+            },
+            {
+                "id": "sym:type:src/lib.rs:Service",
+                "kind": "type",
+                "name": "Service",
+                "exported": true,
+                "evidence": [{"filePath": "src/lib.rs", "sourceKind": "code", "startLine": 4, "endLine": 6}],
+                "tags": [],
+                "metadata": {"language": "rust", "rustKind": "trait_item", "visibility": "pub"}
+            },
+            {
+                "id": "contract:explicit",
+                "kind": "contract",
+                "name": "explicit",
+                "exported": false,
+                "evidence": [{"filePath": "src/lib.rs", "sourceKind": "code", "startLine": 7, "endLine": 7}],
+                "tags": ["from-code"],
+                "metadata": {"language": "rust", "statement": "Explicit contract"}
+            },
+            {
+                "id": "sym:type:src/types.ts:AccountDto",
+                "kind": "type",
+                "name": "AccountDto",
+                "exported": true,
+                "evidence": [{"filePath": "src/types.ts", "sourceKind": "code", "startLine": 1, "endLine": 1}],
+                "tags": [],
+                "metadata": {"language": "typescript"}
+            }
+        ],
+        "edges": []
+    });
+    let rows = build_claims(&graph)?;
+    assert!(
+        !rows.iter().any(|claim| {
+            claim["kind"] == "contract"
+                && claim["subjectNodeIds"] == json!(["sym:type:src/lib.rs:Account"])
+        }),
+        "{rows:?}"
+    );
+    assert!(
+        !rows.iter().any(|claim| {
+            claim["kind"] == "contract"
+                && claim["subjectNodeIds"] == json!(["sym:type:src/lib.rs:Service"])
+        }),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter().any(|claim| {
+            claim["kind"] == "contract"
+                && claim["subjectNodeIds"] == json!(["contract:explicit"])
+        }),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter().any(|claim| {
+            claim["kind"] == "contract"
+                && claim["subjectNodeIds"] == json!(["sym:type:src/types.ts:AccountDto"])
+        }),
+        "{rows:?}"
+    );
     Ok(())
 }
 

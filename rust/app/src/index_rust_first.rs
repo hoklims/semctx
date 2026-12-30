@@ -240,7 +240,14 @@ fn ordinary_recorded_read(parsed: &semctx_cli_args::ParsedArgs<'_>) -> Option<i3
             println!("{output}");
             Some(exit)
         }
-        _ => print_verification(&observed.verification, as_json),
+        _ => {
+            let fail_on = if parsed.flag_bool("strict") {
+                "warn"
+            } else {
+                "block"
+            };
+            print_verification(&observed.verification, as_json, fail_on)
+        }
     }
 }
 
@@ -475,14 +482,20 @@ fn verification(parsed: &semctx_cli_args::ParsedArgs<'_>) -> i32 {
         eprintln!("semctx: Rust verify diff preview: unsupported clean verification report");
         return 1;
     }
-    print_verification(&report, parsed.flag_bool("json")).unwrap_or_else(|| {
+    let fail_on = if parsed.flag_bool("strict") {
+        "warn"
+    } else {
+        "block"
+    };
+    print_verification(&report, parsed.flag_bool("json"), fail_on).unwrap_or_else(|| {
         eprintln!("semctx: Rust verify diff preview: invalid verification report");
         1
     })
 }
 
 #[cfg(unix)]
-fn print_verification(report: &serde_json::Value, as_json: bool) -> Option<i32> {
+fn print_verification(report: &serde_json::Value, as_json: bool, fail_on: &str) -> Option<i32> {
+    let verdict = report["verdict"].as_str()?;
     let (stdout, stderr) = if as_json {
         (serde_json::to_string_pretty(report).ok()?, None)
     } else {
@@ -492,5 +505,25 @@ fn print_verification(report: &serde_json::Value, as_json: bool) -> Option<i32> 
     if let Some(stderr) = stderr {
         eprintln!("{stderr}");
     }
-    Some(0)
+    Some(verify_clean::verification_exit(verdict, fail_on))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::print_verification;
+    use serde_json::json;
+
+    #[test]
+    fn print_verification_derives_exit_code_from_verdict_and_threshold() {
+        let block = json!({"verdict": "BLOCK"});
+        let warn = json!({"verdict": "WARN"});
+        let pass = json!({"verdict": "PASS"});
+        assert_eq!(print_verification(&block, true, "block"), Some(3));
+        assert_eq!(print_verification(&block, true, "warn"), Some(3));
+        assert_eq!(print_verification(&block, true, "none"), Some(0));
+        assert_eq!(print_verification(&warn, true, "block"), Some(0));
+        assert_eq!(print_verification(&warn, true, "warn"), Some(3));
+        assert_eq!(print_verification(&pass, true, "warn"), Some(0));
+        assert_eq!(print_verification(&json!({}), true, "block"), None);
+    }
 }
