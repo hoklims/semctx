@@ -374,29 +374,33 @@ pub(crate) fn run(args: &[OsString]) -> Option<i32> {
     };
     let config_version = config.version();
     let config = config.into_json();
-    match probe_semantic_provider(&config) {
-        ProviderStatus::None => {}
-        ProviderStatus::Absent { provider, detail } => {
-            return Some(report_error(
-                "PROVIDER_UNAVAILABLE",
-                &detail,
-                Some(&json!({"provider": provider, "status": "absent"})),
-            ));
-        }
-        ProviderStatus::Failed {
-            provider,
-            code,
-            detail,
-        } => {
-            return Some(report_error(
-                "PROVIDER_FAILURE",
-                &detail,
-                Some(&json!({"provider": provider, "status": "failed", "cause": code})),
-            ));
-        }
-    }
     let rust_v2_enabled =
         config_version == ConfigVersion::V2 && config["languages"]["rust"] == "on";
+    if rust_v2_enabled {
+        match probe_semantic_provider(&config) {
+            ProviderStatus::None => {}
+            ProviderStatus::Absent { provider, detail } => {
+                return Some(report_error(
+                    "PROVIDER_UNAVAILABLE",
+                    &detail,
+                    Some(&json!({"provider": provider, "status": "absent"})),
+                ));
+            }
+            ProviderStatus::Failed {
+                provider,
+                code,
+                detail,
+            } => {
+                return Some(report_error(
+                    "PROVIDER_FAILURE",
+                    &detail,
+                    Some(&json!({"provider": provider, "status": "failed", "cause": code})),
+                ));
+            }
+        }
+    } else if config["semanticProvider"] != "none" {
+        return None;
+    }
     if config_version == ConfigVersion::V2
         && (config["selectionMode"] != "globs-v1"
             || config.get("analysisProfile").is_some()

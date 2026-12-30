@@ -1,7 +1,9 @@
 use std::path::Path;
 
 use semctx_canonical::digest_canonical;
-use semctx_git_observation::{git_object_output, read_local_git_blob};
+use semctx_git_observation::{
+    git_object_output, read_local_git_blob, stderr_is_only_crlf_conversion_warning,
+};
 #[cfg(all(windows, target_arch = "x86_64"))]
 use semctx_index_snapshot::read_held_immutable_index as read_reconciliation_index;
 #[cfg(unix)]
@@ -778,7 +780,8 @@ fn git_bytes(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
         .chain(args.iter().copied())
         .collect();
     let result = git_object_output(root, &args, LIMIT).ok()?;
-    (result.status.success() && result.stderr.is_empty()).then_some(result.stdout)
+    (result.status.success() && stderr_is_only_crlf_conversion_warning(&result.stderr))
+        .then_some(result.stdout)
 }
 
 fn sha256(bytes: &[u8]) -> String {

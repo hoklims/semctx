@@ -48,7 +48,7 @@ pub(crate) fn run_cli(args: &ParsedArgs<'_>) -> Option<i32> {
         return None;
     }
     match args.positionals().get(1).copied() {
-        Some("diff") => Some(run_impact_diff_cli(args)),
+        Some("diff") => run_impact_diff_cli(args),
         None => {
             println!("Usage: semctx impact diff [options]");
             Some(0)
@@ -60,12 +60,22 @@ pub(crate) fn run_cli(args: &ParsedArgs<'_>) -> Option<i32> {
     }
 }
 
-fn run_impact_diff_cli(args: &ParsedArgs<'_>) -> i32 {
+fn run_impact_diff_cli(args: &ParsedArgs<'_>) -> Option<i32> {
+    let has = |name| args.flags().iter().any(|(key, _)| *key == name);
+    let candidate_root = if has("root") {
+        args.flag_string("root")
+            .filter(|root| !root.is_empty() && !root.starts_with('-'))
+    } else {
+        Some(".")
+    };
+    if candidate_root.is_none_or(|path| !is_v2_rust_repo(Path::new(path))) {
+        return None;
+    }
     if args.flag_string("from-file").is_some() || args.flag_bool("from-file") {
         eprintln!(
             "ERROR [INVALID_TASK_INPUT] --from-file is not supported for impact diff; a diff semctx did not compute cannot be bound"
         );
-        return 2;
+        return Some(2);
     }
     if !args.duplicate_flags().is_empty()
         || args.flags().iter().any(|(name, _)| {
@@ -76,9 +86,8 @@ fn run_impact_diff_cli(args: &ParsedArgs<'_>) -> i32 {
         })
     {
         eprintln!("ERROR [INVALID_TASK_INPUT] invalid impact diff flags");
-        return 2;
+        return Some(2);
     }
-    let has = |name| args.flags().iter().any(|(key, _)| *key == name);
     let base = args.flag_string("base");
     let head = args.flag_string("head");
     let staged = args.flag_bool("staged");
@@ -87,37 +96,24 @@ fn run_impact_diff_cli(args: &ParsedArgs<'_>) -> i32 {
         || (has("staged") && (!staged || base.is_some()))
     {
         eprintln!("ERROR [INVALID_TASK_INPUT] invalid impact diff source flags");
-        return 2;
+        return Some(2);
     }
     let as_json = match args.flag_string("format") {
         Some("json") => true,
         Some("text") => false,
         Some(other) => {
             eprintln!("ERROR [INVALID_TASK_INPUT] unsupported format: {other}");
-            return 2;
+            return Some(2);
         }
         None => args.flag_bool("json"),
     };
-    let root = Path::new(if has("root") {
-        match args
-            .flag_string("root")
-            .filter(|root| !root.is_empty() && !root.starts_with('-'))
-        {
-            Some(path) => path,
-            None => {
-                eprintln!("ERROR [INVALID_TASK_INPUT] invalid --root value");
-                return 2;
-            }
-        }
-    } else {
-        "."
-    });
+    let root = Path::new(candidate_root.unwrap_or("."));
     let surfaces_path = if has("surfaces") {
         match args.flag_string("surfaces").filter(|s| !s.is_empty()) {
             Some(path) => Some(Path::new(path)),
             None => {
                 eprintln!("ERROR [CONFIG_INVALID] invalid --surfaces path");
-                return 2;
+                return Some(2);
             }
         }
     } else {
@@ -128,22 +124,18 @@ fn run_impact_diff_cli(args: &ParsedArgs<'_>) -> i32 {
         head: head.unwrap_or("HEAD"),
         staged,
     };
-    let report = match observe(root, &source, surfaces_path) {
-        Some(Ok(report)) => report,
-        Some(Err(error)) => {
+    let report = match observe(root, &source, surfaces_path)? {
+        Ok(report) => report,
+        Err(error) => {
             eprintln!("ERROR [{}] {}", error.code, error.message);
-            return 1;
-        }
-        None => {
-            eprintln!("ERROR [INVALID_TASK_INPUT] impact diff is not available for this repository");
-            return 1;
+            return Some(1);
         }
     };
     let json = match serde_json::to_string_pretty(&report) {
         Ok(json) => json,
         Err(error) => {
             eprintln!("ERROR [STORE_ERROR] failed to serialize impact report: {error}");
-            return 1;
+            return Some(1);
         }
     };
     let stdout = if as_json {
@@ -153,7 +145,7 @@ fn run_impact_diff_cli(args: &ParsedArgs<'_>) -> i32 {
             Some(text) => text,
             None => {
                 eprintln!("ERROR [STORE_ERROR] failed to render impact report");
-                return 1;
+                return Some(1);
             }
         }
     };
@@ -162,25 +154,27 @@ fn run_impact_diff_cli(args: &ParsedArgs<'_>) -> i32 {
             Ok(path) => path,
             Err(error) => {
                 eprintln!("ERROR [IO_ERROR] invalid output path: {error}");
-                return 1;
+                return Some(1);
             }
         };
         let contents = format!("{json}\n");
         match crate::report_output::replace(root, &destination, contents.as_bytes()) {
             Ok(()) => {}
             Err(crate::report_output::OutputError::Linked(linked)) => {
-                return Outcome::LinkedOutput {
-                    destination,
-                    linked,
-                }
-                .write();
+                return Some(
+                    Outcome::LinkedOutput {
+                        destination,
+                        linked,
+                    }
+                    .write(),
+                );
             }
             Err(crate::report_output::OutputError::Io(error)) => {
-                return Outcome::OutputFailed(error).write();
+                return Some(Outcome::OutputFailed(error).write());
             }
         }
     }
-    Outcome::Report(stdout).write()
+    Some(Outcome::Report(stdout).write())
 }
 
 pub(super) fn observe(
