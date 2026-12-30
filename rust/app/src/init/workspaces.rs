@@ -105,11 +105,9 @@ pub(crate) fn init_workspace_selection(root: &Path, polyglot: bool) -> Workspace
                 let base = strip_recursive_suffix(member);
                 push_unique(&mut globs, format!("{base}/**/*.rs"));
             }
-        } else if !workspaces.has_cargo_package
-            && (workspaces.js_ts.is_empty() || root.join("crates").is_dir())
+        } else if (!workspaces.has_cargo_package && workspaces.js_ts.is_empty())
+            || root.join("crates").is_dir()
         {
-            push_unique(&mut globs, "crates/**/*.rs".to_owned());
-        } else if root.join("crates").is_dir() {
             push_unique(&mut globs, "crates/**/*.rs".to_owned());
         }
     }
