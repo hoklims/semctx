@@ -1,8 +1,8 @@
 use super::{csv_list, emit_error, print_json, resolve_root};
 use crate::mcp_dispatch::{control_graph, control_impact};
 use semctx_cli_args::ParsedArgs;
-use semctx_index_snapshot::{decode_repository_facts, read_checkpointed_index_health_snapshot};
-use serde_json::{Value, json};
+use semctx_index_snapshot::ReadinessError;
+use serde_json::json;
 
 pub(super) fn run_control(args: &ParsedArgs<'_>) -> Option<i32> {
     let sub = args.positionals().get(1).copied();
@@ -95,101 +95,47 @@ pub(super) fn run_inspect(args: &ParsedArgs<'_>) -> Option<i32> {
         Ok(root) => root,
         Err(error) => return Some(emit_error("INVALID_TASK_INPUT", error)),
     };
-    let snapshot = match read_checkpointed_index_health_snapshot(&root) {
-        Ok(s) => s,
-        Err(error) => return Some(emit_error("REPO_NOT_INDEXED", format!("{error:?}"))),
-    };
-    let facts = match decode_repository_facts(snapshot) {
-        Ok(f) => f,
-        Err(error) => return Some(emit_error("STORE_ERROR", error.to_string())),
-    };
-    let needle = query.to_ascii_lowercase();
-    let empty: Vec<Value> = Vec::new();
-    let nodes = facts["graph"]["nodes"].as_array().unwrap_or(&empty);
-    let edges = facts["graph"]["edges"].as_array().unwrap_or(&empty);
-    let claims = facts["claims"].as_array().unwrap_or(&empty);
-
-    let matches_kind = |node_kind: &str| match kind {
-        "symbol" => matches!(
-            node_kind,
-            "function" | "class" | "interface" | "type" | "enum" | "symbol" | "method" | "test"
-        ),
-        "capability" => node_kind == "capability",
-        "invariant" => node_kind == "invariant",
-        "contract" => node_kind == "contract",
-        "module" => node_kind == "module",
-        "test" => node_kind == "test",
-        "risk" => node_kind == "risk",
-        _ => true,
-    };
-
-    let matched_nodes: Vec<Value> = nodes
-        .iter()
-        .filter(|node| {
-            let nk = node["kind"].as_str().unwrap_or("");
-            if !matches_kind(nk) {
-                return false;
-            }
-            let name = node["name"].as_str().unwrap_or("").to_ascii_lowercase();
-            let id = node["id"].as_str().unwrap_or("").to_ascii_lowercase();
-            name == needle || name.contains(&needle) || id.contains(&needle)
-        })
-        .cloned()
-        .collect();
-    let matched_ids: std::collections::BTreeSet<&str> = matched_nodes
-        .iter()
-        .filter_map(|n| n["id"].as_str())
-        .collect();
-
-    let relations: Vec<Value> = edges
-        .iter()
-        .filter(|edge| {
-            let from = edge["from"].as_str().unwrap_or("");
-            let to = edge["to"].as_str().unwrap_or("");
-            matched_ids.contains(from) || matched_ids.contains(to)
-        })
-        .cloned()
-        .collect();
-
-    let related_claims: Vec<Value> = claims
-        .iter()
-        .filter(|claim| {
-            claim["subjectIds"].as_array().is_some_and(|ids| {
-                ids.iter()
-                    .any(|id| id.as_str().is_some_and(|s| matched_ids.contains(s)))
-            })
-        })
-        .cloned()
-        .collect();
-
-    let mut files_to_read: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    let mut evidence: Vec<Value> = Vec::new();
-    for node in &matched_nodes {
-        if let Some(fp) = node["filePath"].as_str() {
-            files_to_read.insert(fp.to_owned());
+    let unknown_kind = !crate::inspect_sql::is_known_kind(kind);
+    let effective_kind = if unknown_kind { "any" } else { kind };
+    let report = match crate::inspect_sql::inspect_with_readiness(&root, effective_kind, query) {
+        Ok(Some(report)) => report,
+        Ok(None) => return Some(emit_error("STORE_ERROR", "unable to inspect repository index")),
+        Err(ReadinessError::ConfigNotFound) => {
+            return Some(emit_error(
+                "CONFIG_NOT_FOUND",
+                "Semctx configuration was not found",
+            ));
         }
-        if let Some(evs) = node["evidence"].as_array() {
-            evidence.extend(evs.iter().cloned());
+        Err(ReadinessError::RepoNotIndexed) => {
+            return Some(emit_error("REPO_NOT_INDEXED", "Repository is not indexed"));
         }
+        Err(ReadinessError::ConfigInvalid) => {
+            return Some(emit_error(
+                "CONFIG_INVALID",
+                "Semctx configuration is invalid",
+            ));
+        }
+        Err(error) => return Some(emit_error("STORE_ERROR", format!("{error:?}"))),
+    };
+    let color = crate::index_v2_shared::color_enabled();
+    let rendered = if args.flag_bool("json") {
+        match serde_json::to_string_pretty(&report) {
+            Ok(rendered) => rendered,
+            Err(error) => return Some(emit_error("INTERNAL_ERROR", error.to_string())),
+        }
+    } else {
+        match crate::inspect_sql::render_text(&report, color) {
+            Some(rendered) => rendered,
+            None => return Some(emit_error("INTERNAL_ERROR", "unable to render inspect report")),
+        }
+    };
+    if unknown_kind {
+        eprintln!(
+            "{} unknown inspect kind \"{kind}\", searching all kinds",
+            crate::index_v2_shared::paint("WARN", 33, color)
+        );
     }
-
-    let payload = json!({
-        "query": query,
-        "kind": kind,
-        "matchedNodes": matched_nodes,
-        "relations": relations,
-        "relatedClaims": related_claims,
-        "evidence": evidence,
-        "filesToRead": files_to_read.into_iter().collect::<Vec<_>>(),
-    });
-    if args.flag_bool("json") {
-        return Some(print_json(&payload));
-    }
-    println!(
-        "inspect {kind} {query}: {} matched node(s), {} relation(s)",
-        payload["matchedNodes"].as_array().map_or(0, Vec::len),
-        payload["relations"].as_array().map_or(0, Vec::len),
-    );
+    println!("{rendered}");
     Some(0)
 }
 

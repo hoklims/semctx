@@ -98,19 +98,11 @@ pub fn decode_markdown_relation_rows(
 }
 
 pub fn decode_sql_inspection_facts(snapshot: IndexHealthSnapshot) -> Result<Value, InvalidRow> {
-    decode_inspection(&snapshot, FactScope::Sql)
+    decode_snapshot(&snapshot, FactScope::Repository)
 }
 
 pub fn decode_index_inspection_facts(snapshot: IndexHealthSnapshot) -> Result<Value, InvalidRow> {
-    decode_inspection(&snapshot, FactScope::Index)
-}
-
-fn decode_inspection(
-    snapshot: &IndexHealthSnapshot,
-    ordinary: FactScope,
-) -> Result<Value, InvalidRow> {
-    decode_snapshot(snapshot, ordinary)
-        .or_else(|_| decode_snapshot(snapshot, FactScope::MarkdownRelations))
+    decode_snapshot(&snapshot, FactScope::Repository)
 }
 
 fn decode_snapshot(snapshot: &IndexHealthSnapshot, scope: FactScope) -> Result<Value, InvalidRow> {
@@ -480,5 +472,130 @@ fn optional_text<'a>(row: &'a Row, field: &str) -> Result<Option<&'a str>, Inval
         Ok(None)
     } else {
         Ok(Some(text(row, field)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(pairs: &[(&str, Value)]) -> Row {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), v.clone()))
+            .collect()
+    }
+
+    fn adr0038_snapshot() -> IndexHealthSnapshot {
+        IndexHealthSnapshot {
+            plane_a_index_snapshot: None,
+            control_index_snapshot: None,
+            unresolved_reference_index: None,
+            observed_hunk_index: None,
+            attestation_index: None,
+            schema_version: Some("1".to_owned()),
+            nodes: vec![
+                row(&[
+                    ("id", json!("pkg:core")),
+                    ("kind", json!("package")),
+                    ("name", json!("core")),
+                    ("file_path", json!("Cargo.toml")),
+                    ("bounded_context", Value::Null),
+                    ("exported", json!(1)),
+                    ("tags", json!("[]")),
+                    ("evidence", json!("[]")),
+                    ("metadata", json!("{}")),
+                ]),
+                row(&[
+                    ("id", json!("sym:symbol:src/lib.rs:Engine.run")),
+                    ("kind", json!("symbol")),
+                    ("name", json!("impl Engine::run")),
+                    ("file_path", json!("src/lib.rs")),
+                    ("bounded_context", json!("bc:core")),
+                    ("exported", json!(1)),
+                    ("tags", json!("[]")),
+                    ("evidence", json!("[]")),
+                    ("metadata", json!("{}")),
+                ]),
+                row(&[
+                    ("id", json!("cap:exec")),
+                    ("kind", json!("capability")),
+                    ("name", json!("exec")),
+                    ("file_path", Value::Null),
+                    ("bounded_context", Value::Null),
+                    ("exported", Value::Null),
+                    ("tags", json!("[]")),
+                    ("evidence", json!("[]")),
+                    ("metadata", json!("{}")),
+                ]),
+                row(&[
+                    ("id", json!("risk:drift")),
+                    ("kind", json!("risk")),
+                    ("name", json!("drift")),
+                    ("file_path", Value::Null),
+                    ("bounded_context", Value::Null),
+                    ("exported", Value::Null),
+                    ("tags", json!("[]")),
+                    ("evidence", json!("[]")),
+                    ("metadata", json!("{}")),
+                ]),
+            ],
+            edges: vec![row(&[
+                ("id", json!("edge:impl-cap")),
+                ("kind", json!("implements_capability")),
+                ("from_id", json!("sym:symbol:src/lib.rs:Engine.run")),
+                ("to_id", json!("cap:exec")),
+                ("evidence", json!("[]")),
+                ("metadata", json!("{}")),
+            ])],
+            evidence: vec![row(&[
+                ("id", json!("ev:manual:note:1:1")),
+                ("file_path", json!("note")),
+                ("start_line", json!(1)),
+                ("end_line", json!(1)),
+                ("source_kind", json!("manual")),
+                ("excerpt", Value::Null),
+            ])],
+            claims: vec![row(&[
+                ("id", json!("claim:risk")),
+                ("kind", json!("risk")),
+                ("statement", json!("drift risk")),
+                (
+                    "subject_node_ids",
+                    json!(r#"["sym:symbol:src/lib.rs:Engine.run"]"#),
+                ),
+                ("evidence_ids", json!(r#"["ev:manual:note:1:1"]"#)),
+                ("authority", json!(0.8)),
+                ("freshness", json!(0.9)),
+                ("confidence", json!(0.7)),
+                ("verification_status", json!("contradicted")),
+                ("valid_from", Value::Null),
+                ("valid_until", Value::Null),
+                ("tags", json!("[]")),
+            ])],
+        }
+    }
+
+    #[test]
+    fn inspection_decoders_accept_full_adr0038_facts_and_reject_unknown_kinds() {
+        let snap = adr0038_snapshot();
+        let sql_decoded = decode_sql_inspection_facts(snap.clone()).unwrap();
+        let idx_decoded = decode_index_inspection_facts(snap.clone()).unwrap();
+        assert_eq!(sql_decoded, idx_decoded);
+        assert_eq!(sql_decoded["graph"]["nodes"].as_array().unwrap().len(), 4);
+        assert_eq!(
+            sql_decoded["graph"]["edges"][0]["kind"],
+            "implements_capability"
+        );
+        assert_eq!(sql_decoded["claims"][0]["kind"], "risk");
+        assert_eq!(
+            sql_decoded["claims"][0]["verificationStatus"],
+            "contradicted"
+        );
+
+        let mut bad = snap;
+        bad.nodes[0].insert("kind".to_owned(), json!("not_a_node_kind"));
+        assert!(decode_sql_inspection_facts(bad.clone()).is_err());
+        assert!(decode_index_inspection_facts(bad).is_err());
     }
 }

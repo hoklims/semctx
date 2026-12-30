@@ -83,15 +83,49 @@ fn inspect(model: &Model, id: &str, facts: &Value) -> Value {
             .map(|(from, field)| json!({"from":from,"field":field}))
             .collect::<Vec<_>>()
     );
-    report["linkResolutions"] = json!(
-        links
-            .into_iter()
-            .map(|link| resolve(id, link, facts))
-            .collect::<Vec<_>>()
-    );
+    report["linkResolutions"] = json!(resolve_links(id, &links, facts));
     report
 }
 
+#[cfg(all(feature = "native-only", any(unix, windows)))]
+fn resolve_links(id: &str, links: &[&Value], facts: &Value) -> Vec<Value> {
+    let index = crate::semantic_check::general::RepositoryLinkIndex::new(facts);
+    links
+        .iter()
+        .map(|link| {
+            let resolved = index.resolve(link);
+            if resolved["resolved"] == true {
+                let mut item = json!({"ownerId":id,"link":link,"resolved":true});
+                if resolved["legacy"] == true {
+                    item["legacy"] = json!(true);
+                }
+                item
+            } else {
+                let mut item = json!({
+                    "ownerId": id,
+                    "link": link,
+                    "resolved": false,
+                    "reason": resolved["reason"],
+                    "reasonCode": resolved["reasonCode"],
+                });
+                if let Some(candidates) = resolved.get("candidates") {
+                    item["candidates"] = candidates.clone();
+                }
+                item
+            }
+        })
+        .collect()
+}
+
+#[cfg(not(all(feature = "native-only", any(unix, windows))))]
+fn resolve_links(id: &str, links: &[&Value], facts: &Value) -> Vec<Value> {
+    links
+        .iter()
+        .map(|link| resolve(id, link, facts))
+        .collect()
+}
+
+#[cfg(not(all(feature = "native-only", any(unix, windows))))]
 fn resolve(id: &str, link: &Value, facts: &Value) -> Value {
     let kind = string(link, "kind");
     let reference = string(link, "ref");
@@ -128,6 +162,7 @@ fn resolve(id: &str, link: &Value, facts: &Value) -> Value {
     }
 }
 
+#[cfg(not(all(feature = "native-only", any(unix, windows))))]
 fn symbol_refusal(reference: &str) -> (&'static str, String) {
     let parts: Vec<_> = reference.split(':').take(6).collect();
     if let ["sym", kind, path, name, line] = parts.as_slice()
@@ -163,6 +198,7 @@ fn symbol_refusal(reference: &str) -> (&'static str, String) {
     )
 }
 
+#[cfg(not(all(feature = "native-only", any(unix, windows))))]
 fn ascii_digits(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
 }
@@ -442,5 +478,55 @@ pub(crate) mod cli {
             let _ = write!(rendered, "\n  # {}", tags.join(", "));
         }
         rendered
+    }
+}
+
+#[cfg(all(test, feature = "native-only", any(unix, windows)))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_links_uses_repository_link_index_without_stripping_diagnostics() {
+        let facts = json!({
+            "graph": {
+                "nodes": [
+                    {"id": "sym:function:src/lib.rs:ok", "kind": "function", "name": "ok", "filePath": "src/lib.rs"},
+                    {"id": "sym:type:src/lib.rs:moved", "kind": "type", "name": "moved", "filePath": "src/lib.rs"},
+                    {"id": "sym:function:src/lib.rs:dup", "kind": "function", "name": "dup", "filePath": "src/lib.rs"},
+                    {"id": "sym:function:src/lib.rs:dup#2", "kind": "function", "name": "dup", "filePath": "src/lib.rs"}
+                ],
+                "edges": []
+            },
+            "claims": [],
+            "evidence": []
+        });
+        let links = [
+            json!({"kind": "symbol", "ref": "sym:function:src/lib.rs:ok"}),
+            json!({"kind": "symbol", "ref": "sym:function:src/lib.rs:gone"}),
+            json!({"kind": "symbol", "ref": "sym:function:src/lib.rs:moved"}),
+            json!({"kind": "symbol", "ref": "sym:function:src/lib.rs:dup#2"}),
+            json!({"kind": "symbol", "ref": "sym:function:src/lib.rs:ok:12"}),
+        ];
+        let refs: Vec<&Value> = links.iter().collect();
+        let resolved = resolve_links("invariant.x", &refs, &facts);
+        assert_eq!(
+            resolved[0],
+            json!({"ownerId": "invariant.x", "link": links[0], "resolved": true})
+        );
+        assert_eq!(resolved[1]["reasonCode"], "symbol_gone");
+        assert_eq!(resolved[2]["reasonCode"], "role_removed");
+        assert_eq!(
+            resolved[2]["candidates"],
+            json!(["sym:type:src/lib.rs:moved"])
+        );
+        assert_eq!(resolved[3]["reasonCode"], "ambiguous");
+        assert_eq!(
+            resolved[3]["candidates"],
+            json!(["sym:function:src/lib.rs:dup", "sym:function:src/lib.rs:dup#2"])
+        );
+        assert_eq!(
+            resolved[4],
+            json!({"ownerId": "invariant.x", "link": links[4], "resolved": true, "legacy": true})
+        );
     }
 }

@@ -1,13 +1,7 @@
 use crate::index_v2_shared::{color_enabled, paint};
 use semctx_cli_args::parse_args;
-#[cfg(feature = "native-only")]
-use semctx_index_snapshot::decode_index_inspection_facts as decode_inspection_facts;
 use semctx_index_snapshot::{
-    IndexHealthSnapshot, ReadinessError, read_checkpointed_index_health_snapshot,
-};
-#[cfg(not(feature = "native-only"))]
-use semctx_index_snapshot::{
-    decode_sql_facts, decode_sql_inspection_facts as decode_inspection_facts,
+    ReadinessError, decode_repository_facts, read_checkpointed_index_health_snapshot,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,6 +18,10 @@ const INSPECT_KINDS: &[&str] = &[
     "document",
     "any",
 ];
+
+pub(crate) fn is_known_kind(kind: &str) -> bool {
+    INSPECT_KINDS.contains(&kind)
+}
 
 pub(crate) fn run(args: &[OsString]) -> Option<String> {
     let utf8 = args
@@ -48,12 +46,9 @@ pub(crate) fn run(args: &[OsString]) -> Option<String> {
     } else {
         "."
     });
-    let unknown_kind = !INSPECT_KINDS.contains(kind);
-    let report = if unknown_kind {
-        inspect_snapshot(root, "any", query, decode_unknown_kind_facts).ok()??
-    } else {
-        inspect(root, kind, query)?
-    };
+    let unknown_kind = !is_known_kind(kind);
+    let effective_kind = if unknown_kind { "any" } else { kind };
+    let report = inspect_with_readiness(root, effective_kind, query).ok()??;
     let color = color_enabled();
     let rendered = if args.flag_bool("json") {
         serde_json::to_string_pretty(&report).ok()?
@@ -69,25 +64,7 @@ pub(crate) fn run(args: &[OsString]) -> Option<String> {
     Some(rendered)
 }
 
-fn decode_unknown_kind_facts(snapshot: IndexHealthSnapshot) -> Option<Value> {
-    #[cfg(feature = "native-only")]
-    if snapshot.nodes.iter().any(|row| {
-        row.get("kind").and_then(Value::as_str) == Some("document")
-            && row
-                .get("file_path")
-                .and_then(Value::as_str)
-                .is_some_and(|path| {
-                    Path::new(path)
-                        .extension()
-                        .is_some_and(|extension| matches!(extension.to_str(), Some("md" | "mdx")))
-                })
-    }) {
-        return semctx_index_snapshot::decode_markdown_relation_facts(snapshot).ok();
-    }
-    semctx_index_snapshot::decode_sql_facts(snapshot).ok()
-}
-
-fn render_text(report: &Value, color: bool) -> Option<String> {
+pub(crate) fn render_text(report: &Value, color: bool) -> Option<String> {
     let style = |text: &str, value| paint(text, value, color);
     let title = format!(
         "Inspect \"{}\" (kind={})",
@@ -173,37 +150,16 @@ fn render_text(report: &Value, color: bool) -> Option<String> {
     Some(output)
 }
 
-fn inspect(root: &Path, kind: &str, query: &str) -> Option<Value> {
-    inspect_snapshot(root, kind, query, |snapshot| {
-        decode_inspection_facts(snapshot).ok()
-    })
-    .ok()
-    .flatten()
-}
-
 pub(crate) fn inspect_with_readiness(
     root: &Path,
     kind: &str,
     query: &str,
 ) -> Result<Option<Value>, ReadinessError> {
-    #[cfg(feature = "native-only")]
-    let decode = decode_inspection_facts;
-    #[cfg(not(feature = "native-only"))]
-    let decode = decode_sql_facts;
-    inspect_snapshot(root, kind, query, |snapshot| decode(snapshot).ok())
-}
-
-fn inspect_snapshot(
-    root: &Path,
-    kind: &str,
-    query: &str,
-    decode: impl FnOnce(IndexHealthSnapshot) -> Option<Value>,
-) -> Result<Option<Value>, ReadinessError> {
-    if !INSPECT_KINDS.contains(&kind) {
+    if !is_known_kind(kind) {
         return Ok(None);
     }
     let snapshot = read_checkpointed_index_health_snapshot(root)?;
-    let Some(rows) = decode(snapshot) else {
+    let Ok(rows) = decode_repository_facts(snapshot) else {
         return Ok(None);
     };
     Ok(inspect_rows(rows, kind, query))
@@ -337,4 +293,86 @@ fn compare_ids(left: &Value, right: &Value) -> std::cmp::Ordering {
         .unwrap_or_default()
         .encode_utf16()
         .cmp(right["id"].as_str().unwrap_or_default().encode_utf16())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inspect_rows_sorts_deterministically_and_resolves_adr0038_relations_and_evidence() {
+        let rows = json!({
+            "graph": {
+                "nodes": [
+                    {
+                        "id": "sym:symbol:src/lib.rs:Engine.run",
+                        "kind": "symbol",
+                        "name": "impl Engine::run",
+                        "filePath": "src/lib.rs",
+                        "evidence": [{"filePath": "src/lib.rs", "sourceKind": "code", "startLine": 2, "endLine": 4}],
+                        "tags": [],
+                        "metadata": {}
+                    },
+                    {
+                        "id": "cap:exec",
+                        "kind": "capability",
+                        "name": "exec",
+                        "evidence": [],
+                        "tags": [],
+                        "metadata": {}
+                    }
+                ],
+                "edges": [
+                    {
+                        "id": "edge:1",
+                        "kind": "implements_capability",
+                        "from": "sym:symbol:src/lib.rs:Engine.run",
+                        "to": "cap:exec",
+                        "evidence": [],
+                        "metadata": {}
+                    }
+                ]
+            },
+            "claims": [
+                {
+                    "id": "claim:b",
+                    "kind": "risk",
+                    "statement": "second",
+                    "subjectNodeIds": ["sym:symbol:src/lib.rs:Engine.run"],
+                    "evidenceIds": [],
+                    "authority": 0.9,
+                    "freshness": 1.0,
+                    "confidence": 1.0,
+                    "verificationStatus": "contradicted",
+                    "tags": []
+                },
+                {
+                    "id": "claim:a",
+                    "kind": "decision",
+                    "statement": "first",
+                    "subjectNodeIds": ["sym:symbol:src/lib.rs:Engine.run"],
+                    "evidenceIds": ["ev:document:docs/a.md:1:1"],
+                    "authority": 0.9,
+                    "freshness": 1.0,
+                    "confidence": 1.0,
+                    "verificationStatus": "documented",
+                    "tags": []
+                }
+            ],
+            "evidence": [
+                {"id": "ev:document:docs/a.md:1:1", "filePath": "docs/a.md", "startLine": 1, "endLine": 1, "sourceKind": "document"},
+                {"id": "ev:code:src/lib.rs:2:4", "filePath": "src/lib.rs", "startLine": 2, "endLine": 4, "sourceKind": "code"}
+            ]
+        });
+        let report = inspect_rows(rows, "symbol", "Engine.run").unwrap();
+        assert_eq!(report["matchedNodes"].as_array().unwrap().len(), 1);
+        assert_eq!(report["relatedClaims"][0]["id"], "claim:a");
+        assert_eq!(report["relatedClaims"][1]["id"], "claim:b");
+        assert_eq!(report["contradictions"][0]["id"], "claim:b");
+        assert_eq!(report["relations"][0]["fromName"], "impl Engine::run");
+        assert_eq!(report["relations"][0]["toName"], "exec");
+        assert_eq!(report["evidence"][0]["id"], "ev:code:src/lib.rs:2:4");
+        assert_eq!(report["evidence"][1]["id"], "ev:document:docs/a.md:1:1");
+        assert_eq!(report["filesToRead"], json!(["src/lib.rs"]));
+    }
 }
