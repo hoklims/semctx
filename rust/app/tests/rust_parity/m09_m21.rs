@@ -233,7 +233,16 @@ fn run_verify_diff(binary: &Path, root: &Path, extra_args: &[&str], expected_exi
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
-fn mcp_index_health(binary: &Path, root: &Path) -> Value {
+fn mcp_index_health_page(binary: &Path, root: &Path, cursor: Option<&str>) -> Value {
+    let mut arguments = json!({
+        "repositoryRoot": root,
+        "budgetMs": 600000,
+        "section": "evaluations",
+        "limit": 100
+    });
+    if let Some(cursor) = cursor {
+        arguments["cursor"] = json!(cursor);
+    }
     let mut child = Command::new(binary)
         .arg("--semctx-mcp-native-preview")
         .stdin(Stdio::piped())
@@ -285,7 +294,7 @@ fn mcp_index_health(binary: &Path, root: &Path) -> Value {
             "method": "tools/call",
             "params": {
                 "name": "semctx_index_health",
-                "arguments": { "repositoryRoot": root, "budgetMs": 600000 }
+                "arguments": arguments
             }
         })
     )
@@ -305,6 +314,23 @@ fn mcp_index_health(binary: &Path, root: &Path) -> Value {
     let reply = reply.unwrap();
     assert_eq!(reply["id"], 1);
     reply["result"]["structuredContent"].clone()
+}
+
+fn mcp_index_health_evaluations(binary: &Path, root: &Path) -> (Value, Vec<Value>) {
+    let mut items = Vec::new();
+    let mut cursor: Option<String> = None;
+    let first = loop {
+        let page = mcp_index_health_page(binary, root, cursor.as_deref());
+        let page_items = page["page"]["items"]
+            .as_array()
+            .unwrap_or_else(|| panic!("missing page.items in MCP response: {page}"));
+        items.extend(page_items.iter().cloned());
+        match page["page"]["nextCursor"].as_str() {
+            Some(next) => cursor = Some(next.to_owned()),
+            None => break page,
+        }
+    };
+    (first, items)
 }
 
 fn read_meta(conn: &Connection, key: &str) -> String {
@@ -367,7 +393,12 @@ fn is_rust_reservation_scope(scope: &Value) -> bool {
             .is_some_and(|paths| paths.iter().any(|p| p == "domain/src/reservation.rs"))
 }
 
-fn assert_capability_missing_refusal(report: &Value, expected_fact_kind: &str, label: &str) {
+fn assert_capability_missing_refusal(
+    report: &Value,
+    decisions: &[Value],
+    expected_fact_kind: &str,
+    label: &str,
+) {
     assert_eq!(report["binding"]["status"], "valid", "{label}: {report}");
     assert_eq!(report["freshness"]["verdict"], "FRESH", "{label}: {report}");
     assert_eq!(
@@ -381,9 +412,7 @@ fn assert_capability_missing_refusal(report: &Value, expected_fact_kind: &str, l
         "{label}: missing CAPABILITY_MISSING in {}",
         report["reasonSummary"]
     );
-    let decision = report["evaluations"]["decisions"]
-        .as_array()
-        .unwrap()
+    let decision = decisions
         .iter()
         .find(|d| {
             d["factKind"] == expected_fact_kind
@@ -474,10 +503,21 @@ fn m09_cli_and_mcp_refuse_resealed_rust_snapshot_with_unknown_capability_tuple()
         });
 
         let cli = run_index_health(&binary, &root, 3);
-        assert_capability_missing_refusal(&cli, expected_fact_kind, &format!("cli:{case}"));
+        let cli_decisions = cli["evaluations"]["decisions"].as_array().unwrap();
+        assert_capability_missing_refusal(
+            &cli,
+            cli_decisions,
+            expected_fact_kind,
+            &format!("cli:{case}"),
+        );
 
-        let mcp = mcp_index_health(&binary, &root);
-        assert_capability_missing_refusal(&mcp, expected_fact_kind, &format!("mcp:{case}"));
+        let (mcp, mcp_decisions) = mcp_index_health_evaluations(&binary, &root);
+        assert_capability_missing_refusal(
+            &mcp,
+            &mcp_decisions,
+            expected_fact_kind,
+            &format!("mcp:{case}"),
+        );
     }
 }
 
@@ -689,8 +729,25 @@ fn m10_m11_rust_outcomes_freshness_binding_and_prior_snapshot_preservation() {
     let reservation_path = root.join("domain/src/reservation.rs");
     let original_reservation = fs::read_to_string(&reservation_path).unwrap();
     fs::write(&reservation_path, format!("{original_reservation}\n")).unwrap();
+    let stale_edit = run_index_health(&binary, &root, 3);
+    assert_eq!(stale_edit["freshness"]["verdict"], "STALE");
+    assert!(
+        stale_edit["freshness"]["reasons"]
+            .as_array()
+            .is_some_and(|reasons| {
+                reasons.iter().any(|r| r == "ANALYSIS_INPUT_MISMATCH")
+                    && reasons.iter().any(|r| r == "WORKING_DIFF_MISMATCH")
+            }),
+        "expected ANALYSIS_INPUT_MISMATCH and WORKING_DIFF_MISMATCH: {}",
+        stale_edit["freshness"]
+    );
+    run_index_ok(&binary, &root);
     let dirty = run_index_health(&binary, &root, 2);
     assert_eq!(dirty["freshness"]["verdict"], "DIRTY_KNOWN");
+    assert_eq!(
+        dirty["freshness"]["reasons"],
+        json!(["WORKING_TREE_DIRTY"])
+    );
     fs::write(&reservation_path, &original_reservation).unwrap();
 
     fs::write(root.join("domain/src/broken.rs"), "pub fn broken( {\n").unwrap();
