@@ -524,6 +524,39 @@ fn m14_impact_diff_broken_binding_nulls_derived_fields_and_keeps_explicitly_unaf
     assert_eq!(report["blastRadius"]["scope"], "unknown");
     assert_eq!(report["blastRadius"]["complete"], false);
     assert_eq!(report["surfaces"][0]["exposure"], "unknown");
+    assert_ne!(
+        report["analysis"]["binding"]["freshness"]["verdict"],
+        json!("FRESH"),
+        "broken binding must never fabricate FRESH freshness"
+    );
+
+    let cfg_temp = tempfile::tempdir().unwrap();
+    let cfg_root = cfg_temp.path();
+    let (_, mut drifted_cfg, _) = seed_chain_repo(cfg_root, false);
+    drifted_cfg["testGlobs"] = json!(["tests/**", "integration/**"]);
+    fs::write(
+        cfg_root.join(".semctx/config.json"),
+        serde_json::to_string_pretty(&drifted_cfg).unwrap(),
+    )
+    .unwrap();
+    let cfg_out = semctx(cfg_root, &["impact", "diff", "--format", "json"]);
+    assert_eq!(cfg_out.status.code(), Some(0), "{}", String::from_utf8_lossy(&cfg_out.stderr));
+    let cfg_report: Value = serde_json::from_slice(&cfg_out.stdout).unwrap();
+    assert_eq!(cfg_report["analysis"]["binding"]["status"], "broken");
+    assert!(
+        cfg_report["analysis"]["binding"]["breaks"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("CONFIG_HASH_MISMATCH")),
+        "expected CONFIG_HASH_MISMATCH, got: {}",
+        cfg_report["analysis"]["binding"]
+    );
+    assert!(cfg_report["changes"]["units"].is_null());
+    assert_eq!(cfg_report["explicitlyUnaffected"], json!([]));
+    assert_ne!(
+        cfg_report["analysis"]["binding"]["freshness"]["verdict"],
+        json!("FRESH")
+    );
 }
 
 #[test]

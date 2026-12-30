@@ -199,6 +199,9 @@ fn observe_inner(
     source: &Source<'_>,
     surfaces_path: Option<&Path>,
 ) -> Result<Value, ImpactError> {
+    let root_buf = semctx_index_publication::canonical_repository_path(root)
+        .unwrap_or_else(|_| root.to_path_buf());
+    let root = root_buf.as_path();
     let config = index_repository::load_config_json(root)
         .ok_or_else(|| ImpactError::new("CONFIG_INVALID", "cannot load .semctx/config.json"))?;
     let config_hash = digest_canonical(&config)
@@ -217,7 +220,7 @@ fn observe_inner(
     let mut breaks = Vec::new();
     let mut snapshot_hash = digest_canonical(&Value::Null).unwrap_or_default();
     let mut facts_hash = digest_canonical(&Value::Null).unwrap_or_default();
-    let mut freshness: Option<Value> = None;
+    let freshness = observe_freshness(root);
 
     let loaded = load_index_state(root);
     let mut state: Option<LoadedIndex> = None;
@@ -225,9 +228,19 @@ fn observe_inner(
         Ok(index) => {
             snapshot_hash = index.snapshot_hash.clone();
             facts_hash = index.facts_hash.clone();
-            freshness = index.freshness.clone();
             if index.control["repositoryGraphHash"] != index.facts_hash {
                 breaks.push("REPOSITORY_FACTS_HASH_MISMATCH".to_owned());
+            }
+            if let Some(control_config_hash) = index.control.get("configHash")
+                && control_config_hash != &Value::String(config_hash.clone())
+            {
+                breaks.push("CONFIG_HASH_MISMATCH".to_owned());
+            }
+            if let Some(producer_config_hash) =
+                index.plane["sidecar"].get("producerConfigurationDigest")
+                && producer_config_hash != &Value::String(config_hash.clone())
+            {
+                breaks.push("CONFIG_HASH_MISMATCH".to_owned());
             }
             if let Some(plane_hash) = index.plane_hash.as_deref() {
                 if index.control["planeAIndexSnapshotHash"] != plane_hash {
@@ -330,7 +343,6 @@ fn observe_inner(
         json!({"level": "moderate", "reasons": ["STATIC_REACH_CEILING"]})
     };
 
-    let freshness_out = freshness.unwrap_or_else(|| json!({"verdict": "FRESH", "reasons": []}));
     Ok(json!({
         "schemaVersion": 1,
         "kind": "change_impact",
@@ -340,7 +352,7 @@ fn observe_inner(
                 "status": "bound",
                 "rangeSide": committed_side.as_str(),
                 "breaks": [],
-                "freshness": freshness_out,
+                "freshness": freshness,
             },
             "confidence": confidence,
             "bounds": {"maxDistance": MAX_DISTANCE, "maxTargets": MAX_TARGETS},
@@ -395,7 +407,19 @@ struct LoadedIndex {
     control: Value,
     plane: Value,
     facts: Value,
-    freshness: Option<Value>,
+}
+
+fn observe_freshness(root: &Path) -> Option<Value> {
+    let report = index_repository::status::observe(root).ok()?;
+    let verdict = report["verdict"].as_str()?;
+    let reasons = report["reasons"].as_array()?;
+    if !reasons.iter().all(Value::is_string) {
+        return None;
+    }
+    Some(json!({
+        "verdict": verdict,
+        "reasons": reasons,
+    }))
 }
 
 fn load_index_state(root: &Path) -> Result<LoadedIndex, &'static str> {
@@ -417,7 +441,6 @@ fn load_index_state(root: &Path) -> Result<LoadedIndex, &'static str> {
     let plane_hash = digest_canonical(&plane).ok();
     let facts = decode_repository_facts(snapshot).map_err(|_| "INDEX_SNAPSHOT_INVALID")?;
     let facts_hash = repository_facts_hash(&facts).map_err(|_| "INDEX_SNAPSHOT_INVALID")?;
-    let freshness = Some(json!({"verdict": "FRESH", "reasons": []}));
     Ok(LoadedIndex {
         snapshot_hash,
         facts_hash,
@@ -425,7 +448,6 @@ fn load_index_state(root: &Path) -> Result<LoadedIndex, &'static str> {
         control,
         plane,
         facts,
-        freshness,
     })
 }
 
