@@ -8,7 +8,7 @@ Reproducible single-line changes, each from a clean copy of this fixture:
 
 | Scenario | File and replacement | Expected domain observation |
 | --- | --- | --- |
-| Benign | Append one blank line to `domain/src/reservation.rs`. | No change to the Rust test result; source binding changes and must be refreshed before current-index verification. |
+| Benign | Append one blank line to `domain/src/reservation.rs`. | No change to the Rust test result; source binding changes and must be refreshed before current-index verification; `verify diff` reports `WARN` under the partial Rust profile. |
 | Contract break | In `domain/src/reservation.rs`, change `Confirmation::Full` to `Confirmation::Accepted` in the `else` branch. | `full_venue_refuses_confirmation` fails. |
 | Invariant violation | In `domain/src/reservation.rs`, change `remaining_capacity(total, confirmed) > 0` to `>= 0`. | `full_venue_refuses_confirmation` fails because an exhausted venue is accepted. |
 | Advisory API change | In `domain/src/capacity.rs`, change `pub total: u32` to `pub(crate) total: u32`. | External access to the public field is removed; the configured advisory contract rule reports WARN. |

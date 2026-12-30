@@ -97,7 +97,7 @@ function classify(relPath: string, content: string, config: SemctxConfig): FileR
 
   if (MARKDOWN_RE.test(relPath)) return "document";
 
-  if (relPath.endsWith(".rs")) return parts.includes("tests") ? "test" : "source";
+  if (relPath.endsWith(".rs")) return "source";
 
   if (PYTHON_FILE_RE.test(relPath)) {
     const isTest =

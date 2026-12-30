@@ -64,3 +64,43 @@ test("collects written import and call sites without claiming resolved targets",
   ]);
   expect(result.queries?.every((query) => !("resolved" in query))).toBe(true);
 });
+
+test("records enclosing inline mod visibility and keeps macro/cfg limitations explicit", async () => {
+  const source = [
+    "mod secret {",
+    "    pub fn leak() -> u32 { 1 }",
+    "    pub mod nested { pub fn deep() -> u32 { 2 } }",
+    "}",
+    "pub mod public_area {",
+    "    pub fn visible() -> u32 { 3 }",
+    "}",
+    "macro_rules! gen { () => { pub fn hidden() {} }; }",
+    "gen!();",
+    '#[cfg_attr(feature = "extra", allow(dead_code))]',
+    "pub fn conditional_attr() {}",
+    "",
+  ].join("\n");
+  const result = await extractRust([{ relPath: "src/lib.rs", source }]);
+  const byName = new Map(result.symbols.map((symbol) => [symbol.name, symbol]));
+  expect(byName.get("secret")?.visibility).toBe("private");
+  expect(byName.get("leak")).toMatchObject({ visibility: "pub", scope: ["secret"] });
+  expect(byName.get("deep")).toMatchObject({ visibility: "pub", scope: ["secret", "nested"] });
+  expect(byName.get("public_area")?.visibility).toBe("pub");
+  expect(byName.get("visible")).toMatchObject({ visibility: "pub", scope: ["public_area"] });
+  expect(byName.has("hidden")).toBe(false);
+  expect(result.limitations.map((item) => [item.kind, item.range.startLine])).toEqual([
+    ["macro-expansion", 8],
+    ["macro-expansion", 9],
+    ["conditional-source", 10],
+  ]);
+});
+
+test("preserves exact non-BMP and CRLF attribution for build.rs macros without inventing callees", async () => {
+  const source = 'fn main() {\r\n    let banner = "🦀🚀";\r\n    let _ = banner;\r\n    println!("cargo:rerun-if-changed=build.rs");\r\n}\r\n';
+  const result = await extractRust([{ relPath: "build.rs", source }]);
+  const main = result.symbols.find((symbol) => symbol.name === "main")!;
+  expect(source.slice(main.range.startOffset, main.range.endOffset)).toBe(source.trimEnd());
+  expect(result.limitations).toContainEqual(expect.objectContaining({ relPath: "build.rs", kind: "macro-expansion",
+    range: expect.objectContaining({ startLine: 4, endLine: 4 }) }));
+  expect(result.queries).toEqual([]);
+});

@@ -8,7 +8,7 @@ import { initWorkspace } from "@semantic-context/repository-store";
 import { SAMPLE_RUST_REPO } from "@semantic-context/test-fixtures";
 import { newChangeContract, writeActiveChange, writeChangeFile, writeKindFile } from "@semantic-context/semantic-engine";
 import { inspectTool } from "../src/index";
-import { handoffTool, resumeTool, semanticCheckTool, semanticSliceTool } from "../src/semantic-tools";
+import { handoffTool, resumeTool, semanticCheckTool, semanticInspectTool, semanticSliceTool } from "../src/semantic-tools";
 
 const CLI = join(import.meta.dir, "../../../apps/cli/src/index.ts");
 
@@ -96,5 +96,60 @@ test("MCP semantic slice retains a Rust authored anchor and its open unknown aft
     expect(after.openUnknowns.map((item) => item.id)).toEqual(["unknown.rust-impact"]);
     expect(resumeTool(root)).toEqual(handoff);
     expect(semanticCheckTool(root).staleLinks).toContainEqual(expect.objectContaining({ reasonCode: "symbol_gone" }));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("M15 and M17 render Rust semantic slices across ascii/symbols/agent formats and refuse fabricating missing facts", () => {
+  const root = mkdtempSync(join(tmpdir(), "semctx-rust-m15-m17-"));
+  const git = (...args: string[]) => {
+    const result = Bun.spawnSync(["git", ...args], { cwd: root, stdout: "pipe", stderr: "pipe" });
+    if (result.exitCode !== 0) throw new Error(new TextDecoder().decode(result.stderr));
+  };
+  try {
+    cpSync(SAMPLE_RUST_REPO, root, { recursive: true });
+    writeFileSync(join(root, ".gitignore"), ".semctx/\ntarget/\n");
+    git("init", "-q"); git("add", ".");
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture");
+    initWorkspace(root, { ...createGlobSelectionConfig(root), include: ["**/*.rs"], languages: { rust: "on" } });
+    const anchor = "sym:function:domain/src/reservation.rs:confirm";
+    writeKindFile(root, "unknown", [{ id: "unknown.rust-render", kind: "unknown", statement: "Unobserved panic path",
+      status: "declared", provenance: "author", sourceRefs: [], repositoryLinks: [], relations: [], tags: [] }]);
+    const change = newChangeContract({ id: "change.rust-render", statement: "Check render formats",
+      lifecycle: "active", links: [anchor], openUnknowns: ["unknown.rust-render"] });
+    writeChangeFile(root, change);
+    writeActiveChange(root, change);
+    indexRepository(root, "2026-10-17T10:00:00.000Z");
+
+    const inspected = semanticInspectTool(root, { id: "change.rust-render" });
+    expect(inspected.found).toBe(true);
+    expect(inspected.linkResolutions).toContainEqual(expect.objectContaining({ resolved: true, link: { kind: "symbol", ref: anchor } }));
+
+    const symbolsCli = Bun.spawnSync(["bun", "run", CLI, "semantic", "slice", "--symbol", anchor, "--root", root, "--format", "symbols"],
+      { stdout: "pipe", stderr: "pipe" });
+    expect(symbolsCli.exitCode).toBe(0);
+    const symbolsText = new TextDecoder().decode(symbolsCli.stdout);
+    expect(symbolsText).toContain("Δ change.rust-render");
+    expect(symbolsText).toContain("? unknown.rust-render");
+
+    const asciiCli = Bun.spawnSync(["bun", "run", CLI, "semantic", "slice", "--symbol", anchor, "--root", root, "--format", "ascii"],
+      { stdout: "pipe", stderr: "pipe" });
+    expect(asciiCli.exitCode).toBe(0);
+    const asciiText = new TextDecoder().decode(asciiCli.stdout);
+    expect(asciiText).toContain("change.rust-render");
+    expect(asciiText).not.toContain("Δ ");
+
+    const agentCli = Bun.spawnSync(["bun", "run", CLI, "semantic", "slice", "--symbol", anchor, "--root", root, "--format", "agent"],
+      { stdout: "pipe", stderr: "pipe" });
+    expect(agentCli.exitCode).toBe(0);
+    const agentText = new TextDecoder().decode(agentCli.stdout);
+    expect(agentText).toContain("change.rust-render");
+    expect(agentText).toContain("unknown.rust-render");
+
+    const missing = semanticSliceTool(root, { symbolRef: "sym:function:missing/nowhere.rs:absent" }).slice;
+    expect(missing.changes).toEqual([]);
+    expect(missing.intentions).toEqual([]);
+    expect(missing.evidence).toEqual([]);
+    expect(missing.openUnknowns).toEqual([]);
+    expect(semanticInspectTool(root, { id: "change.does-not-exist" })).toMatchObject({ found: false, linkResolutions: [] });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

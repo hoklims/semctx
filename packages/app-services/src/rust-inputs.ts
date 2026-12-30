@@ -21,6 +21,7 @@ export function rustMembershipByPath(
 ): { editionsByPath: Map<string, string>; testPaths: Set<string>;
   ambiguousPaths: Set<string>;
   unsupportedEditionPaths: Set<string>;
+  invalidManifests: { path: string; reason: string }[];
   moduleLinks: { parent: string; child: string; range: { startOffset: number; endOffset: number; startLine: number; endLine: number } }[] } {
   const selected = new Set(paths);
   const source = new Map(files.map((file) => [file.path, file.content]));
@@ -28,16 +29,24 @@ export function rustMembershipByPath(
   const testPaths = new Set<string>();
   const ambiguousPaths = new Set<string>();
   const unsupportedEditionPaths = new Set<string>();
+  const invalidManifests: { path: string; reason: string }[] = [];
   const worldsByPath = new Map<string, string>();
   const moduleLinks: { parent: string; child: string; range: { startOffset: number; endOffset: number; startLine: number; endLine: number } }[] = [];
   const manifests = files.flatMap((file) => {
     if (file.path !== "Cargo.toml" && !file.path.endsWith("/Cargo.toml")) return [];
     try {
       const data: unknown = Bun.TOML.parse(file.content);
-      return data !== null && typeof data === "object" && !Array.isArray(data)
-        ? [{ path: file.path, data: data as Record<string, unknown> }] : [];
-    } catch { return []; }
+      if (data !== null && typeof data === "object" && !Array.isArray(data)) {
+        return [{ path: file.path, data: data as Record<string, unknown> }];
+      }
+      invalidManifests.push({ path: file.path, reason: "TOML root must be a table" });
+      return [];
+    } catch (error) {
+      invalidManifests.push({ path: file.path, reason: error instanceof Error ? error.message : String(error) });
+      return [];
+    }
   });
+  invalidManifests.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
   for (const manifest of manifests) {
     const data = manifest.data;
     const crate = data["package"];
@@ -190,7 +199,18 @@ export function rustMembershipByPath(
     }
   }
   for (const resolvedPath of editionsByPath.keys()) unsupportedEditionPaths.delete(resolvedPath);
-  return { editionsByPath, testPaths, ambiguousPaths, unsupportedEditionPaths, moduleLinks };
+  const underInvalidManifest = (path: string): boolean => invalidManifests.some((invalid) => {
+    const badRoot = invalid.path === "Cargo.toml" ? "" : invalid.path.slice(0, -"/Cargo.toml".length);
+    return badRoot === "" || path.startsWith(`${badRoot}/`);
+  });
+  for (const path of [...editionsByPath.keys()]) {
+    if (underInvalidManifest(path)) editionsByPath.delete(path);
+  }
+  for (const path of [...testPaths]) {
+    if (underInvalidManifest(path)) testPaths.delete(path);
+  }
+  const retainedLinks = moduleLinks.filter((link) => !underInvalidManifest(link.parent) && !underInvalidManifest(link.child));
+  return { editionsByPath, testPaths, ambiguousPaths, unsupportedEditionPaths, invalidManifests, moduleLinks: retainedLinks };
 }
 
 export function captureRustInputs(config: SemctxConfig, retained?: ReadonlyMap<string, string>): RustInputCapture {

@@ -28,6 +28,7 @@ export function buildRustFacts(files: readonly DiscoveredFile[], repositoryIdent
   let editionsByPath: ReadonlyMap<string, string> = new Map();
   let testPaths: ReadonlySet<string> = new Set();
   let moduleLinks: ReturnType<typeof rustMembershipByPath>["moduleLinks"];
+  let invalidManifests: ReturnType<typeof rustMembershipByPath>["invalidManifests"];
   let extraction: RustExtraction;
   try {
     const inputs = captureRustInputs(config, retained);
@@ -41,6 +42,7 @@ export function buildRustFacts(files: readonly DiscoveredFile[], repositoryIdent
     testPaths = membership.testPaths;
     unsupportedPaths = membership.ambiguousPaths;
     unsupportedEditionPaths = membership.unsupportedEditionPaths;
+    invalidManifests = membership.invalidManifests;
     moduleLinks = membership.moduleLinks;
   }
   catch (error) {
@@ -56,9 +58,21 @@ export function buildRustFacts(files: readonly DiscoveredFile[], repositoryIdent
     reasons.push(`rust:${limitation.kind}:${limitation.range.startLine}`);
     reasonsByPath.set(limitation.relPath, reasons);
   }
+  for (const invalid of invalidManifests) {
+    const badRoot = invalid.path === "Cargo.toml" ? "" : invalid.path.slice(0, -"/Cargo.toml".length);
+    const sanitized = invalid.reason.replace(/\s+/g, " ").trim();
+    for (const file of files) {
+      if (badRoot !== "" && !file.relPath.startsWith(`${badRoot}/`)) continue;
+      failedPaths.add(file.relPath);
+      const reasons = reasonsByPath.get(file.relPath) ?? [];
+      reasons.push(`RUST_MANIFEST_INVALID:${invalid.path}`);
+      if (sanitized.length > 0) reasons.push(`rust:invalid-manifest:${invalid.path}:${sanitized}`);
+      reasonsByPath.set(file.relPath, reasons);
+    }
+  }
   const builder = new DeterministicGraphAssembler(files.map((file) => file.relPath));
   const filesByPath = new Map(files.map((file) => [file.relPath,
-    testPaths.has(file.relPath) ? { ...file, role: "test" as const } : file]));
+    { ...file, role: testPaths.has(file.relPath) ? "test" as const : "source" as const }]));
   const symbols = extraction.symbols.filter((symbol) => !conditionallyUnqualified(symbol, extraction.symbols));
   const admittedSymbols = new Set(symbols);
   const symbolIds = rustSymbolIds(symbols);
@@ -164,7 +178,7 @@ export function buildRustFacts(files: readonly DiscoveredFile[], repositoryIdent
     const tags = group.flatMap((member) => member.markers.filter((marker) => marker.tag === "tag").map((marker) => marker.slug)).sort();
     builder.node({
       id, kind: symbol.kind, name: symbol.name, filePath: symbol.relPath,
-      exported: symbol.visibility === "pub" && !testContext, evidence, tags,
+      exported: symbol.visibility === "pub" && !testContext && !hasPrivateModAncestor(symbol, symbols), evidence, tags,
       metadata: { language: "rust", rustKind: symbol.rustKind, visibility: symbol.visibility,
         testContext,
         scope: symbol.scope.join("."),
@@ -199,6 +213,15 @@ function conditionallyUnqualified(symbol: RustSymbol, symbols: readonly RustSymb
     && candidate.range.startOffset <= symbol.range.startOffset && candidate.range.endOffset >= symbol.range.endOffset
     && candidate.attributes.some((attribute) => /^#\[\s*cfg(?:_attr)?\s*\(/.test(attribute)
       && !/^#\[\s*cfg\s*\(\s*test\s*\)\s*\]$/.test(attribute)));
+}
+
+function hasPrivateModAncestor(symbol: RustSymbol, symbols: readonly RustSymbol[]): boolean {
+  return symbols.some((candidate) => candidate !== symbol
+    && candidate.rustKind === "mod_item"
+    && candidate.relPath === symbol.relPath
+    && candidate.range.startOffset < symbol.range.startOffset
+    && candidate.range.endOffset >= symbol.range.endOffset
+    && candidate.visibility !== "pub");
 }
 
 function isTestContext(symbol: RustSymbol, symbols: readonly RustSymbol[]): boolean {

@@ -120,7 +120,7 @@ export function buildClaims(index: GraphIndex): Claim[] {
     claims.push(makeClaim("contract", statement, subject, evidence, status, ["contract"]));
   }
   for (const node of [...index.nodesOfKind("interface"), ...index.nodesOfKind("type")]) {
-    if (node.exported !== true) continue;
+    if (node.exported !== true || node.metadata?.language === "rust") continue;
     claims.push(
       makeClaim(
         "contract",

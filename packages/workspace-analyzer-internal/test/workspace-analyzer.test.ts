@@ -36,6 +36,56 @@ it("refuses invalid Cargo manifests and escaping workspace members", async () =>
   expect(projection.nodes).toEqual([]);
   expect(projection.diagnostics.map(({ code }) => code)).toEqual(["AMBIGUOUS_LAYOUT", "AMBIGUOUS_LAYOUT"]);
 });
+
+it("projects mixed Cargo/JS/Python/SQL workspace with nested Cargo workspace and refuses escaping targets and symlinked Cargo.toml", async () => {
+  const root = await fixture();
+  const outside = await fixture();
+  await text(root, "Cargo.toml", '[workspace]\nmembers = ["crates/*"]\n');
+  await text(root, "crates/core/Cargo.toml", '[package]\nname = "core-crate"\nversion = "0.1.0"\nedition = "2021"\n');
+  await text(root, "crates/nested/Cargo.toml", '[workspace]\nmembers = ["sub"]\n');
+  await text(root, "crates/nested/sub/Cargo.toml", '[package]\nname = "nested-sub"\nversion = "0.1.0"\nedition = "2024"\n');
+  await text(root, "crates/bad/Cargo.toml", '[package]\nname = \n');
+  await text(root, "crates/escape/Cargo.toml", '[workspace]\nmembers = ["../../outside"]\n');
+  await json(root, "web/package.json", { name: "web-app" });
+  await text(root, "jobs/pyproject.toml", '[project]\nname = "jobs-py"\n');
+  await text(root, "migrations/0001_init.sql", "CREATE TABLE reservations (id INTEGER PRIMARY KEY);\n");
+  await text(outside, "Cargo.toml", '[package]\nname = "outside-crate"\nversion = "0.1.0"\nedition = "2021"\n');
+  if (process.platform !== "win32") {
+    await mkdir(join(root, "crates/linked"), { recursive: true });
+    await symlink(join(outside, "Cargo.toml"), join(root, "crates/linked/Cargo.toml"));
+  }
+  const input = {
+    repositoryRoot: root,
+    cargo: true,
+    artifacts: [
+      { id: "mig:migrations/0001_init.sql", kind: "migration" as const, filePath: "migrations/0001_init.sql" },
+      { id: "mod:crates/core/src/lib.rs", kind: "module" as const, filePath: "crates/core/src/lib.rs" },
+      { id: "mod:crates/nested/sub/src/lib.rs", kind: "module" as const, filePath: "crates/nested/sub/src/lib.rs" },
+    ],
+  };
+  const sync = analyzeWorkspaceSync(input);
+  expect(await analyzeWorkspace(input)).toEqual(sync);
+  const identities = sync.nodes.map((node) => node.identity).sort();
+  expect(identities).toContain("core-crate");
+  expect(identities).toContain("nested-sub");
+  expect(identities).toContain("web-app");
+  expect(identities).toContain("jobs-py");
+  expect(identities).not.toContain("outside-crate");
+  expect(sync.diagnostics.some((diag) => diag.roots.includes("crates/bad"))).toBe(true);
+  expect(sync.diagnostics.some((diag) => diag.roots.includes("../../outside") && diag.evidence.some((item) => item.manifestPath === "crates/escape/Cargo.toml"))).toBe(true);
+  if (process.platform !== "win32") {
+    expect(sync.diagnostics.some((diag) => diag.roots.includes("crates/linked"))).toBe(true);
+  }
+  expect(sync.edges).toContainEqual(expect.objectContaining({
+    kind: "contained_in_workspace",
+    from: "mod:crates/core/src/lib.rs",
+  }));
+  expect(sync.edges).toContainEqual(expect.objectContaining({
+    kind: "contained_in_workspace",
+    from: "mod:crates/nested/sub/src/lib.rs",
+  }));
+  expect(sync.edges.some((edge) => edge.from === "mig:migrations/0001_init.sql")).toBe(false);
+});
 it("round3 reserved semctx manifests do not affect sync or async workspace projection", async () => {
   const root = await fixture();
   const before = analyzeWorkspaceSync({ repositoryRoot: root });

@@ -23,7 +23,7 @@ it("selects Rust only through explicit v2 activation and keeps file roles and ex
   const config = globConfig(root, { include: ["**/*.rs"], exclude: ["**/ignored.rs"], languages: { rust: "on" } });
   expect(discoverRepository(config).files.map(({ relPath, role, language }) => ({ relPath, role, language }))).toEqual([
     { relPath: "src/lib.rs", role: "source", language: "rust" },
-    { relPath: "tests/booking.rs", role: "test", language: "rust" },
+    { relPath: "tests/booking.rs", role: "source", language: "rust" },
   ]);
   expect(discoverRepository({ ...config, version: 2, selectionMode: "globs-v1", languages: { rust: "off" } }).candidates.find((file) => file.relPath === "src/lib.rs")?.analysisOutcome).toBe("disabled");
   expect(discoverRepository({ ...config, version: 2, selectionMode: "globs-v1", languages: {} }).candidates.find((file) => file.relPath === "src/lib.rs")?.analysisOutcome).toBe("unsupported");

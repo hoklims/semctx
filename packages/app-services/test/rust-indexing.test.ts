@@ -5,14 +5,14 @@ import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
 import { createGlobSelectionConfig, type TaskFrame } from "@semantic-context/core";
 import { digestCanonical } from "@semantic-context/plane-a-internal";
-import { buildClaims, GraphIndex, inspectGraph, prepareContextPack } from "@semantic-context/context-engine";
+import { buildClaims, GraphIndex, inspectGraph, prepareContextPack, sealProviderCandidates, validateProviderCandidate } from "@semantic-context/context-engine";
 import { SAMPLE_RUST_REPO } from "@semantic-context/test-fixtures";
 import { discoverRepository } from "@semantic-context/ts-analyzer";
 import { analyzePlaneARuntime, analyzePlaneARuntimeAsync } from "../src/plane-a-runtime";
 import { CONTROL_INDEX_SNAPSHOT_META_KEY, fingerprintAnalysisInputs, PLANE_A_INDEX_SNAPSHOT_META_KEY } from "../src/freshness";
 import { dbPath, initWorkspace, openStore } from "@semantic-context/repository-store";
 import { checkSemanticState, indexHealth, indexRepository, indexRepositoryAsync, runChangeImpact, runVerify, verifyAuthoredChange } from "../src";
-import { newChangeContract, writeChangeFile } from "@semantic-context/semantic-engine";
+import { inspectSemantic, loadModelWithWorking, newChangeContract, writeChangeFile } from "@semantic-context/semantic-engine";
 import { __setIndexRepositoryCaptureBarrierForTesting } from "../src/indexing";
 import { rustMembershipByPath } from "../src/rust-inputs";
 
@@ -1236,4 +1236,304 @@ test("distinguishes RUST_CRATE_MEMBERSHIP_UNPROVEN from RUST_EDITION_UNSUPPORTED
   const legacyEntry = unsupportedEditionCrate.sidecar.discoveryLedger.find((item) => item.scope.selectedPaths.includes("src/lib.rs"));
   expect(legacyEntry?.analysisOutcome).toBe("unsupported");
   expect(legacyEntry?.analysisReasons).toContain("RUST_EDITION_UNSUPPORTED");
+});
+
+test("M01 keeps Rust role strictly Cargo-derived without leaking test role onto non-target tests/** paths", () => {
+  const root = mkdtempSync(join(tmpdir(), "semctx-rust-role-strict-"));
+  try {
+    mkdirSync(join(root, "src/tests"), { recursive: true });
+    mkdirSync(join(root, "tests"));
+    writeFileSync(join(root, "Cargo.toml"), [
+      "[package]",
+      'name = "roles"',
+      'version = "0.1.0"',
+      'edition = "2021"',
+      "autotests = false",
+      "[[bin]]",
+      'name = "tool"',
+      'path = "tests/tool.rs"',
+      "",
+    ].join("\n"));
+    writeFileSync(join(root, "src/lib.rs"), "pub mod tests { pub mod helper; }\n");
+    writeFileSync(join(root, "src/tests/helper.rs"), "pub fn helper() -> u32 { 1 }\n");
+    writeFileSync(join(root, "tests/tool.rs"), "fn main() {}\n");
+    const config = { ...createGlobSelectionConfig(root), include: ["**/*.rs"], languages: { rust: "on" as const } };
+    const discovery = discoverRepository(config);
+    expect(discovery.files.every((file) => file.role === "source")).toBe(true);
+    const runtime = analyzePlaneARuntime(config, discovery);
+    expect(runtime.analysis.graph.nodes).toContainEqual(expect.objectContaining({ id: "mod:tests/tool.rs", kind: "module" }));
+    expect(runtime.analysis.graph.nodes.some((node) => node.id === "test:tests/tool.rs")).toBe(false);
+    expect(runtime.analysis.graph.nodes).toContainEqual(expect.objectContaining({ id: "mod:src/tests/helper.rs", kind: "module" }));
+    expect(runtime.analysis.graph.nodes.some((node) => node.id === "test:src/tests/helper.rs")).toBe(false);
+    const ledgerByPath = new Map(runtime.sidecar.discoveryLedger.map((entry) => [entry.scope.selectedPaths[0], entry]));
+    const batchByPath = new Map(runtime.sidecar.factBatches.map((batch) => [batch.scope.selectedPaths[0], batch]));
+    expect(ledgerByPath.get("tests/tool.rs")?.scope.sourceStateDigest).toBe(batchByPath.get("tests/tool.rs")?.scope.sourceStateDigest);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("M02 surfaces explicit invalid-manifest diagnostics for malformed Cargo.toml without silent fallback", () => {
+  const broken = rustMembershipByPath(
+    [{ path: "Cargo.toml", content: "[package]\nname = \n" }],
+    ["src/lib.rs"],
+    [],
+  );
+  expect(broken.invalidManifests).toHaveLength(1);
+  expect(broken.invalidManifests[0]?.path).toBe("Cargo.toml");
+  expect(broken.invalidManifests[0]?.reason.length).toBeGreaterThan(0);
+  expect(broken.editionsByPath.has("src/lib.rs")).toBe(false);
+
+  const shadowed = rustMembershipByPath([
+    { path: "Cargo.toml", content: '[package]\nname = "outer"\nversion = "0.1.0"\nedition = "2021"\n[lib]\npath = "sub/src/lib.rs"\n' },
+    { path: "sub/Cargo.toml", content: "[package]\nname = \n" },
+  ], ["sub/src/lib.rs"], []);
+  expect(shadowed.invalidManifests.map((entry) => entry.path)).toEqual(["sub/Cargo.toml"]);
+  expect(shadowed.editionsByPath.has("sub/src/lib.rs")).toBe(false);
+
+  const runtime = structuralRustFixture({
+    "Cargo.toml": "[package]\nname = \n",
+    "src/lib.rs": "pub fn ghost() {}\n",
+  });
+  const entry = runtime.sidecar.discoveryLedger.find((item) => item.scope.selectedPaths.includes("src/lib.rs"));
+  expect(entry?.analysisOutcome).toBe("failed");
+  expect(entry?.analysisReasons).toEqual(expect.arrayContaining(["PRODUCER_FAILED", "RUST_MANIFEST_INVALID:Cargo.toml"]));
+  expect(runtime.analysis.graph.nodes.some((node) => node.name === "ghost")).toBe(false);
+
+  const partialWorkspace = structuralRustFixture({
+    "Cargo.toml": '[workspace]\nmembers = ["good", "bad"]\n',
+    "good/Cargo.toml": '[package]\nname = "good"\nversion = "0.1.0"\nedition = "2021"\n',
+    "good/src/lib.rs": "pub fn healthy() {}\n",
+    "bad/Cargo.toml": "[package]\nname = \n",
+    "bad/src/lib.rs": "pub fn broken() {}\n",
+  });
+  expect(partialWorkspace.sidecar.discoveryLedger.find((item) => item.scope.selectedPaths.includes("good/src/lib.rs"))?.analysisOutcome).toBe("analyzed");
+  expect(partialWorkspace.sidecar.discoveryLedger.find((item) => item.scope.selectedPaths.includes("bad/src/lib.rs")))
+    .toMatchObject({ analysisOutcome: "failed", analysisReasons: expect.arrayContaining(["PRODUCER_FAILED", "RUST_MANIFEST_INVALID:bad/Cargo.toml"]) });
+  expect(partialWorkspace.analysis.graph.nodes.some((node) => node.name === "broken")).toBe(false);
+  expect(partialWorkspace.analysis.graph.nodes.some((node) => node.name === "healthy")).toBe(true);
+});
+
+test("M03 marks pub symbols nested inside private inline mod ancestors as not exported", () => {
+  const runtime = structuralRustFixture({
+    "src/lib.rs": [
+      "mod secret {",
+      "    pub fn leak() {}",
+      "    pub struct Hidden;",
+      "    pub mod nested { pub fn deep_leak() {} }",
+      "}",
+      "pub(crate) mod crate_only { pub fn internal() {} }",
+      "pub mod open { pub fn public_fn() {} }",
+      "pub fn top_level() {}",
+      "",
+    ].join("\n"),
+  });
+  const nodeByName = new Map(runtime.analysis.graph.nodes.filter((node) => node.filePath === "src/lib.rs").map((node) => [node.name, node]));
+  expect(nodeByName.get("leak")?.exported).toBe(false);
+  expect(nodeByName.get("Hidden")?.exported).toBe(false);
+  expect(nodeByName.get("deep_leak")?.exported).toBe(false);
+  expect(nodeByName.get("internal")?.exported).toBe(false);
+  expect(nodeByName.get("public_fn")?.exported).toBe(true);
+  expect(nodeByName.get("top_level")?.exported).toBe(true);
+});
+
+test("M04-M06 keeps structural imports, pub use, generics, macros and target worlds conservative without inventing calls", () => {
+  const runtime = structuralRustFixture({
+    "src/lib.rs": [
+      "pub mod inner;",
+      "pub use inner::Generic;",
+      "use nonexistent::missing;",
+      "use inner::*;",
+      "pub fn caller<T>(value: Generic<T>) { unknown_fn(value); macro_call!(value); }",
+      "#[cfg(feature = \"extra\")] pub fn feature_only() {}",
+      "",
+    ].join("\n"),
+    "src/inner.rs": "pub struct Generic<T>(pub T);\n",
+  });
+  const libEntry = runtime.sidecar.discoveryLedger.find((item) => item.scope.selectedPaths.includes("src/lib.rs"));
+  expect(libEntry?.analysisOutcome).toBe("analyzed");
+  expect(libEntry?.analysisReasons).toEqual(expect.arrayContaining([
+    "RUST_NAVIGATION_DISABLED",
+    "rust:glob-import:4",
+    "rust:macro-expansion:5",
+    "rust:conditional-source:6",
+  ]));
+  expect(runtime.analysis.graph.edges.some((edge) => edge.kind === "calls" && edge.evidence.some((ref) => ref.filePath === "src/lib.rs"))).toBe(false);
+  expect(runtime.analysis.graph.nodes.some((node) => node.name === "feature_only")).toBe(false);
+  expect(runtime.analysis.graph.nodes.some((node) => node.name === "Generic" && node.filePath === "src/inner.rs")).toBe(true);
+});
+
+test("M07 never synthesizes contract claims from pub Rust types and detects Rust/Markdown/SQL statement divergence", () => {
+  const root = mkdtempSync(join(tmpdir(), "semctx-rust-m07-"));
+  try {
+    mkdirSync(join(root, "src"));
+    mkdirSync(join(root, "docs"));
+    mkdirSync(join(root, "migrations"));
+    writeFileSync(join(root, "Cargo.toml"), '[package]\nname = "contracts"\nversion = "0.1.0"\nedition = "2021"\n');
+    writeFileSync(join(root, "src/lib.rs"), [
+      "pub struct PlainStruct { pub count: u32 }",
+      "pub trait PlainTrait { fn run(&self); }",
+      "pub type PlainAlias = u32;",
+      "pub union PlainUnion { pub a: u32, pub b: f32 }",
+      '#[doc = "@contract explicit-api: caller must supply non-zero count"]',
+      '#[doc = "@invariant positive-stock: stock is strictly greater than zero"]',
+      "pub fn allocate(count: u32) -> u32 { count }",
+      "",
+    ].join("\n"));
+    writeFileSync(join(root, "docs/stock.md"), "---\ninvariants: [positive-stock]\n---\n# Stock\n");
+    writeFileSync(join(root, "migrations/0001_stock.sql"), "-- @constraint positive-stock: stock may be zero\nCREATE TABLE stock (qty INTEGER NOT NULL);\n");
+    const config = { ...createGlobSelectionConfig(root), include: ["**/*.{rs,md,sql}"],
+      languages: { rust: "on" as const, markdown: "on" as const, sql: "on" as const } };
+    const runtime = analyzePlaneARuntime(config, discoverRepository(config));
+    const claims = buildClaims(new GraphIndex(runtime.analysis.graph));
+    const contracts = claims.filter((claim) => claim.kind === "contract");
+    expect(contracts).toHaveLength(1);
+    expect(contracts[0]?.subjectNodeIds).toContain("contract:explicit-api");
+    expect(contracts.some((claim) => claim.statement.includes("PlainStruct"))).toBe(false);
+    expect(contracts.some((claim) => claim.statement.includes("PlainTrait"))).toBe(false);
+    expect(contracts.some((claim) => claim.statement.includes("PlainAlias"))).toBe(false);
+    expect(contracts.some((claim) => claim.statement.includes("PlainUnion"))).toBe(false);
+
+    const inv = runtime.analysis.graph.nodes.find((node) => node.id === "inv:positive-stock");
+    expect(inv?.tags).toContain("statement-divergent");
+    expect(inv?.metadata.statement).toBeUndefined();
+    const invClaim = claims.find((claim) => claim.kind === "invariant" && claim.subjectNodeIds.includes("inv:positive-stock"));
+    expect(invClaim?.verificationStatus).toBe("contradicted");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("M13 refuses inadmissible coverage and reports expected CLI exit codes", () => {
+  const root = mkdtempSync(join(tmpdir(), "semctx-rust-m13-"));
+  const cli = join(import.meta.dir, "../../../apps/cli/src/index.ts");
+  const git = (...args: string[]) => {
+    const result = Bun.spawnSync(["git", ...args], { cwd: root, stdout: "pipe", stderr: "pipe" });
+    if (result.exitCode !== 0) throw new Error(new TextDecoder().decode(result.stderr));
+  };
+  try {
+    cpSync(SAMPLE_RUST_REPO, root, { recursive: true });
+    writeFileSync(join(root, ".gitignore"), ".semctx/\ntarget/\n");
+    git("init", "-q"); git("add", ".");
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture");
+    initWorkspace(root, { ...createGlobSelectionConfig(root), include: ["**/*.rs"], languages: { rust: "on" } });
+    indexRepository(root, "2026-10-17T10:00:00.000Z");
+
+    const source = join(root, "domain/src/reservation.rs");
+    const original = readFileSync(source, "utf8");
+    writeFileSync(source, `${original}\n`);
+    indexRepository(root, "2026-10-17T10:01:00.000Z");
+    const warnRun = Bun.spawnSync(["bun", "run", cli, "verify", "diff", "--root", root, "--format", "json"], { stdout: "pipe", stderr: "pipe" });
+    expect(warnRun.exitCode).toBe(0);
+    expect(JSON.parse(new TextDecoder().decode(warnRun.stdout)).verdict).toBe("WARN");
+    const warnStrict = Bun.spawnSync(["bun", "run", cli, "verify", "diff", "--root", root, "--fail-on", "warn", "--format", "json"], { stdout: "pipe", stderr: "pipe" });
+    expect(warnStrict.exitCode).toBe(3);
+
+    writeFileSync(source, "pub fn broken( {\n");
+    indexRepository(root, "2026-10-17T10:02:00.000Z");
+    const refused = Bun.spawnSync(["bun", "run", cli, "verify", "diff", "--root", root, "--format", "json"], { stdout: "pipe", stderr: "pipe" });
+    expect(refused.exitCode).toBe(3);
+    const refusedReport = JSON.parse(new TextDecoder().decode(refused.stdout));
+    expect(refusedReport.verdict).toBe("BLOCK");
+    expect(refusedReport.findings.length).toBeGreaterThan(0);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("M14 handles broken binding null derived fields, old-side deletion and surfaces on Rust impact", () => {
+  const root = mkdtempSync(join(tmpdir(), "semctx-rust-m14-"));
+  const git = (...args: string[]) => {
+    const result = Bun.spawnSync(["git", ...args], { cwd: root, stdout: "pipe", stderr: "pipe" });
+    if (result.exitCode !== 0) throw new Error(new TextDecoder().decode(result.stderr));
+  };
+  try {
+    cpSync(SAMPLE_RUST_REPO, root, { recursive: true });
+    writeFileSync(join(root, ".gitignore"), ".semctx/\ntarget/\n");
+    writeFileSync(join(root, "surfaces.json"), JSON.stringify({
+      schemaVersion: 1,
+      surfaces: [{ name: "booking-domain", include: ["domain/**"] }],
+    }));
+    git("init", "-q"); git("add", ".");
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture");
+    initWorkspace(root, { ...createGlobSelectionConfig(root), include: ["**/*.rs"], languages: { rust: "on" } });
+    indexRepository(root, "2026-10-17T10:00:00.000Z");
+
+    const source = join(root, "domain/src/reservation.rs");
+    const deleted = readFileSync(source, "utf8").replace(/\n#\[doc = "@contract[\s\S]*$/m, "\n");
+    writeFileSync(source, deleted);
+    const bound = runChangeImpact(root, { kind: "working-tree" }, { surfacesPath: join(root, "surfaces.json") });
+    expect(bound.analysis.binding.status).toBe("bound");
+    expect(bound.changes.units?.some((unit) => unit.side === "old" && unit.names.includes("confirm"))).toBe(true);
+    expect(bound.explicitlyUnaffected).toEqual([]);
+    expect(bound.surfaces).toContainEqual(expect.objectContaining({ name: "booking-domain" }));
+
+    const store = openStore(root);
+    try {
+      store.setMeta(CONTROL_INDEX_SNAPSHOT_META_KEY, '{"broken":true}');
+    } finally { store.close(); }
+    const broken = runChangeImpact(root, { kind: "working-tree" }, { surfacesPath: join(root, "surfaces.json") });
+    expect(broken.analysis.binding.status).toBe("broken");
+    expect(broken.changes.units).toBeNull();
+    expect(broken.directlyAffected).toBeNull();
+    expect(broken.transitivelyAffected).toBeNull();
+    expect(broken.possiblyAffected).toBeNull();
+    expect(broken.unresolved).toContainEqual(expect.objectContaining({ code: "INDEX_BINDING_BROKEN" }));
+    expect(broken.explicitlyUnaffected).toEqual([]);
+    expect(broken.surfaces?.every((surface) => surface.exposure === "unknown")).toBe(true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("M15 resolves Rust anchors via inspectSemantic without mutating authored intent", () => {
+  const root = mkdtempSync(join(tmpdir(), "semctx-rust-m15-"));
+  const git = (...args: string[]) => {
+    const result = Bun.spawnSync(["git", ...args], { cwd: root, stdout: "pipe", stderr: "pipe" });
+    if (result.exitCode !== 0) throw new Error(new TextDecoder().decode(result.stderr));
+  };
+  try {
+    cpSync(SAMPLE_RUST_REPO, root, { recursive: true });
+    writeFileSync(join(root, ".gitignore"), ".semctx/\ntarget/\n");
+    git("init", "-q"); git("add", ".");
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture");
+    initWorkspace(root, { ...createGlobSelectionConfig(root), include: ["**/*.rs"], languages: { rust: "on" } });
+    const anchor = "sym:function:domain/src/reservation.rs:confirm";
+    writeChangeFile(root, newChangeContract({ id: "change.rust-inspect", statement: "Inspect anchor", lifecycle: "active", links: [anchor] }));
+    indexRepository(root, "2026-10-17T10:00:00.000Z");
+    const store = openStore(root);
+    try {
+      const facts = { graph: store.loadGraph(), claims: store.loadClaims(), evidence: store.loadEvidence() };
+      const loaded = loadModelWithWorking(root).model;
+      const inspection = inspectSemantic(loaded, "change.rust-inspect", facts);
+      expect(inspection.found).toBe(true);
+      expect(inspection.linkResolutions).toContainEqual(expect.objectContaining({
+        resolved: true,
+        link: { kind: "symbol", ref: anchor },
+      }));
+    } finally { store.close(); }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("M20 distinguishes provider absence from unsealed/stale-seal candidates on Rust ContextPack", () => {
+  const config = { ...createGlobSelectionConfig(SAMPLE_RUST_REPO), include: ["**/*.rs", "docs/**/*.md"],
+    languages: { rust: "on" as const, markdown: "on" as const } };
+  const analysis = analyzePlaneARuntime(config, discoverRepository(config)).analysis;
+  const frame: TaskFrame = { id: "task:rust-m20", rawTask: "Check provider seals", mode: "bugfix",
+    capabilities: ["reservation-confirmation"], observedBehavior: [], expectedBehavior: [], boundedContexts: [],
+    hardInvariants: ["confirmed-never-exceeds-capacity"], softConstraints: [], acceptanceEvidence: [],
+    nonGoals: [], riskSurfaces: [], hypotheses: [], createdAt: "2026-10-17T10:00:00.000Z" };
+  const base = { graph: analysis.graph, evidence: analysis.evidence,
+    claims: buildClaims(new GraphIndex(analysis.graph)), taskFrame: frame, now: frame.createdAt };
+  const absent = prepareContextPack(base);
+  const input = { query: "reservation confirmation", repositoryRoot: SAMPLE_RUST_REPO, limit: 5 };
+  const sealA = `sha256:${"a".repeat(64)}`;
+  const sealB = `sha256:${"b".repeat(64)}`;
+  const [sealed] = sealProviderCandidates(
+    [{ provider: "cocoindex", filePath: "app/src/main.rs", score: 0.9 }],
+    { ...input, providerIdentity: "cocoindex", providerVersion: "1.0.0" },
+    { sourceRepositorySealHash: sealA, capturedAt: frame.createdAt },
+  );
+  expect(validateProviderCandidate(sealed!, { expectedInput: input, expectedSourceRepositorySealHash: sealA })).toEqual({ accepted: true });
+  expect(validateProviderCandidate(sealed!, { expectedInput: input, expectedSourceRepositorySealHash: sealB }))
+    .toEqual({ accepted: false, reason: "PROVIDER_SOURCE_SEAL_MISMATCH" });
+  const stalePack = prepareContextPack({ ...base, providerCandidates: [sealed!], providerInput: input, expectedProviderSourceSealHash: sealB });
+  expect(stalePack.meta.warnings.some((warning) => warning.includes("PROVIDER_SOURCE_SEAL_MISMATCH"))).toBe(true);
+  expect(stalePack.authoritativeClaims).toEqual(absent.authoritativeClaims);
+  const tampered = { ...sealed!, score: 0.1 };
+  expect(validateProviderCandidate(tampered, { expectedInput: input, expectedSourceRepositorySealHash: sealA }))
+    .toEqual({ accepted: false, reason: "PROVIDER_FACT_INVALID" });
+  expect(absent.meta.warnings.some((warning) => warning.includes("PROVIDER_FACT_"))).toBe(false);
 });

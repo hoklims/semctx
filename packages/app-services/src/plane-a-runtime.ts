@@ -253,7 +253,7 @@ function composePlaneARuntime(
         forcedAnalysisReasons.set(candidate.relPath, ["RUST_CRATE_MEMBERSHIP_UNPROVEN", ...reasons]);
         continue;
       }
-      perPath.push({ candidate, file: rustFacts.testPaths.has(file.relPath) ? { ...file, role: "test" } : file, producer: RUST_PRODUCER,
+      perPath.push({ candidate, file: { ...file, role: rustFacts.testPaths.has(file.relPath) ? "test" : "source" }, producer: RUST_PRODUCER,
         facts: rustFacts.factsByPath.get(candidate.relPath) ?? [], analysisReasons: reasons,
         completenessClaim: "partial", negativeEvidenceEligible: false,
         resolutionSemantics: "rust-source-structure-v1", navigation: rustFacts.navigation });
@@ -388,10 +388,14 @@ function composePlaneARuntime(
     const producer = candidate.language === "python" ? PYTHON_PRODUCER
       : candidate.language === "javascript" ? javascriptProducer
       : candidate.language === "rust" ? RUST_PRODUCER : typescriptProducer;
+    const rawFile = filesByPath.get(candidate.relPath);
+    const scopeFile = rawFile !== undefined && candidate.language === "rust" && rustFacts !== undefined
+      ? { ...rawFile, role: rustFacts.testPaths.has(rawFile.relPath) ? "test" as const : "source" as const }
+      : rawFile;
     const scope = scopeForCandidate(
       repositoryIdentity,
       candidate,
-      filesByPath.get(candidate.relPath),
+      scopeFile,
       workspaceUnitByPath.get(candidate.relPath),
       rustFacts?.editionsByPath.get(candidate.relPath),
       dialectVersion,
@@ -494,7 +498,6 @@ function composePlaneARuntime(
 
   const discoveryLedger = discovery.candidates
     .map((candidate): DiscoveryLedgerEntry => {
-      const file = filesByPath.get(candidate.relPath);
       const completed = completedByPath.get(candidate.relPath);
       const outcome = forcedOutcomes.get(candidate.relPath)
         ?? candidate.analysisOutcome
@@ -504,12 +507,16 @@ function composePlaneARuntime(
         : forcedAnalysisReasons.get(candidate.relPath) ?? (outcome === "failed"
           ? ["PRODUCER_FAILED", candidate.reason] : [candidate.reason]);
       const selectedProducer = completed?.producer ?? failedProducerByPath.get(candidate.relPath);
+      const rawFile = filesByPath.get(candidate.relPath);
+      const ledgerFile = rawFile !== undefined && candidate.language === "rust" && rustFacts !== undefined
+        ? { ...rawFile, role: rustFacts.testPaths.has(rawFile.relPath) ? "test" as const : "source" as const }
+        : rawFile;
       return normalizeDiscoveryLedgerEntry({
         candidateIdentity: `${candidate.language}:${candidate.relPath}`,
         scope: scopeForCandidate(
           repositoryIdentity,
           candidate,
-          file,
+          ledgerFile,
           workspaceUnitByPath.get(candidate.relPath),
           rustFacts?.editionsByPath.get(candidate.relPath),
           dialectVersion,

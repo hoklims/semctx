@@ -41,6 +41,42 @@ export const EXPECTED = {
   tests: ["test/capacity.test.ts", "test/confirmation.test.ts"],
 } as const;
 
+export const EXPECTED_RUST = {
+  crates: ["booking-app", "booking-domain"],
+  capabilities: ["capacity-accounting", "reservation-confirmation"],
+  invariant: "confirmed-never-exceeds-capacity",
+  contract: "confirmation-result",
+  confirmationPath: ["main", "confirm", "remaining_capacity", "remaining"],
+  doc: "docs/capacity.md",
+  adr: "docs/adr/0001-confirmation-capacity.md",
+  tests: ["app/tests/booking.rs", "domain/tests/confirmation.rs"],
+  inlineTestFile: "domain/src/capacity.rs",
+  scenarios: {
+    benign: {
+      file: "domain/src/reservation.rs",
+      verdict: "WARN",
+    },
+    contractBreak: {
+      file: "domain/src/reservation.rs",
+      from: "        Confirmation::Full",
+      to: "        Confirmation::Accepted",
+      verdict: "BLOCK",
+    },
+    invariantViolation: {
+      file: "domain/src/reservation.rs",
+      from: "> 0",
+      to: ">= 0",
+      verdict: "BLOCK",
+    },
+    advisoryApiChange: {
+      file: "domain/src/capacity.rs",
+      from: "pub total: u32",
+      to: "pub(crate) total: u32",
+      verdict: "WARN",
+    },
+  },
+} as const;
+
 export {
   findForbiddenReconciliationAuthorityExposures,
   inspectReconciliationAuthorityClosure,
