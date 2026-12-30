@@ -22,7 +22,7 @@ function nativeConfig(): RustNavigationConfig {
   return { mode: "navigation", trusted: true, rustAnalyzerPath, rustAnalyzerSha256: createHash("sha256").update(readFileSync(rustAnalyzerPath)).digest("hex"), toolchainRoot, target, features: [], budgetMs: 30_000 };
 }
 
-rustTest("pinned rust-analyzer resolves a cross-crate alias against retained source declarations", async () => {
+test("pinned rust-analyzer resolves a cross-crate alias against retained source declarations", async () => {
   const rustAnalyzerPath = process.env.SEMCTX_TEST_RUST_ANALYZER;
   const toolchainRoot = process.env.SEMCTX_TEST_RUST_TOOLCHAIN;
   const target = process.env.SEMCTX_TEST_RUST_TARGET;
@@ -45,7 +45,7 @@ rustTest("pinned rust-analyzer resolves a cross-crate alias against retained sou
   expect(result.identity).toMatch(/^sha256:[0-9a-f]{64}$/);
 }, 40_000);
 
-rustTest("refuses ambiguous globs without publishing the singleton navigation target", async () => {
+test("refuses ambiguous globs without publishing the singleton navigation target", async () => {
   const files = [{ relPath: "src/lib.rs", source: "mod a { pub fn shared() {} } mod b { pub fn shared() {} } use a::*; use b::*; pub fn run() { shared(); }" }];
   const extraction = await extractRust(files);
   const result = await resolveRustNavigation({ files, metadata: [{ relPath: "Cargo.toml", source: '[package]\nname="ambiguous"\nversion="0.1.0"\nedition="2021"\n' }], extraction, config: nativeConfig() });
@@ -53,7 +53,7 @@ rustTest("refuses ambiguous globs without publishing the singleton navigation ta
   expect(result.unresolved).toEqual([{ queryIndex: 0, reason: "RUST_GLOB_IMPORT_PROFILE_REFUSED" }]);
 }, 40_000);
 
-rustTest("navigation resolves a call after a non-BMP character but leaves function-value dispatch unresolved", async () => {
+test("navigation resolves a call after a non-BMP character but leaves function-value dispatch unresolved", async () => {
   const source = 'pub fn target() {}\npub fn invoke(f: fn()) { f(); }\npub fn run() { let crab = "🦀"; target(); invoke(target); }\n';
   const files = [{ relPath: "src/lib.rs", source }];
   const extraction = await extractRust(files);
@@ -71,7 +71,7 @@ rustTest("navigation resolves a call after a non-BMP character but leaves functi
   expect(result.unresolved.some(({ queryIndex }) => extraction.queries[queryIndex]?.scope.join(".") === "invoke")).toBe(true);
 }, 40_000);
 
-rustTest("rejects external dependencies and escaping workspace members before Cargo loading", async () => {
+test("rejects external dependencies and escaping workspace members before Cargo loading", async () => {
   const files = [{ relPath: "src/lib.rs", source: "pub fn value() -> u32 { 1 }" }];
   const extraction = await extractRust(files);
   const manifest = '[package]\nname="bounded"\nversion="0.1.0"\nedition="2021"\n';
@@ -79,7 +79,7 @@ rustTest("rejects external dependencies and escaping workspace members before Ca
   await rejects(resolveRustNavigation({ files, extraction, config: nativeConfig(), metadata: [{ relPath: "Cargo.toml", source: manifest + '[workspace]\nmembers=["../escape"]\n' }] }), /RUST_PATH_OUTSIDE_REPOSITORY/);
 }, 40_000);
 
-rustTest("refuses Cargo configuration planted above the temporary navigation workspace", async () => {
+test("refuses Cargo configuration planted above the temporary navigation workspace", async () => {
   const files = [{ relPath: "src/lib.rs", source: "pub fn value() -> u32 { 1 }" }];
   const extraction = await extractRust(files);
   const config = nativeConfig();
