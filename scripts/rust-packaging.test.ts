@@ -61,10 +61,10 @@ async function callMcpTools(
   const decoder = new TextDecoder();
   let timedOut = false;
   let stdinClosed = false;
-  const closeStdin = (): void => {
+  const closeStdin = async (): Promise<void> => {
     if (stdinClosed) return;
     stdinClosed = true;
-    proc.stdin.end();
+    await proc.stdin.end();
   };
   const recordLine = (line: string): void => {
     if (!line.trim()) return;
@@ -83,7 +83,7 @@ async function callMcpTools(
   }, timeoutMs);
   let buffer = "";
   try {
-    proc.stdin.write(`${messages.map((m) => JSON.stringify(m)).join("\n")}\n`);
+    await proc.stdin.write(`${messages.map((m) => JSON.stringify(m)).join("\n")}\n`);
     await proc.stdin.flush();
     while (responses.size < expectedIds.size) {
       const chunk = await reader.read();
@@ -95,7 +95,7 @@ async function callMcpTools(
     }
     buffer += decoder.decode();
     if (buffer.trim()) recordLine(buffer);
-    closeStdin();
+    await closeStdin();
     const exitCode = await proc.exited;
     const stderr = await stderrPromise;
     if (timedOut) {
@@ -107,7 +107,7 @@ async function callMcpTools(
   } finally {
     clearTimeout(timer);
     reader.releaseLock();
-    closeStdin();
+    await closeStdin();
     if (proc.exitCode === null) {
       proc.kill();
       await proc.exited;
@@ -264,7 +264,30 @@ async function expectPackagedRustIndex(entrypoint: string, mcpBinary?: string): 
       expect.objectContaining({ rule: "invariant_touched_without_test" }),
     );
 
-    const impact = JSON.parse(run(root, [...command, "impact", "diff", "--format", "json"]));
+    const dirtyImpact = JSON.parse(run(root, [...command, "impact", "diff", "--format", "json"]));
+    expect(dirtyImpact).toMatchObject({
+      kind: "change_impact",
+      schemaVersion: 1,
+      freshness: { verdict: "DIRTY_KNOWN" },
+      explicitlyUnaffected: [],
+      analysis: {
+        binding: {
+          status: "broken",
+          breaks: expect.arrayContaining(["INDEX_COORDINATES_NOT_ON_DIFF_SIDE"]),
+        },
+      },
+      changes: { units: null },
+    });
+    expect("proofLevel" in dirtyImpact).toBe(false);
+    expect("decision" in dirtyImpact).toBe(false);
+
+    run(root, ["git", "add", "domain/src/reservation.rs"]);
+    run(root, ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "break invariant"]);
+    run(root, [...command, "index", "--json"]);
+
+    const impact = JSON.parse(
+      run(root, [...command, "impact", "diff", "--base", "HEAD~1", "--head", "HEAD", "--format", "json"]),
+    );
     expect(impact).toMatchObject({
       kind: "change_impact",
       schemaVersion: 1,
@@ -293,7 +316,13 @@ test("the package smoke rejects a bundle whose Rust WASM parser is absent", asyn
   try {
     cpSync(join(repository, "apps/cli/dist"), join(copy, "dist"), { recursive: true });
     rmSync(join(copy, "dist", "bin", "rust-parser"), { recursive: true, force: true });
-    await expect(expectPackagedRustIndex(join(copy, "dist", "index.js"))).rejects.toThrow();
+    let thrown: unknown;
+    try {
+      await expectPackagedRustIndex(join(copy, "dist", "index.js"));
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(Error);
   } finally {
     rmSync(copy, { recursive: true, force: true });
   }
